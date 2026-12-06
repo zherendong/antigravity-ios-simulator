@@ -30,9 +30,17 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
     .replace(/[-_]/g, ' ');
 
   if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
-  if (key.includes('17e') || key.includes('16e')) return { width: 390, height: 844, scale: 3 };
-  if (key.includes('16 pro max') || key.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
-  if (key.includes('16 pro') || key.includes('17 pro') || key.includes('17')) {
+  if (key.includes('18e') || key.includes('17e') || key.includes('16e')) return { width: 390, height: 844, scale: 3 };
+  if (key.includes('18 pro max') || key.includes('17 pro max') || key.includes('16 pro max')) {
+    return { width: 440, height: 956, scale: 3 };
+  }
+  if (
+    key.includes('18 pro') ||
+    key.includes('18') ||
+    key.includes('17 pro') ||
+    key.includes('17') ||
+    key.includes('16 pro')
+  ) {
     return { width: 402, height: 874, scale: 3 };
   }
   if (

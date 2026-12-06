@@ -782,7 +782,11 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
     // --- App-Only Tools (MCP Apps-capable hosts only) ---
     if (name === 'app_state') {
+      const prevKind = manager.getBackend().capabilities.kind;
       const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
+      if (snapshot.capabilities.kind !== prevKind) {
+        hub.restartStream();
+      }
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 

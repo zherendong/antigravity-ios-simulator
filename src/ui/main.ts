@@ -42,6 +42,7 @@ let selectedAxCompact: string | null = null;
 let logs: LogEntry[] = [];
 let logsUdid: string | null = null;
 let logsRequestSeq = 0;
+let axeBannerDismissed = false;
 let toastTimer: number | null = null;
 let cmdSeq = 0;
 
@@ -400,8 +401,17 @@ function applySnapshot(next: PrivateAppSnapshot) {
   const badge = $('cap-badge');
   badge.className = `badge ${next.capabilities.kind}`;
   badge.textContent = next.capabilities.label;
+  badge.title =
+    next.capabilities.kind === 'simctl' ? 'Click for AXe interactive driver install command' : next.capabilities.label;
   $('btn-exit-demo').style.display = next.demoMode ? 'inline-flex' : 'none';
   $('menu-demo-btn').textContent = next.demoMode ? 'Exit Demo Mode' : 'Switch to Demo Mode';
+
+  const showAxeBanner = !next.demoMode && next.env.state === 'ready' && !next.env.axeInstalled && !axeBannerDismissed;
+  $('axe-banner').classList.toggle('visible', showAxeBanner);
+  if (next.env.commands.installAxe) {
+    $('axe-banner-copy').textContent = `📋 ${next.env.commands.installAxe}`;
+    $('axe-banner-copy').dataset.copy = next.env.commands.installAxe;
+  }
 
   const sel = $<HTMLSelectElement>('device-select');
   if (next.devices.length === 0) {
@@ -999,6 +1009,34 @@ $('btn-zoom-in').addEventListener('click', () => {
 $('btn-zoom-fit').addEventListener('click', () => setZoom('fit'));
 $('btn-zoom-100').addEventListener('click', () => setZoom(1));
 $('btn-exit-demo').addEventListener('click', () => void toggleDemoMode(false));
+
+$('axe-banner-copy').addEventListener('click', async () => {
+  const cmd = $('axe-banner-copy').dataset.copy || 'brew install cameroncooke/axe/axe';
+  try {
+    await navigator.clipboard.writeText(cmd);
+    showToast('AXe install command copied');
+  } catch {
+    showToast(cmd);
+  }
+});
+$('axe-banner-recheck').addEventListener('click', async () => {
+  await refreshState(true);
+  if (snapshot?.env.axeInstalled) {
+    showToast('AXe detected — interactive mode enabled!');
+  } else {
+    showToast('AXe not detected on PATH yet');
+  }
+});
+$('axe-banner-dismiss').addEventListener('click', () => {
+  axeBannerDismissed = true;
+  $('axe-banner').classList.remove('visible');
+});
+$('cap-badge').addEventListener('click', () => {
+  if (snapshot && !snapshot.demoMode && snapshot.env.state === 'ready' && !snapshot.env.axeInstalled) {
+    axeBannerDismissed = false;
+    $('axe-banner').classList.add('visible');
+  }
+});
 
 $('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
 $('pill-rotate').addEventListener('click', () => void runControl('rotate'));

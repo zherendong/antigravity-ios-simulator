@@ -48,6 +48,11 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
       height: 844,
       scale: 3,
     });
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max')).toEqual({
+      width: 440,
+      height: 956,
+      scale: 3,
+    });
     expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-14')).toEqual({
       width: 390,
       height: 844,
