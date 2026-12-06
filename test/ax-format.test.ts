@@ -107,11 +107,21 @@ describe('ax-format', () => {
     expect(res.text).toBe('');
   });
 
-  it('hit tests deepest visible semantic node', () => {
+  it('hit tests deepest visible semantic node and ignores zero-sized ghost frames', () => {
     const hit = hitTestAxNode(sampleTree, 100, 520);
     expect(hit?.identifier).toBe('sign_in_btn');
     const missHidden = hitTestAxNode(sampleTree, 30, 110);
     expect(missHidden?.identifier).toBe('com.example.demo');
+
+    const zeroSizedTree: AxNode = {
+      type: 'Application',
+      label: 'Root',
+      frame: { x: 0, y: 0, width: 393, height: 852 },
+      children: [
+        { type: 'Button', label: 'Ghost', frame: { x: 50, y: 50, width: 0, height: 0 } },
+      ],
+    };
+    expect(hitTestAxNode(zeroSizedTree, 50, 50)?.label).toBe('Root');
   });
 
   it('finds element center by identifier or label', () => {

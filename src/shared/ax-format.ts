@@ -152,6 +152,8 @@ export function hitTestAxNode(root: AxNode, x: number, y: number): AxNode | null
   if (root.hidden) return null;
   const { frame } = root;
   const inside =
+    frame.width > 0 &&
+    frame.height > 0 &&
     x >= frame.x &&
     x <= frame.x + frame.width &&
     y >= frame.y &&

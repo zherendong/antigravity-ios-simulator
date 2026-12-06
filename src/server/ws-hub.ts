@@ -254,7 +254,7 @@ export class SimulatorWsHub {
         frame.data.copy(packet, 2 + udidBytes.length);
 
         for (const ws of this.clients) {
-          if (ws.readyState === 1 && ws.bufferedAmount < 512 * 1024) {
+          if (ws.readyState === 1 && ws.bufferedAmount < 2 * 1024 * 1024) {
             ws.send(packet, { binary: true });
           }
         }

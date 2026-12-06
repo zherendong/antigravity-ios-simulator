@@ -238,9 +238,11 @@ export class AxeBackend extends SimctlBackend {
     let stderrBuf = '';
     const stderrDecoder = new StringDecoder('utf8');
 
-    const child = spawn(this.axeBin, ['stream-video', '--udid', udid, '--fps', '24', '--format', 'raw'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      this.axeBin,
+      ['stream-video', '--udid', udid, '--fps', '30', '--quality', '65', '--scale', '0.5', '--format', 'raw'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
 
     const startFallback = (reason: string) => {
       if (stopped || fallbackHandle) return;

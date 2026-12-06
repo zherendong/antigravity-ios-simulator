@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyEnvironment, parseSimctlRuntimes } from '../src/driver/env-check.js';
+import { classifyEnvironment, findXcodeApp, parseSimctlRuntimes } from '../src/driver/env-check.js';
 
 describe('env-check', () => {
   it('detects non-macOS platforms', () => {
@@ -95,5 +95,16 @@ describe('env-check', () => {
       ],
     });
     expect(parseSimctlRuntimes(json)).toEqual(['iOS 18.4']);
+  });
+
+  it('prefers active xcode-select app bundle when multiple Xcodes are installed', () => {
+    const existing = new Set(['/Applications/Xcode.app', '/Applications/Xcode-beta.app']);
+    const exists = (p: string) => existing.has(p);
+    const readdir = () => ['Xcode.app', 'Xcode-beta.app'];
+
+    expect(findXcodeApp('/Applications/Xcode-beta.app/Contents/Developer', exists, readdir)).toBe(
+      '/Applications/Xcode-beta.app',
+    );
+    expect(findXcodeApp('/Library/Developer/CommandLineTools', exists, readdir)).toBe('/Applications/Xcode.app');
   });
 });

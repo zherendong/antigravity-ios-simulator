@@ -79,10 +79,13 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
   const devices: DeviceInfo[] = [];
   for (const [runtimeKey, list] of Object.entries(parsed.devices ?? {})) {
     if (!runtimeKey.toLowerCase().includes('ios')) continue;
-    const runtimeLabel = runtimeKey
-      .replace(/^com\.apple\.CoreSimulator\.SimRuntime\./, '')
-      .replace(/^iOS-/, 'iOS ')
-      .replace(/-/g, '.');
+    const runtimeMatch = runtimeKey.match(/iOS-(\d+)-(\d+)(?:-(\d+))?/i);
+    const runtimeLabel = runtimeMatch
+      ? `iOS ${runtimeMatch[1]}.${runtimeMatch[2]}${runtimeMatch[3] ? `.${runtimeMatch[3]}` : ''}`
+      : runtimeKey
+          .replace(/^com\.apple\.CoreSimulator\.SimRuntime\./, '')
+          .replace(/^iOS-/, 'iOS ')
+          .replace(/-/g, '.');
     for (const d of list) {
       if (d.isAvailable === false) continue;
       const isIphone = d.deviceTypeIdentifier

@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import type { AxNode, LogEntry, Orientation, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
   classifyGesture,
   clientToDevicePoint,
@@ -31,14 +32,22 @@ let rendering = false;
 let latestFrame: { gen: number; udid: string; blob: Blob } | null = null;
 let displayedFrameUdid: string | null = null;
 let displayedFrameOrientation: Orientation | null = null;
+let displayedFrameSize: { width: number; height: number } | null = null;
+let currentScreenBox = { width: 280, height: 606 };
 let fallbackTimer: number | null = null;
 let pollEnvTimer: number | null = null;
 let zoomFactor: number | 'fit' = 'fit';
 let showBezel = true;
 let prefsHydrated = false;
 let uiMode: 'live' | 'inspect' | 'annotate' = 'live';
+let inspectedTree: AxNode | null = null;
+let inspectedTreeUdid: string | null = null;
+let inspectedTreeBounds: { width: number; height: number } | null = null;
+let hoveredAxNode: AxNode | null = null;
 let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
+let inspectRequestSeq = 0;
+let inspectLoadPromise: Promise<void> | null = null;
 let logs: LogEntry[] = [];
 let logsUdid: string | null = null;
 let logsRequestSeq = 0;
@@ -90,12 +99,26 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
       }
       screenCtx.drawImage(bmp, 0, 0);
       const observedOrientation: Orientation = bmp.width > bmp.height ? 'landscape' : 'portrait';
+      const frameSizeChanged =
+        !displayedFrameSize || displayedFrameSize.width !== bmp.width || displayedFrameSize.height !== bmp.height;
+      displayedFrameSize = { width: bmp.width, height: bmp.height };
       bmp.close();
 
       displayedFrameUdid = next.udid;
-      if (displayedFrameOrientation !== observedOrientation) {
+      const orientationChanged = displayedFrameOrientation !== observedOrientation;
+      if (orientationChanged) {
         displayedFrameOrientation = observedOrientation;
         $('bezel').classList.toggle('landscape', observedOrientation === 'landscape');
+        if (uiMode === 'inspect') {
+          resetInspectState();
+          void loadInspectTree();
+        } else if (uiMode === 'annotate') {
+          annotateStrokes = [];
+          clearOverlay();
+        }
+      }
+      if (orientationChanged || frameSizeChanged) {
+        updateScreenBoxSize();
         applyZoom();
       }
       wsFramesInSec++;
@@ -117,6 +140,7 @@ function stopTransport() {
     fallbackTimer = null;
   }
   displayedFrameUdid = null;
+  displayedFrameSize = null;
   resetLivePointer();
   $('fps-badge').style.display = 'none';
 }
@@ -205,6 +229,7 @@ function startTransport() {
       transportGen++;
       latestFrame = null;
       displayedFrameUdid = null;
+      displayedFrameSize = null;
       resetLivePointer();
       try { sock.close(); } catch {}
       if (!wsIntentionalClose && !document.hidden) {
@@ -383,9 +408,15 @@ function applySnapshot(next: PrivateAppSnapshot) {
     transportGen++;
     latestFrame = null;
     displayedFrameUdid = null;
+    displayedFrameSize = null;
     displayedFrameOrientation = next.activeDevice?.orientation ?? null;
     screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
     resetLivePointer();
+    resetInspectState();
+    if (uiMode === 'annotate') {
+      annotateStrokes = [];
+      clearOverlay();
+    }
     logs = [];
     logsUdid = null;
     logsRequestSeq++;
@@ -432,11 +463,11 @@ function applySnapshot(next: PrivateAppSnapshot) {
   const bezel = $('bezel');
   bezel.classList.toggle('frameless', !showBezel);
   bezel.classList.toggle('landscape', getCurrentOrientation() === 'landscape');
-  applyZoom();
 
   const needsSetup = !next.demoMode && next.env.state !== 'ready';
   const setupEl = $('setup-screen');
   if (needsSetup) {
+    if (uiMode !== 'live') setUiMode('live');
     setupEl.style.display = 'flex';
     renderSetupWizard(next);
     stopTransport();
@@ -451,7 +482,59 @@ function applySnapshot(next: PrivateAppSnapshot) {
     if (deviceChanged || logsUdid !== next.activeUdid) {
       void loadInitialLogs();
     }
+    if (uiMode !== 'live' && !next.demoMode && dev?.state !== 'Booted') {
+      setUiMode('live');
+    } else if (deviceChanged && uiMode === 'inspect') {
+      void loadInspectTree();
+    }
   }
+  updateScreenBoxSize();
+  applyZoom();
+}
+
+function updateScreenBoxSize() {
+  const screenBox = $('screen-box');
+  const snap = snapshot;
+  const needsSetup = !snap || (!snap.demoMode && snap.env.state !== 'ready');
+  if (needsSetup) {
+    screenBox.style.width = '';
+    screenBox.style.height = '';
+    currentScreenBox = { width: 280, height: 606 };
+    return;
+  }
+
+  const activeUdid = snap.activeUdid;
+  let refW = 393;
+  let refH = 852;
+  if (
+    displayedFrameSize &&
+    displayedFrameUdid === activeUdid &&
+    displayedFrameSize.width > 0 &&
+    displayedFrameSize.height > 0
+  ) {
+    refW = displayedFrameSize.width;
+    refH = displayedFrameSize.height;
+  } else if (inspectedTreeBounds && inspectedTreeUdid === activeUdid) {
+    refW = inspectedTreeBounds.width;
+    refH = inspectedTreeBounds.height;
+  } else if (snap.activeDevice) {
+    const dims = getEffectiveScreenDimensions(snap.activeDevice.screenPoints, getCurrentOrientation());
+    refW = dims.width;
+    refH = dims.height;
+  }
+
+  let boxW: number;
+  let boxH: number;
+  if (refW > refH) {
+    boxW = 540;
+    boxH = Math.max(220, Math.min(420, Math.round(540 * (refH / refW))));
+  } else {
+    boxH = 606;
+    boxW = Math.max(240, Math.min(460, Math.round(606 * (refW / refH))));
+  }
+  screenBox.style.width = `${boxW}px`;
+  screenBox.style.height = `${boxH}px`;
+  currentScreenBox = { width: boxW, height: boxH };
 }
 
 function setZoom(next: number | 'fit') {
@@ -467,9 +550,9 @@ function applyZoom() {
   const bezel = $('bezel');
   if (zoomFactor === 'fit') {
     const stage = $('stage');
-    const isLand = getCurrentOrientation() === 'landscape';
-    const baseW = isLand ? 564 : 304;
-    const baseH = isLand ? 274 : 630;
+    const pad = showBezel ? 24 : 0;
+    const baseW = currentScreenBox.width + pad;
+    const baseH = currentScreenBox.height + pad;
     const availW = Math.max(200, stage.clientWidth - 32);
     const availH = Math.max(260, stage.clientHeight - 96);
     const scale = Math.min(1.15, Math.max(0.45, Math.min(availW / baseW, availH / baseH)));
@@ -601,10 +684,71 @@ window.addEventListener('keydown', (e) => {
 let annotateDrawing = false;
 let annotateStrokes: Array<Array<{ x: number; y: number }>> = [];
 
-function setUiMode(next: 'live' | 'inspect' | 'annotate') {
-  uiMode = next;
+function resetInspectState() {
+  inspectRequestSeq++;
+  inspectLoadPromise = null;
+  inspectedTree = null;
+  inspectedTreeUdid = null;
+  inspectedTreeBounds = null;
+  hoveredAxNode = null;
   selectedAxNode = null;
   selectedAxCompact = null;
+}
+
+function extractTreeBounds(tree: AxNode): { width: number; height: number } | null {
+  const f = tree.frame;
+  if (!f || !Number.isFinite(f.width) || !Number.isFinite(f.height) || f.width <= 0 || f.height <= 0) {
+    return null;
+  }
+  if (f.x !== 0 || f.y !== 0) {
+    return null;
+  }
+  if (displayedFrameOrientation && f.width !== f.height) {
+    const treeLandscape = f.width > f.height;
+    if (treeLandscape !== (displayedFrameOrientation === 'landscape')) {
+      return null;
+    }
+  }
+  return { width: f.width, height: f.height };
+}
+
+function getOverlayDimensions(): { width: number; height: number } {
+  if (uiMode === 'inspect' && inspectedTreeBounds && inspectedTreeUdid === snapshot?.activeUdid) {
+    return inspectedTreeBounds;
+  }
+  const dev = snapshot?.activeDevice;
+  return dev ? getEffectiveScreenDimensions(dev.screenPoints, getCurrentOrientation()) : { width: 393, height: 852 };
+}
+
+function clientToOverlayPoint(clientX: number, clientY: number): LogicalPoint {
+  const dims = getOverlayDimensions();
+  const rect = overlayCanvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+  const normX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const normY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  return {
+    x: Math.round(normX * dims.width),
+    y: Math.round(normY * dims.height),
+  };
+}
+
+function formatInspectSummary(node: AxNode): string {
+  const tag = node.identifier ? `#${node.identifier}` : node.label ? `"${node.label}"` : '';
+  return `${node.type}${tag ? ` ${tag}` : ''} (${Math.round(node.frame.x)},${Math.round(node.frame.y)})`;
+}
+
+function setUiMode(next: 'live' | 'inspect' | 'annotate') {
+  if (next !== 'live') {
+    const ready =
+      snapshot && (snapshot.demoMode || (snapshot.env.state === 'ready' && snapshot.activeDevice?.state === 'Booted'));
+    if (!ready) {
+      showToast('Boot a simulator first');
+      return;
+    }
+  }
+
+  uiMode = next;
+  resetInspectState();
   annotateStrokes = [];
   clearOverlay();
 
@@ -614,37 +758,141 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
 
   const bar = $('mode-bar');
   const clearBtn = $('mode-clear');
+  const refreshBtn = $('mode-refresh');
   if (next === 'live') {
     bar.classList.remove('visible');
+    refreshBtn.style.display = 'none';
+    clearBtn.style.display = 'none';
   } else if (next === 'inspect') {
     bar.classList.add('visible');
+    refreshBtn.style.display = 'inline-block';
     clearBtn.style.display = 'none';
-    $('mode-label').textContent = 'Inspect — click any element';
+    $('mode-label').textContent = 'Inspect — loading UI tree…';
     $('mode-primary').textContent = 'Attach Element';
+    void loadInspectTree();
   } else {
     bar.classList.add('visible');
+    refreshBtn.style.display = 'none';
     clearBtn.style.display = 'inline-block';
     $('mode-label').textContent = 'Annotate — draw on frozen frame';
     $('mode-primary').textContent = 'Attach Screenshot';
   }
 }
 
+function loadInspectTree(): Promise<void> {
+  const targetUdid = snapshot?.activeUdid ?? null;
+  if (!targetUdid) return Promise.resolve();
+  const reqSeq = ++inspectRequestSeq;
+  $('mode-label').textContent = 'Inspect — loading UI tree…';
+
+  const task = (async () => {
+    try {
+      const res: any = await app.callServerTool({
+        name: 'app_inspect_point',
+        arguments: { all: true, expectedUdid: targetUdid },
+      });
+      if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect' || snapshot?.activeUdid !== targetUdid) {
+        return;
+      }
+      if (res?.isError) {
+        const errMsg = res?.content?.[0]?.text || 'Failed to inspect UI tree';
+        $('mode-label').textContent = 'Inspect unavailable';
+        showToast(errMsg);
+        return;
+      }
+      const sc = res?.structuredContent;
+      if (!sc?.tree || sc.udid !== targetUdid) {
+        $('mode-label').textContent = 'Inspect — no UI tree returned';
+        return;
+      }
+      inspectedTree = sc.tree as AxNode;
+      inspectedTreeUdid = targetUdid;
+      inspectedTreeBounds = extractTreeBounds(inspectedTree);
+      hoveredAxNode = null;
+      selectedAxNode = null;
+      selectedAxCompact = null;
+      updateScreenBoxSize();
+      applyZoom();
+      renderInspectOverlay();
+      $('mode-label').textContent = 'Inspect — hover & click any element';
+    } catch (err: any) {
+      if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect') return;
+      $('mode-label').textContent = 'Inspect unavailable';
+      showToast(String(err?.message || err));
+    } finally {
+      if (reqSeq === inspectRequestSeq) {
+        inspectLoadPromise = null;
+      }
+    }
+  })();
+
+  inspectLoadPromise = task;
+  return task;
+}
+
 function clearOverlay() {
-  const dev = snapshot?.activeDevice;
-  const dims = dev ? getEffectiveScreenDimensions(dev.screenPoints, getCurrentOrientation()) : { width: 393, height: 852 };
+  const dims = getOverlayDimensions();
   overlayCanvas.width = dims.width;
   overlayCanvas.height = dims.height;
   overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
 }
 
-function drawInspectedNode(node: AxNode) {
+function drawInspectBadge(node: AxNode, selected: boolean) {
+  const namePart = node.identifier ? `#${node.identifier}` : node.label ? `"${node.label}"` : '';
+  const text = `${node.type}${namePart ? ` · ${namePart}` : ''} (${Math.round(node.frame.width)}×${Math.round(node.frame.height)})`;
+  const fontSize = Math.max(11, Math.round(overlayCanvas.width * 0.028));
+  overlayCtx.save();
+  overlayCtx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
+  const padX = 7;
+  const badgeH = fontSize + 8;
+  const maxW = Math.max(80, overlayCanvas.width - 12);
+  let display = text;
+  while (display.length > 6 && overlayCtx.measureText(display).width + padX * 2 > maxW) {
+    display = `${display.slice(0, -2)}…`;
+  }
+  const badgeW = Math.min(maxW, Math.ceil(overlayCtx.measureText(display).width) + padX * 2);
+  const bx = Math.max(4, Math.min(overlayCanvas.width - badgeW - 4, Math.round(node.frame.x)));
+  const aboveY = Math.round(node.frame.y) - badgeH - 4;
+  const by = aboveY >= 4 ? aboveY : Math.min(overlayCanvas.height - badgeH - 4, Math.max(4, Math.round(node.frame.y) + 4));
+
+  overlayCtx.fillStyle = selected ? '#1d4ed8' : '#2563eb';
+  overlayCtx.beginPath();
+  overlayCtx.roundRect(bx, by, badgeW, badgeH, 5);
+  overlayCtx.fill();
+
+  overlayCtx.fillStyle = '#ffffff';
+  overlayCtx.textBaseline = 'middle';
+  overlayCtx.fillText(display, bx + padX, by + badgeH / 2);
+  overlayCtx.restore();
+}
+
+function renderInspectOverlay(includeHover = true) {
   clearOverlay();
-  const { x, y, width, height } = node.frame;
-  overlayCtx.fillStyle = 'rgba(37, 99, 235, 0.22)';
-  overlayCtx.strokeStyle = '#3b82f6';
-  overlayCtx.lineWidth = 3;
-  overlayCtx.fillRect(x, y, width, height);
-  overlayCtx.strokeRect(x, y, width, height);
+  if (includeHover && hoveredAxNode && hoveredAxNode !== selectedAxNode) {
+    const { x, y, width, height } = hoveredAxNode.frame;
+    overlayCtx.save();
+    overlayCtx.fillStyle = 'rgba(59, 130, 246, 0.14)';
+    overlayCtx.strokeStyle = '#3b82f6';
+    overlayCtx.lineWidth = 2;
+    overlayCtx.setLineDash([6, 4]);
+    overlayCtx.fillRect(x, y, width, height);
+    overlayCtx.strokeRect(x, y, width, height);
+    overlayCtx.restore();
+  }
+  if (selectedAxNode) {
+    const { x, y, width, height } = selectedAxNode.frame;
+    overlayCtx.save();
+    overlayCtx.fillStyle = 'rgba(37, 99, 235, 0.22)';
+    overlayCtx.strokeStyle = '#2563eb';
+    overlayCtx.lineWidth = 3;
+    overlayCtx.fillRect(x, y, width, height);
+    overlayCtx.strokeRect(x, y, width, height);
+    overlayCtx.restore();
+  }
+  const badgeNode = includeHover && hoveredAxNode ? hoveredAxNode : selectedAxNode;
+  if (badgeNode) {
+    drawInspectBadge(badgeNode, badgeNode === selectedAxNode);
+  }
 }
 
 function redrawAnnotations() {
@@ -667,28 +915,28 @@ function redrawAnnotations() {
 overlayCanvas.addEventListener('pointerdown', async (e) => {
   const dev = snapshot?.activeDevice;
   if (!dev) return;
-  const rect = overlayCanvas.getBoundingClientRect();
-  const pt = clientToDevicePoint(e.clientX, e.clientY, rect, dev.screenPoints, getCurrentOrientation());
 
   if (uiMode === 'inspect') {
-    try {
-      const res: any = await app.callServerTool({
-        name: 'app_inspect_point',
-        arguments: { x: pt.x, y: pt.y },
-      });
-      const node = res?.structuredContent?.node as AxNode | null;
-      if (!node) {
-        showToast(`No element at (${pt.x}, ${pt.y}) pt`);
+    const activeUdid = snapshot?.activeUdid ?? null;
+    if (!activeUdid) return;
+    if (!inspectedTree || inspectedTreeUdid !== activeUdid) {
+      await (inspectLoadPromise ?? loadInspectTree());
+      if (uiMode !== 'inspect' || !inspectedTree || inspectedTreeUdid !== snapshot?.activeUdid) {
         return;
       }
-      selectedAxNode = node;
-      selectedAxCompact = res?.structuredContent?.compact || node.type;
-      drawInspectedNode(node);
-      $('mode-label').textContent = `${node.type} ${node.identifier ? `#${node.identifier}` : node.label || ''} (${Math.round(node.frame.x)},${Math.round(node.frame.y)})`;
-    } catch (err: any) {
-      showToast(String(err?.message || err));
     }
+    const pt = clientToOverlayPoint(e.clientX, e.clientY);
+    const node = hitTestAxNode(inspectedTree, pt.x, pt.y);
+    if (!node) {
+      showToast(`No element at (${pt.x}, ${pt.y}) pt`);
+      return;
+    }
+    selectedAxNode = node;
+    selectedAxCompact = formatAxTree(node, { maxDepth: 2 }).text || formatAxNodeLine(node);
+    renderInspectOverlay();
+    $('mode-label').textContent = formatInspectSummary(node);
   } else if (uiMode === 'annotate') {
+    const pt = clientToOverlayPoint(e.clientX, e.clientY);
     annotateDrawing = true;
     annotateStrokes.push([pt]);
     try { overlayCanvas.setPointerCapture(e.pointerId); } catch {}
@@ -696,18 +944,36 @@ overlayCanvas.addEventListener('pointerdown', async (e) => {
 });
 
 overlayCanvas.addEventListener('pointermove', (e) => {
-  if (uiMode !== 'annotate' || !annotateDrawing) return;
   const dev = snapshot?.activeDevice;
   if (!dev) return;
-  const pt = clientToDevicePoint(
-    e.clientX,
-    e.clientY,
-    overlayCanvas.getBoundingClientRect(),
-    dev.screenPoints,
-    getCurrentOrientation(),
-  );
+
+  if (uiMode === 'inspect') {
+    if (!inspectedTree || inspectedTreeUdid !== snapshot?.activeUdid) return;
+    const pt = clientToOverlayPoint(e.clientX, e.clientY);
+    const hit = hitTestAxNode(inspectedTree, pt.x, pt.y);
+    if (hit !== hoveredAxNode) {
+      hoveredAxNode = hit;
+      renderInspectOverlay();
+      if (!selectedAxNode) {
+        $('mode-label').textContent = hit ? formatInspectSummary(hit) : 'Inspect — hover & click any element';
+      }
+    }
+    return;
+  }
+
+  if (uiMode !== 'annotate' || !annotateDrawing) return;
+  const pt = clientToOverlayPoint(e.clientX, e.clientY);
   annotateStrokes[annotateStrokes.length - 1]?.push(pt);
   redrawAnnotations();
+});
+
+overlayCanvas.addEventListener('pointerleave', () => {
+  if (uiMode !== 'inspect' || !hoveredAxNode) return;
+  hoveredAxNode = null;
+  renderInspectOverlay();
+  if (!selectedAxNode) {
+    $('mode-label').textContent = 'Inspect — hover & click any element';
+  }
 });
 
 function stopAnnotateDraw() {
@@ -769,12 +1035,19 @@ $('mode-primary').addEventListener('click', async () => {
       showToast('Click an element on the screen first');
       return;
     }
+    renderInspectOverlay(false);
     const text = `[iOS Simulator Element]\n${selectedAxCompact}\nDevice: ${snapshot?.activeDevice?.name || 'Simulator'}`;
     const ok = await attachScreenshotOrAnnotation('annotations', true, text);
     if (ok) setUiMode('live');
   } else if (uiMode === 'annotate') {
     const ok = await attachScreenshotOrAnnotation('annotations', true);
     if (ok) setUiMode('live');
+  }
+});
+
+$('mode-refresh').addEventListener('click', () => {
+  if (uiMode === 'inspect') {
+    void loadInspectTree();
   }
 });
 
@@ -942,6 +1215,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
     } else if (act === 'toggle-bezel') {
       showBezel = !showBezel;
       $('bezel').classList.toggle('frameless', !showBezel);
+      applyZoom();
       await runControl('save_prefs', { showBezel });
     } else if (act === 'toggle-logs') {
       $('log-drawer').classList.toggle('open');

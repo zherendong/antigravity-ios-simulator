@@ -26,12 +26,24 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
             isAvailable: true,
           },
         ],
+        'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4': [
+          {
+            udid: '33333333-3333-3333-3333-333333333333',
+            name: 'iPhone Duo',
+            deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo',
+            state: 'Shutdown',
+            isAvailable: true,
+          },
+        ],
       },
     });
 
     const devices = parseSimctlDevices(simctlJson);
-    expect(devices).toHaveLength(1);
+    expect(devices).toHaveLength(2);
     expect(devices[0].name).toBe('QA Device');
+    expect(devices[0].runtime).toBe('iOS 26.0');
+    expect(devices[1].name).toBe('iPhone Duo');
+    expect(devices[1].runtime).toBe('iOS 27.2');
     expect(devices[0].screenPoints).toEqual({ width: 393, height: 852, scale: 3 });
     expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-Air')).toEqual({
       width: 420,

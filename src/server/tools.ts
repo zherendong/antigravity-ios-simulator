@@ -227,7 +227,12 @@ const APP_ONLY_TOOLS = [
     description: 'Returns accessibility node at logical (x, y) or full node list for overlay highlighting.',
     inputSchema: {
       type: 'object',
-      properties: { x: { type: 'number' }, y: { type: 'number' }, all: { type: 'boolean' } },
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+        all: { type: 'boolean' },
+        expectedUdid: { type: 'string' },
+      },
     },
     _meta: { ui: { visibility: ['app'] } },
   },
@@ -877,7 +882,16 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     }
 
     if (name === 'app_inspect_point') {
-      const target = await resolveTargetDevice();
+      const expectedUdid = typeof args.expectedUdid === 'string' ? args.expectedUdid.trim() : '';
+      if (expectedUdid) {
+        const activeUdid = manager.getActiveUdid();
+        if (!activeUdid || expectedUdid !== activeUdid) {
+          throw new Error(
+            `Stale inspect request ignored: pane device (${expectedUdid}) does not match active simulator (${activeUdid || 'none'}).`,
+          );
+        }
+      }
+      const target = await resolveTargetDevice(expectedUdid || undefined);
       const tree = await manager.getBackend().describeUi(target.udid);
       if (args.all) {
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { udid: target.udid, tree } };

@@ -173,13 +173,21 @@ function tryExec(bin: string, args: string[], timeout = 3500): string | null {
   return res.ok ? res.stdout : null;
 }
 
-function findXcodeApp(): string | null {
+export function findXcodeApp(
+  selectedDeveloperDir?: string | null,
+  exists: (p: string) => boolean = fs.existsSync,
+  readdir: (p: string) => string[] = fs.readdirSync,
+): string | null {
+  if (selectedDeveloperDir) {
+    const m = selectedDeveloperDir.match(/^(\/.*?\.app)\/Contents\/Developer\/?$/);
+    if (m && exists(m[1])) return m[1];
+  }
   const candidates = ['/Applications/Xcode.app', '/Applications/Xcode-beta.app'];
   for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+    if (exists(p)) return p;
   }
   try {
-    const entries = fs.readdirSync('/Applications');
+    const entries = readdir('/Applications');
     const found = entries.find((e) => /^Xcode.*\.app$/i.test(e));
     if (found) return `/Applications/${found}`;
   } catch {}
@@ -207,8 +215,8 @@ export function probeEnvironment(): EnvStatus {
     });
   }
 
-  const xcodeAppPath = findXcodeApp();
   const developerDir = tryExec('xcode-select', ['-p']);
+  const xcodeAppPath = findXcodeApp(developerDir);
   const axePath = findAxeBinary();
 
   let licensePending = false;

@@ -336,7 +336,13 @@
       font-size: 11px;
       white-space: nowrap;
     }
-    .mode-bar.visible { display: inline-flex; }
+    .mode-bar.visible { display: inline-flex; max-width: calc(100% - 20px); }
+    #mode-label {
+      max-width: 210px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     .mode-bar button {
       border: none;
       border-radius: 999px;
@@ -507,8 +513,9 @@
     <div class="stage" id="stage">
       <!-- Inspect / Annotate floating banner -->
       <div id="mode-bar" class="mode-bar">
-        <span id="mode-label">Inspect Mode — click any element</span>
+        <span id="mode-label">Inspect Mode — hover &amp; click any element</span>
         <button id="mode-primary">Attach to Chat</button>
+        <button id="mode-refresh" class="ghost" style="display:none" title="Refresh accessibility tree">↻ Refresh</button>
         <button id="mode-clear" class="ghost" style="display:none">Clear</button>
         <button id="mode-exit" class="ghost">Done</button>
       </div>

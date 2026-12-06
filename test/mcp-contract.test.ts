@@ -140,6 +140,21 @@ describe('MCP server contract (MockBackend)', () => {
     const appLogsRes = await client.callTool({ name: 'app_logs', arguments: { limit: 10 } });
     expect((appLogsRes.structuredContent as any).udid).toBe(activeUdid);
 
+    // app_inspect_point validates expectedUdid and returns full tree when all=true
+    const inspectAll = await client.callTool({
+      name: 'app_inspect_point',
+      arguments: { all: true, expectedUdid: activeUdid },
+    });
+    expect((inspectAll.structuredContent as any).udid).toBe(activeUdid);
+    expect((inspectAll.structuredContent as any).tree?.type).toBe('Application');
+
+    await expect(
+      client.callTool({
+        name: 'app_inspect_point',
+        arguments: { all: true, expectedUdid: 'STALE-UDID' },
+      }),
+    ).rejects.toThrow(/Stale inspect request/i);
+
     const savedLogs = await client.callTool({ name: 'app_save_logs', arguments: { text: 'line-a\nline-b' } });
     const logUri = (savedLogs.structuredContent as any).uri as string;
     const readLogs = await client.readResource({ uri: logUri });
