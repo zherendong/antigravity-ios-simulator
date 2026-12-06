@@ -64,6 +64,13 @@ export interface SimulatorBackend {
     toY: number,
     durationMs?: number,
   ): Promise<void>;
+  /**
+   * Live touch: finger down returns a contact id that later moves and the lift refer to. Drivers without
+   * it get the gesture replayed as a tap or swipe when the finger lifts.
+   */
+  touchDown?(udid: string, x: number, y: number): Promise<string>;
+  touchMove?(udid: string, contact: string, x: number, y: number): Promise<void>;
+  touchUp?(udid: string, contact: string, x: number, y: number): Promise<void>;
   typeText(udid: string, text: string): Promise<void>;
   pressKey(udid: string, key: string): Promise<void>;
   pressButton(udid: string, button: HardwareButton): Promise<void>;

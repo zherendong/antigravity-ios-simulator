@@ -20,7 +20,37 @@ interface ClientState {
   h264: boolean;
   /** Video frames are withheld from this viewer until the next keyframe. */
   needsKeyframe: boolean;
+  /** The finger this pane currently has down on the simulator, if any. */
+  touch: TouchGesture | null;
 }
+
+/**
+ * One finger-down-to-lift gesture from a pane. A short gesture is replayed as one tap or swipe when the finger
+ * lifts (fast, and a flick keeps its speed). A finger held longer goes live: down at the press point, then the
+ * newest positions, then the lift, so drags follow the pointer and long presses work. The split exists because
+ * a live finger-down through AXe costs ~300 ms while its moves cost ~17-45 ms.
+ */
+interface TouchGesture {
+  udid: string;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  startedAt: number;
+  /** Set once the gesture goes live; resolves to the driver's contact id, or null if the finger-down failed. */
+  contact: Promise<string | null> | null;
+  holdTimer: NodeJS.Timeout | null;
+  /** Positions not yet sent to the live finger, oldest first; capped so the finger never falls far behind. */
+  queue: Array<{ x: number; y: number }>;
+  pump: Promise<void> | null;
+}
+
+/** Below this distance (in points) a gesture counts as a tap. */
+const TAP_SLOP_PT = 8;
+/** A finger still down after this long goes live; quicker gestures are replayed on lift. */
+const LIVE_AFTER_MS = 120;
+/** At most this many positions wait for the live finger; older ones are dropped to keep up. */
+const MAX_QUEUED_MOVES = 2;
 
 export class SimulatorWsHub {
   readonly token = crypto.randomBytes(16).toString('hex');
@@ -142,7 +172,7 @@ export class SimulatorWsHub {
 
   private handleConnection(ws: WebSocket, h264: boolean): void {
     this.clients.add(ws);
-    const state: ClientState = { h264, needsKeyframe: true };
+    const state: ClientState = { h264, needsKeyframe: true, touch: null };
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -167,6 +197,10 @@ export class SimulatorWsHub {
       if (isBinary) return;
       try {
         const msg = JSON.parse(raw.toString('utf8'));
+        if (msg?.type === 'touch') {
+          this.handleTouch(ws, state, msg);
+          return;
+        }
         if (msg?.type === 'request_keyframe') {
           // The pane's decoder lost sync (error or backlog): resend frames from a fresh keyframe.
           state.needsKeyframe = true;
@@ -180,6 +214,11 @@ export class SimulatorWsHub {
     });
 
     ws.on('close', () => {
+      if (state.touch) {
+        const open = state.touch;
+        state.touch = null;
+        void this.finishTouch(null, open);  // never leave a finger down on the simulator
+      }
       this.clients.delete(ws);
       this.clientState.delete(ws);
       if (this.clients.size === 0) {
@@ -189,6 +228,116 @@ export class SimulatorWsHub {
         this.ensureFrameStream();  // the remaining viewers may all decode H.264 now
       }
     });
+  }
+
+  /** Touch phases from the pane: down, moves, up, in order (see TouchGesture for the live/replay split). */
+  private handleTouch(ws: WebSocket, state: ClientState, msg: any): void {
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+    if (msg.phase === 'down') {
+      const udid = this.manager.getActiveUdid();
+      if (!udid || msg.expectedUdid !== udid) {
+        ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: false, stale: true, error: 'Ignored stale input while simulator screen updates.' }));
+        return;
+      }
+      if (state.touch) {
+        const lost = state.touch;  // a lift never arrived: release the old finger first
+        state.touch = null;
+        void this.finishTouch(null, lost);
+      }
+      const gesture: TouchGesture = {
+        udid,
+        startX: x,
+        startY: y,
+        lastX: x,
+        lastY: y,
+        startedAt: Date.now(),
+        contact: null,
+        holdTimer: null,
+        queue: [],
+        pump: null,
+      };
+      if (this.manager.getBackend().touchDown) {
+        gesture.holdTimer = setTimeout(() => this.goLive(gesture), LIVE_AFTER_MS);
+      }
+      state.touch = gesture;
+      return;
+    }
+
+    const gesture = state.touch;
+    if (!gesture) return;
+    gesture.lastX = x;
+    gesture.lastY = y;
+    if (msg.phase === 'move') {
+      if (!gesture.contact) return;  // not live yet: the live finger catches up when it starts
+      gesture.queue.push({ x, y });
+      if (gesture.queue.length > MAX_QUEUED_MOVES) gesture.queue.splice(0, gesture.queue.length - MAX_QUEUED_MOVES);
+      this.pumpTouchMoves(gesture);
+    } else if (msg.phase === 'up') {
+      state.touch = null;
+      void this.finishTouch(ws, gesture, msg.seq);
+    }
+  }
+
+  /** Put the finger down at the press point and catch up to where the pointer is now. */
+  private goLive(gesture: TouchGesture): void {
+    if (gesture.holdTimer) clearTimeout(gesture.holdTimer);
+    gesture.holdTimer = null;
+    const backend = this.manager.getBackend();
+    if (gesture.contact || !backend.touchDown) return;
+    gesture.contact = backend.touchDown(gesture.udid, gesture.startX, gesture.startY).catch(() => null);
+    if (gesture.lastX !== gesture.startX || gesture.lastY !== gesture.startY) {
+      gesture.queue.push({ x: gesture.lastX, y: gesture.lastY });
+    }
+    this.pumpTouchMoves(gesture);
+  }
+
+  private pumpTouchMoves(gesture: TouchGesture): void {
+    if (gesture.pump || !gesture.contact) return;
+    const contactPromise = gesture.contact;
+    gesture.pump = (async () => {
+      const contact = await contactPromise;
+      const backend = this.manager.getBackend();
+      while (contact && backend.touchMove && gesture.queue.length > 0) {
+        const next = gesture.queue.shift()!;
+        try {
+          await backend.touchMove(gesture.udid, contact, next.x, next.y);
+        } catch {
+          break;
+        }
+      }
+      gesture.pump = null;
+    })();
+  }
+
+  private async finishTouch(ws: WebSocket | null, gesture: TouchGesture, seq?: unknown): Promise<void> {
+    if (gesture.holdTimer) clearTimeout(gesture.holdTimer);
+    gesture.holdTimer = null;
+    const backend = this.manager.getBackend();
+    const { udid, startX, startY, lastX, lastY } = gesture;
+    const isTap = Math.hypot(lastX - startX, lastY - startY) < TAP_SLOP_PT;
+    this.manager.coordinator.recordHumanStep(
+      isTap
+        ? { kind: 'tap', summary: `Tapped (${Math.round(lastX)}, ${Math.round(lastY)})`, x: Math.round(lastX), y: Math.round(lastY) }
+        : { kind: 'swipe', summary: `Swiped (${Math.round(startX)},${Math.round(startY)}) -> (${Math.round(lastX)},${Math.round(lastY)})` },
+    );
+    try {
+      const contact = gesture.contact ? await gesture.contact : null;
+      if (contact && backend.touchUp) {
+        gesture.queue = gesture.queue.slice(-1);  // only the final position still matters
+        while (gesture.pump) await gesture.pump;
+        await backend.touchUp(udid, contact, lastX, lastY);
+      } else if (isTap) {
+        await backend.tap(udid, lastX, lastY);
+      } else {
+        await backend.swipe(udid, startX, startY, lastX, lastY, Math.max(35, Date.now() - gesture.startedAt));
+      }
+      ws?.send(JSON.stringify({ type: 'ack', seq, ok: true }));
+    } catch (err: any) {
+      ws?.send(JSON.stringify({ type: 'ack', seq, ok: false, error: String(err?.message || err) }));
+    }
   }
 
   private async handleClientCommand(ws: WebSocket, msg: any): Promise<void> {

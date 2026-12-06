@@ -145,6 +145,22 @@ export function extractAxeUiTree(response: unknown): AxNode {
   throw new Error('Unexpected empty AXe describe-ui response');
 }
 
+/** The contact token from `touch --down --input-mode selected` (only token-safe characters are accepted). */
+export function extractTouchContact(response: unknown): string | null {
+  const obj = response as Record<string, any> | null;
+  const token = obj?.data?.result?.token ?? obj?.result?.token;
+  return typeof token === 'string' && /^[A-Za-z0-9-]{1,128}$/.test(token) ? token : null;
+}
+
+/** The screen a selected-mode touch landed on; passing it back makes the next finger-down skip a lookup. */
+export function extractTouchScreen(response: unknown): { id: number; uuid: string } | null {
+  const obj = response as Record<string, any> | null;
+  const screen = obj?.data?.result?.screen ?? obj?.data?.result?.context ?? obj?.result?.screen;
+  const id = Number(screen?.id ?? screen?.screenID);
+  const uuid = screen?.uuid ?? screen?.screenUUID;
+  return Number.isInteger(id) && typeof uuid === 'string' && /^[A-Fa-f0-9-]{36}$/.test(uuid) ? { id, uuid } : null;
+}
+
 export class AxeBackend extends SimctlBackend {
   override readonly capabilities: BackendCapabilities = {
     kind: 'axe',
@@ -163,6 +179,7 @@ export class AxeBackend extends SimctlBackend {
   /** Portrait-normalized logical size read from the accessibility root, which is the point space AXe taps use. */
   private readonly measuredScreens = new Map<string, { width: number; height: number }>();
   private readonly lastMeasureAttempt = new Map<string, number>();
+  private readonly touchScreens = new Map<string, { id: number; uuid: string }>();
 
   constructor(private readonly axeBin: string) {
     super();
@@ -328,6 +345,41 @@ export class AxeBackend extends SimctlBackend {
     return { stop };
   }
 
+  // Live touch through `axe serve`: with --input-mode selected, a down returns a contact token; repeating
+  // --down with that token moves the finger and --up lifts it. Measured on Xcode 27: moves ~17-45 ms,
+  // lifts ~30-50 ms, finger-down ~300 ms when the screen is named (otherwise 0.3-1.2 s).
+  async touchDown(udid: string, x: number, y: number): Promise<string> {
+    const base = `touch -x ${Math.round(x)} -y ${Math.round(y)} --down --input-mode selected`;
+    const screen = this.touchScreens.get(udid);
+    let res: unknown;
+    try {
+      res = await this.pool.send(udid, screen ? `${base} --screen-id ${screen.id} --screen-uuid ${screen.uuid}` : base);
+    } catch (err) {
+      if (!screen) throw err;
+      this.touchScreens.delete(udid);  // the screen changed (e.g. a foldable): look it up again
+      res = await this.pool.send(udid, base);
+    }
+    const contact = extractTouchContact(res);
+    if (!contact) throw new Error('AXe did not return a touch contact token');
+    const seen = extractTouchScreen(res);
+    if (seen) this.touchScreens.set(udid, seen);
+    return contact;
+  }
+
+  async touchMove(udid: string, contact: string, x: number, y: number): Promise<void> {
+    await this.pool.send(
+      udid,
+      `touch -x ${Math.round(x)} -y ${Math.round(y)} --down --contact-token ${contact} --input-mode selected`,
+    );
+  }
+
+  async touchUp(udid: string, contact: string, x: number, y: number): Promise<void> {
+    await this.pool.send(
+      udid,
+      `touch -x ${Math.round(x)} -y ${Math.round(y)} --up --contact-token ${contact} --input-mode selected`,
+    );
+  }
+
   override async tap(udid: string, x: number, y: number): Promise<void> {
     await this.pool.send(udid, `tap -x ${Math.round(x)} -y ${Math.round(y)}`);
   }
@@ -396,6 +448,7 @@ export class AxeBackend extends SimctlBackend {
     this.confirmedOrientations.delete(udid);
     this.measuredScreens.delete(udid);
     this.lastMeasureAttempt.delete(udid);
+    this.touchScreens.delete(udid);
     await super.shutdown(udid);
   }
 

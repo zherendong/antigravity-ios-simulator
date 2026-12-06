@@ -141,7 +141,8 @@ function notePaintedFrame(udid: string, width: number, height: number) {
 async function detectH264(): Promise<boolean> {
   try {
     if (typeof VideoDecoder === 'undefined') return false;
-    const res = await VideoDecoder.isConfigSupported({ codec: 'avc1.640033', optimizeForLatency: true });
+    // High profile level 5.2: what the helper produces for a full-size phone screen at up to 120 fps.
+    const res = await VideoDecoder.isConfigSupported({ codec: 'avc1.640034', optimizeForLatency: true });
     return Boolean(res.supported);
   } catch {
     return false;
@@ -722,8 +723,26 @@ let activePointerId: number | null = null;
 let pointerDownPt: LogicalPoint | null = null;
 let pointerDownUdid: string | null = null;
 let pointerDownTs = 0;
+/** A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release. */
+let liveTouch: { udid: string; last: LogicalPoint; latest: LogicalPoint | null; framePending: boolean } | null = null;
+
+function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  cmdSeq++;
+  ws.send(JSON.stringify({ type: 'touch', phase, x: pt.x, y: pt.y, expectedUdid: udid, seq: cmdSeq }));
+  return true;
+}
+
+/** Lift a live finger (release, cancel, blur, device switch) so the simulator never keeps a touch down. */
+function endLiveTouch(pt?: LogicalPoint | null) {
+  if (!liveTouch) return;
+  const touch = liveTouch;
+  liveTouch = null;
+  sendTouch('up', pt ?? touch.latest ?? touch.last, touch.udid);
+}
 
 function resetLivePointer() {
+  endLiveTouch();
   if (activePointerId !== null) {
     try { screenCanvas.releasePointerCapture(activePointerId); } catch {}
     activePointerId = null;
@@ -750,10 +769,37 @@ screenCanvas.addEventListener('pointerdown', (e) => {
   pointerDownUdid = displayedFrameUdid;
   pointerDownTs = performance.now();
   try { screenCanvas.setPointerCapture(e.pointerId); } catch {}
+  // With the WebSocket open the finger goes down on the simulator right away; otherwise the gesture is
+  // replayed as a tap or swipe on release through MCP.
+  if (sendTouch('down', pt, displayedFrameUdid)) {
+    liveTouch = { udid: displayedFrameUdid, last: pt, latest: null, framePending: false };
+  }
+});
+
+screenCanvas.addEventListener('pointermove', (e) => {
+  const touch = liveTouch;
+  if (!touch || activePointerId !== e.pointerId) return;
+  const pt = getLogicalPoint(e);
+  if (!pt) return;
+  touch.latest = pt;
+  if (touch.framePending) return;
+  touch.framePending = true;
+  requestAnimationFrame(() => {
+    touch.framePending = false;
+    if (liveTouch !== touch || !touch.latest) return;
+    sendTouch('move', touch.latest, touch.udid);
+    touch.last = touch.latest;
+    touch.latest = null;
+  });
 });
 
 screenCanvas.addEventListener('pointerup', (e) => {
   if (uiMode !== 'live' || activePointerId !== e.pointerId || !pointerDownPt || !pointerDownUdid) return;
+  if (liveTouch) {
+    endLiveTouch(getLogicalPoint(e));
+    resetLivePointer();
+    return;
+  }
   const startUdid = pointerDownUdid;
   const endPt = getLogicalPoint(e) ?? pointerDownPt;
   const elapsed = performance.now() - pointerDownTs;
@@ -783,6 +829,7 @@ screenCanvas.addEventListener('pointerup', (e) => {
 
 screenCanvas.addEventListener('pointercancel', resetLivePointer);
 screenCanvas.addEventListener('lostpointercapture', () => {
+  endLiveTouch();
   activePointerId = null;
   pointerDownPt = null;
   pointerDownUdid = null;

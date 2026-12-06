@@ -2,10 +2,11 @@
 //
 // The screen comes straight from the simulator's framebuffer through CoreSimulator's private screen API
 // (SimScreen / SimDisplayIOSurfaceRenderable, checked against Xcode 27) and is encoded by VideoToolbox
-// with hardware, low-latency rate control and no B-frames. A frame is encoded only when the screen
-// changed, at most --fps times per second, so a still screen costs nothing.
+// with hardware, low-latency rate control and no B-frames. Encoding follows the simulator's own frame
+// callbacks: each new frame is encoded right away, at most --fps times per second (the simulator draws
+// up to 120 Hz), so a still screen costs nothing and motion is not re-sampled on a fixed clock.
 //
-// Usage: sim-stream --udid <UDID> [--fps 60] [--scale 1.0] [--kbps 8000] [--developer-dir <dir>]
+// Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 12000] [--developer-dir <dir>]
 //
 // stdout: binary messages, each [1-byte type][4-byte big-endian payload length][payload]
 //   type 1  video config  UTF-8 JSON {"codec","width","height","description"}; description is the
@@ -136,8 +137,8 @@ static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFl
 
 static VTCompressionSessionRef session;
 static int32_t sessionWidth, sessionHeight;
-static double fps = 60, scale = 1.0;
-static int kbps = 8000;
+static double fps = 120, scale = 1.0;
+static int kbps = 12000;
 
 static void setProperty(CFStringRef key, CFTypeRef value) { VTSessionSetProperty(session, key, value); }
 
@@ -197,7 +198,7 @@ int main(int argc, char **argv) {
       else if ([flag isEqualToString:@"--developer-dir"]) developerDir = value;
       else fail([NSString stringWithFormat:@"Unknown option %@", flag]);
     }
-    if (!udid) fail(@"Usage: sim-stream --udid <UDID> [--fps 60] [--scale 1.0] [--kbps 8000] [--developer-dir <dir>]");
+    if (!udid) fail(@"Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 12000] [--developer-dir <dir>]");
 
     if (!dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW)) {
       fail(@"CoreSimulator.framework is not available");
@@ -215,24 +216,17 @@ int main(int argc, char **argv) {
     if (!screen) fail([NSString stringWithFormat:@"Simulator %@ has no main screen framebuffer (is it booted?)", udid]);
 
     dispatch_queue_t queue = dispatch_queue_create("sim-stream.capture", DISPATCH_QUEUE_SERIAL);
-    __block BOOL dirty = YES;     // encode once at start so a still screen still produces a keyframe
-    __block BOOL forceKey = YES;
+    __block BOOL forceKey = YES;  // the first frame, and any frame after a "keyframe" request
+    __block BOOL announced = NO;
+    __block double lastEncodeAt = 0;
+    __block BOOL trailingScheduled = NO;
+    const double minInterval = 1.0 / fps;
     VTPixelTransferSessionRef transfer = NULL;
     VTPixelTransferSessionCreate(NULL, &transfer);
 
-    // Callback blocks take no parameters on purpose: extra arguments from CoreSimulator are ignored safely.
-    MSG(void, id, SEL, NSUUID *, dispatch_queue_t, id, id, id)(
-        screen,
-        NSSelectorFromString(@"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:"),
-        [NSUUID UUID], queue, ^{ dirty = YES; }, ^{ dirty = YES; }, ^{ dirty = YES; });
-
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
-    uint64_t interval = (uint64_t)(1e9 / fps);
-    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, interval, interval / 10);
-    __block BOOL announced = NO;
-    dispatch_source_set_event_handler(timer, ^{
-      if (!dirty) return;
-      dirty = NO;
+    // Encodes what the framebuffer shows right now. Runs only on `queue`.
+    void (^encodeNow)(void) = ^{
+      lastEncodeAt = hostSeconds();
       @autoreleasepool {
         IOSurfaceRef surface = (__bridge IOSurfaceRef)call0(screen, @"framebufferSurface");
         if (!surface) return;
@@ -256,8 +250,30 @@ int main(int argc, char **argv) {
         if (copy) CVPixelBufferRelease(copy);
         CVPixelBufferRelease(source);
       }
-    });
-    dispatch_resume(timer);
+    };
+
+    // A new simulator frame (or a keyframe request): encode now, or, if the last encode was under 1/fps ago,
+    // once at the end of that interval with whatever is newest by then, so the last frame of a motion is never lost.
+    void (^frameArrived)(void) = ^{
+      double wait = lastEncodeAt + minInterval - hostSeconds();
+      if (wait <= 0) {
+        encodeNow();
+        return;
+      }
+      if (trailingScheduled) return;
+      trailingScheduled = YES;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), queue, ^{
+        trailingScheduled = NO;
+        encodeNow();
+      });
+    };
+
+    // Callback blocks take no parameters on purpose: extra arguments from CoreSimulator are ignored safely.
+    MSG(void, id, SEL, NSUUID *, dispatch_queue_t, id, id, id)(
+        screen,
+        NSSelectorFromString(@"registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:"),
+        [NSUUID UUID], queue, ^{ frameArrived(); }, ^{ frameArrived(); }, ^{ frameArrived(); });
+    dispatch_async(queue, frameArrived);  // a still screen still produces its first keyframe
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char line[128];
@@ -265,7 +281,7 @@ int main(int argc, char **argv) {
         if (strncmp(line, "keyframe", 8) == 0) {
           dispatch_async(queue, ^{
             forceKey = YES;
-            dirty = YES;
+            frameArrived();
           });
         }
       }
