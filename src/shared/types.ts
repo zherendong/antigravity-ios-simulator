@@ -102,6 +102,23 @@ export interface FramePayload {
   data: Buffer;
 }
 
+/** H.264 decoder configuration for one video stream (maps onto WebCodecs `VideoDecoderConfig`). */
+export interface VideoConfig {
+  /** RFC 6381 codec string, e.g. "avc1.640033". */
+  codec: string;
+  width: number;
+  height: number;
+  /** Base64 AVCDecoderConfigurationRecord (avcC); chunks are AVCC (length-prefixed NAL units). */
+  description: string;
+}
+
+/** One encoded H.264 access unit. */
+export interface VideoChunk {
+  key: boolean;
+  timestampUs: number;
+  data: Buffer;
+}
+
 export interface StatusBarOptions {
   time?: string;
   batteryLevel?: number;

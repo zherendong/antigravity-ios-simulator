@@ -1,5 +1,12 @@
 import type { DeviceInfo, EnvStatus, FramePayload } from '../shared/types.js';
-import type { FrameStreamHandle, LogStreamHandle, SimulatorBackend } from './backend.js';
+import type {
+  FrameStreamHandle,
+  LogStreamHandle,
+  SimulatorBackend,
+  VideoStreamCallbacks,
+  VideoStreamHandle,
+} from './backend.js';
+import { findSimStreamBinary, startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
 import { InteractionCoordinator } from './lease.js';
@@ -136,6 +143,17 @@ export class BackendManager {
   ): FrameStreamHandle | null {
     if (!this.activeUdid) return null;
     return this.activeBackend.startFrameStream(this.activeUdid, onFrame, onError);
+  }
+
+  /**
+   * Starts the native H.264 stream for the active simulator, or returns null when it is not available
+   * (demo mode, environment not ready, non-macOS, or the helper was not built).
+   */
+  startVideoStream(callbacks: VideoStreamCallbacks): VideoStreamHandle | null {
+    if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
+    const binary = findSimStreamBinary();
+    if (!binary) return null;
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks);
   }
 
   dispose(): void {

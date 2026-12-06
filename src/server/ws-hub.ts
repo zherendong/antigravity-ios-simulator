@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { FramePayload, HardwareButton, LogEntry } from '../shared/types.js';
-import type { FrameStreamHandle } from '../driver/backend.js';
+import type { FramePayload, HardwareButton, LogEntry, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
 import type { BackendManager } from '../driver/manager.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
@@ -10,13 +10,29 @@ const MIME_TAG: Record<FramePayload['mimeType'], number> = {
   'image/png': 2,
   'image/bmp': 3,
 };
+/** Binary tag for an H.264 access unit: [4][udidLen][udid][flags][8-byte BE timestamp µs][AVCC bytes]. */
+const VIDEO_TAG = 4;
+/** A viewer with more than this still buffered is skipped (and resynced on a later keyframe). */
+const MAX_BUFFERED_BYTES = 512 * 1024;
+
+interface ClientState {
+  /** The pane can decode H.264 (declared with ?video=h264 when it connects). */
+  h264: boolean;
+  /** Video frames are withheld from this viewer until the next keyframe. */
+  needsKeyframe: boolean;
+}
 
 export class SimulatorWsHub {
   readonly token = crypto.randomBytes(16).toString('hex');
   private readonly server: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<WebSocket>();
+  private readonly clientState = new Map<WebSocket, ClientState>();
   private frameHandle: FrameStreamHandle | null = null;
+  private videoHandle: VideoStreamHandle | null = null;
+  private lastVideoConfig: (VideoConfig & { udid: string }) | null = null;
+  /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
+  private videoFailedUdid: string | null = null;
   private port = 0;
 
   constructor(private readonly manager: BackendManager) {
@@ -57,7 +73,10 @@ export class SimulatorWsHub {
       });
     });
 
-    this.wss.on('connection', (ws) => this.handleConnection(ws));
+    this.wss.on('connection', (ws, req) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      this.handleConnection(ws, url.searchParams.get('video') === 'h264');
+    });
   }
 
   async start(): Promise<number> {
@@ -97,6 +116,7 @@ export class SimulatorWsHub {
 
   restartStream(): void {
     this.stopFrameStream();
+    this.videoFailedUdid = null;
     this.manager.stopLogStream();
     if (this.clients.size > 0) {
       this.ensureFrameStream();
@@ -120,8 +140,10 @@ export class SimulatorWsHub {
     this.broadcastJson({ type: 'log', udid, entry });
   }
 
-  private handleConnection(ws: WebSocket): void {
+  private handleConnection(ws: WebSocket, h264: boolean): void {
     this.clients.add(ws);
+    const state: ClientState = { h264, needsKeyframe: true };
+    this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
         type: 'hello',
@@ -130,6 +152,11 @@ export class SimulatorWsHub {
       }),
     );
 
+    if (this.videoHandle && h264) {
+      // Join a running video stream: decoder config first, then frames from the next keyframe on.
+      if (this.lastVideoConfig) ws.send(JSON.stringify({ type: 'video_config', ...this.lastVideoConfig }));
+      this.videoHandle.requestKeyframe();
+    }
     this.ensureFrameStream();
     const logUdid = this.manager.getActiveUdid();
     if (logUdid) {
@@ -140,6 +167,12 @@ export class SimulatorWsHub {
       if (isBinary) return;
       try {
         const msg = JSON.parse(raw.toString('utf8'));
+        if (msg?.type === 'request_keyframe') {
+          // The pane's decoder lost sync (error or backlog): resend frames from a fresh keyframe.
+          state.needsKeyframe = true;
+          this.videoHandle?.requestKeyframe();
+          return;
+        }
         await this.handleClientCommand(ws, msg);
       } catch (err: any) {
         ws.send(JSON.stringify({ type: 'error', message: String(err?.message || err) }));
@@ -148,9 +181,12 @@ export class SimulatorWsHub {
 
     ws.on('close', () => {
       this.clients.delete(ws);
+      this.clientState.delete(ws);
       if (this.clients.size === 0) {
         this.stopFrameStream();
         this.manager.stopLogStream();
+      } else {
+        this.ensureFrameStream();  // the remaining viewers may all decode H.264 now
       }
     });
   }
@@ -234,14 +270,80 @@ export class SimulatorWsHub {
     }
   }
 
+  /** Video only when every viewer can decode H.264; one viewer without it moves everyone to image frames. */
+  private wantsVideo(udid: string): boolean {
+    if (this.clientState.size === 0 || this.videoFailedUdid === udid) return false;
+    for (const state of this.clientState.values()) {
+      if (!state.h264) return false;
+    }
+    return true;
+  }
+
   private ensureFrameStream(): void {
-    if (this.frameHandle) return;
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== 'Booted') return;
+    const wantVideo = this.wantsVideo(device.udid);
+    if ((wantVideo && this.videoHandle) || (!wantVideo && this.frameHandle)) return;
+    this.stopFrameStream();
+    if (wantVideo && this.startVideoStream(device.udid)) return;
+    this.startImageStream(device.udid);
+  }
 
-    const streamUdid = device.udid;
+  private startVideoStream(streamUdid: string): boolean {
+    for (const state of this.clientState.values()) state.needsKeyframe = true;
+    let handle: VideoStreamHandle | null = null;
+    handle = this.manager.startVideoStream({
+      onConfig: (config) => {
+        if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
+        this.lastVideoConfig = { ...config, udid: streamUdid };
+        this.broadcastJson({ type: 'video_config', ...this.lastVideoConfig });
+      },
+      onChunk: (chunk) => {
+        if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
+        this.sendVideoChunk(streamUdid, chunk);
+      },
+      onError: (err) => {
+        if (this.videoHandle !== handle) return;
+        this.videoHandle = null;
+        this.lastVideoConfig = null;
+        this.videoFailedUdid = streamUdid;
+        this.broadcastJson({ type: 'stream_error', udid: streamUdid, message: `${err.message}; switching to image frames.` });
+        this.ensureFrameStream();
+      },
+    });
+    this.videoHandle = handle;
+    // Not available here (helper not built, demo mode): stay on image frames instead of retrying per viewer.
+    if (!handle) this.videoFailedUdid = streamUdid;
+    return handle !== null;
+  }
+
+  private sendVideoChunk(udid: string, chunk: VideoChunk): void {
+    const udidBytes = Buffer.from(udid, 'utf8');
+    const head = 2 + udidBytes.length;
+    const packet = Buffer.allocUnsafe(head + 9 + chunk.data.length);
+    packet[0] = VIDEO_TAG;
+    packet[1] = udidBytes.length;
+    udidBytes.copy(packet, 2);
+    packet[head] = chunk.key ? 1 : 0;
+    packet.writeBigUInt64BE(BigInt(chunk.timestampUs), head + 1);
+    chunk.data.copy(packet, head + 9);
+
+    for (const [ws, state] of this.clientState) {
+      if (ws.readyState !== 1) continue;
+      if (state.needsKeyframe && !chunk.key) continue;
+      if (ws.bufferedAmount >= MAX_BUFFERED_BYTES) {
+        // A delta frame cannot be skipped on its own; drop until a keyframe this viewer can start from.
+        state.needsKeyframe = true;
+        this.videoHandle?.requestKeyframe();
+        continue;
+      }
+      ws.send(packet, { binary: true });
+      if (chunk.key) state.needsKeyframe = false;
+    }
+  }
+
+  private startImageStream(streamUdid: string): void {
     const udidBytes = Buffer.from(streamUdid, 'utf8');
-
     this.frameHandle = this.manager.startFrameStream(
       (frame) => {
         if (this.manager.getActiveUdid() !== streamUdid) return;
@@ -256,7 +358,7 @@ export class SimulatorWsHub {
         // Skip a viewer that has not drained earlier frames: dropping keeps the picture current,
         // queueing more would only add lag.
         for (const ws of this.clients) {
-          if (ws.readyState === 1 && ws.bufferedAmount < 512 * 1024) {
+          if (ws.readyState === 1 && ws.bufferedAmount < MAX_BUFFERED_BYTES) {
             ws.send(packet, { binary: true });
           }
         }
@@ -272,6 +374,12 @@ export class SimulatorWsHub {
       this.frameHandle.stop();
       this.frameHandle = null;
     }
+    if (this.videoHandle) {
+      const handle = this.videoHandle;
+      this.videoHandle = null;
+      handle.stop();
+    }
+    this.lastVideoConfig = null;
   }
 
   close(): void {
@@ -280,6 +388,7 @@ export class SimulatorWsHub {
       try { ws.close(); } catch {}
     }
     this.clients.clear();
+    this.clientState.clear();
     try { this.wss.close(); } catch {}
     try { this.server.close(); } catch {}
   }

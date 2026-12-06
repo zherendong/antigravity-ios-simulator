@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,3 +39,33 @@ fs.writeFileSync(outHtml, html, 'utf8');
 
 console.log(`Built server -> dist/server/index.js`);
 console.log(`Built UI     -> dist/ui/app.html (${(Buffer.byteLength(html) / 1024).toFixed(1)} KB)`);
+
+// 3. Build the native H.264 screen stream helper (macOS only; the server falls back to AXe/simctl images without it)
+if (process.platform === 'darwin') {
+  const helperOut = path.join(root, 'dist', 'bin', 'sim-stream');
+  fs.mkdirSync(path.dirname(helperOut), { recursive: true });
+  const res = spawnSync(
+    'xcrun',
+    [
+      'clang',
+      '-fobjc-arc',
+      '-O2',
+      '-mmacosx-version-min=12.0',
+      '-framework', 'Foundation',
+      '-framework', 'IOSurface',
+      '-framework', 'VideoToolbox',
+      '-framework', 'CoreMedia',
+      '-framework', 'CoreVideo',
+      '-o', helperOut,
+      path.join(root, 'native', 'sim-stream', 'sim-stream.m'),
+    ],
+    { encoding: 'utf8' },
+  );
+  if (res.status === 0) {
+    console.log('Built helper -> dist/bin/sim-stream');
+  } else {
+    console.warn(
+      `Skipped dist/bin/sim-stream (clang failed); live view will use AXe/simctl image frames.\n${res.stderr || res.error?.message || ''}`,
+    );
+  }
+}

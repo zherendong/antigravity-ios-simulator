@@ -16,8 +16,8 @@
 - **5 态环境引导页 + 零 Xcode 演示模式**：自动检测非 macOS、未装 Xcode、`xcode-select` 指向命令行工具、缺少 iOS Runtime 以及可选的 `AXe`；内置 **Demo Mode（模拟 iPhone 16 Pro）**，即使还没装 Xcode 也能完整体验 UI、流式画面、元素点选与批注回传。
 - **渐进增强的可插拔驱动层（`SimulatorBackend`）**：
   - **Layer 0（`xcrun simctl` 零依赖基线）**：只要装了 Xcode 即可开箱即用——设备启停、装包/启动/深链、深浅色、状态栏 9:41、定位模拟、实时日志、截图与实时预览。
-  - **Layer 1（可选 `AXe` 交互增强）**：安装 `brew install cameroncooke/axe/axe` 后自动启用。通过按设备常驻的 `axe serve` 进程池避免 Xcode 27 `dtuhidd` 丢点击，提供 `axe stream-video --format raw` 实时画面（异常断流时自动降级 `simctl` 预览）、直接触控/键盘注入与无障碍树读取。通过子进程边界与外部 CLI 解耦，本项目本体保持干净的 **MIT 协议**。
-- **双模视频传输**：优先走 `ws://127.0.0.1:<port>` 二进制帧流，并在受限宿主下自动回退到零 CSP 的 `tools/call` 通道。
+  - **Layer 1（可选 `AXe` 交互增强）**：安装 `brew install cameroncooke/axe/axe` 后自动启用。通过按设备常驻的 `axe serve` 进程池避免 Xcode 27 `dtuhidd` 丢点击，提供直接触控/键盘注入与无障碍树读取。通过子进程边界与外部 CLI 解耦，本项目本体保持干净的 **MIT 协议**。
+- **原生 H.264 实时画面**：一个小的原生辅助程序（`native/sim-stream`，`npm run build` 时用本机 `clang` 编译）通过 CoreSimulator 直接读取模拟器的屏幕缓冲，用 VideoToolbox 硬件编码成 H.264；只在屏幕变化时发帧，最高 60 fps，经本机 WebSocket 发给面板，由 WebCodecs `VideoDecoder` 解码。在 Xcode 27 的 iPhone 18 Pro Max 模拟器上实测：1320×2868 滑动时 57–60 fps，约 6 Mbps，只占一个 CPU 核的几个百分点。辅助程序或解码器不可用时退回图片帧（先 `axe stream-video`，再 `simctl` 截图）；WebSocket 被宿主拦截时退回 MCP `tools/call` 轮询。
 - **Agent 原生交互亮点**：
   - **4 个紧凑型模型工具**（`sim_device`、`sim_inspect`、`sim_interact`、`sim_capture`），统一采用设备逻辑点（`pt`）坐标与单空格缩进压缩无障碍树。
   - **DevTools 风格元素点选器**：点击模拟器画面上的任意控件即可高亮边框，并通过 `updateModelContext` 一键将控件信息与截图胶囊挂回对话框。

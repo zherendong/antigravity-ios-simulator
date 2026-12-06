@@ -1,0 +1,138 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { SimulatorWsHub } from '../src/server/ws-hub.js';
+import type { VideoStreamCallbacks } from '../src/driver/backend.js';
+
+const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
+
+function fakeManager() {
+  const video: { callbacks: VideoStreamCallbacks | null; keyframeRequests: number; stopped: number; starts: number } = {
+    callbacks: null,
+    keyframeRequests: 0,
+    stopped: 0,
+    starts: 0,
+  };
+  const images = { starts: 0, stopped: 0 };
+  const manager = {
+    getActiveUdid: () => UDID,
+    getActiveDevice: () => ({ udid: UDID, state: 'Booted' }),
+    getBackend: () => ({ capabilities: { kind: 'axe', label: 'test' } }),
+    coordinator: { recordHumanStep() {} },
+    ensureLogStream() {},
+    stopLogStream() {},
+    startVideoStream(callbacks: VideoStreamCallbacks) {
+      video.starts++;
+      video.callbacks = callbacks;
+      return { stop: () => void video.stopped++, requestKeyframe: () => void video.keyframeRequests++ };
+    },
+    startFrameStream() {
+      images.starts++;
+      return { stop: () => void images.stopped++ };
+    },
+  };
+  return { manager, video, images };
+}
+
+interface Received { text: any[]; binary: Buffer[] }
+
+async function connect(hub: SimulatorWsHub, h264: boolean): Promise<{ ws: WebSocket; got: Received }> {
+  const ws = new WebSocket(`${hub.getWsUrl()}${h264 ? '&video=h264' : ''}`);
+  const got: Received = { text: [], binary: [] };
+  ws.on('message', (data, isBinary) => {
+    if (isBinary) got.binary.push(data as Buffer);
+    else got.text.push(JSON.parse(String(data)));
+  });
+  await new Promise((resolve) => ws.once('open', resolve));
+  await new Promise((r) => setTimeout(r, 20));
+  return { ws, got };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 30));
+const chunk = (key: boolean, n: number) => ({ key, timestampUs: n, data: Buffer.from([0, 0, 0, 1, n]) });
+const config = { codec: 'avc1.640033', width: 1320, height: 2868, description: 'AA==' };
+
+describe('SimulatorWsHub H.264 video', () => {
+  let hub: SimulatorWsHub | null = null;
+  const sockets: WebSocket[] = [];
+  afterEach(() => {
+    for (const s of sockets.splice(0)) s.close();
+    hub?.close();
+    hub = null;
+  });
+
+  it('streams config then frames from the first keyframe, and resyncs late joiners on a keyframe', async () => {
+    const { manager, video, images } = fakeManager();
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    expect(video.starts).toBe(1);
+    expect(images.starts).toBe(0);
+
+    video.callbacks!.onChunk(chunk(false, 1)); // before any keyframe: withheld
+    video.callbacks!.onConfig(config);
+    video.callbacks!.onChunk(chunk(true, 2));
+    video.callbacks!.onChunk(chunk(false, 3));
+    await tick();
+    expect(a.got.text.find((m) => m.type === 'video_config')).toMatchObject({ ...config, udid: UDID });
+    expect(a.got.binary.map((b) => b[0])).toEqual([4, 4]);
+    expect(a.got.binary.map((b) => b[b.length - 1])).toEqual([2, 3]);
+
+    const before = video.keyframeRequests;
+    const b = await connect(hub, true);
+    sockets.push(b.ws);
+    expect(b.got.text.find((m) => m.type === 'video_config')).toMatchObject(config);
+    expect(video.keyframeRequests).toBe(before + 1);
+    video.callbacks!.onChunk(chunk(false, 4)); // B waits for a keyframe, A keeps receiving
+    video.callbacks!.onChunk(chunk(true, 5));
+    await tick();
+    expect(b.got.binary.map((x) => x[x.length - 1])).toEqual([5]);
+    expect(a.got.binary.map((x) => x[x.length - 1])).toEqual([2, 3, 4, 5]);
+  });
+
+  it('switches everyone to image frames when a viewer without H.264 joins, and back when it leaves', async () => {
+    const { manager, video, images } = fakeManager();
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    const legacy = await connect(hub, false);
+    expect(video.stopped).toBe(1);
+    expect(images.starts).toBe(1);
+    legacy.ws.close();
+    await tick();
+    expect(images.stopped).toBe(1);
+    expect(video.starts).toBe(2);
+  });
+
+  it('falls back to image frames when the helper fails', async () => {
+    const { manager, video, images } = fakeManager();
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    video.callbacks!.onError(new Error('sim-stream stopped (code=1)'));
+    await tick();
+    expect(images.starts).toBe(1);
+    expect(a.got.text.find((m) => m.type === 'stream_error')?.message).toMatch(/switching to image frames/);
+  });
+
+  it('honors a keyframe request from a viewer whose decoder lost sync', async () => {
+    const { manager, video } = fakeManager();
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    video.callbacks!.onConfig(config);
+    video.callbacks!.onChunk(chunk(true, 1));
+    await tick();
+    const before = video.keyframeRequests;
+    a.ws.send(JSON.stringify({ type: 'request_keyframe' }));
+    await tick();
+    expect(video.keyframeRequests).toBe(before + 1);
+    video.callbacks!.onChunk(chunk(false, 2)); // withheld until the requested keyframe
+    video.callbacks!.onChunk(chunk(true, 3));
+    await tick();
+    expect(a.got.binary.map((x) => x[x.length - 1])).toEqual([1, 3]);
+  });
+});

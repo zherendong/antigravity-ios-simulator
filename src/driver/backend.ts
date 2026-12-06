@@ -8,6 +8,8 @@ import type {
   LogEntry,
   Orientation,
   StatusBarOptions,
+  VideoChunk,
+  VideoConfig,
 } from '../shared/types.js';
 
 export interface FrameStreamHandle {
@@ -16,6 +18,19 @@ export interface FrameStreamHandle {
 
 export interface LogStreamHandle {
   stop(): void;
+}
+
+export interface VideoStreamCallbacks {
+  onConfig(config: VideoConfig): void;
+  onChunk(chunk: VideoChunk): void;
+  /** The stream ended unexpectedly; the caller should switch to image frames. */
+  onError(err: Error): void;
+}
+
+export interface VideoStreamHandle {
+  stop(): void;
+  /** Ask for a keyframe soon (a viewer joined or lost sync). */
+  requestKeyframe(): void;
 }
 
 export interface SimulatorBackend {

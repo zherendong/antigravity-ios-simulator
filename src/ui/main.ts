@@ -47,6 +47,12 @@ let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
 let lastRemeasureKey: string | null = null;
+// H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
+let h264Supported = false;
+let videoDecoder: VideoDecoder | null = null;
+let videoStream: { gen: number; udid: string; config: VideoDecoderConfig } | null = null;
+let videoNeedsKey = true;
+let videoErrorTimes: number[] = [];
 const INSPECT_IDLE_LABEL = 'Inspect (paused) — hover & click';
 let logs: LogEntry[] = [];
 let logsUdid: string | null = null;
@@ -98,39 +104,148 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
         screenCanvas.height = bmp.height;
       }
       screenCtx.drawImage(bmp, 0, 0);
-      const observedOrientation: Orientation = bmp.width > bmp.height ? 'landscape' : 'portrait';
-      const frameSizeChanged =
-        !displayedFrameSize || displayedFrameSize.width !== bmp.width || displayedFrameSize.height !== bmp.height;
-      displayedFrameSize = { width: bmp.width, height: bmp.height };
+      notePaintedFrame(next.udid, bmp.width, bmp.height);
       bmp.close();
-
-      displayedFrameUdid = next.udid;
-      const orientationChanged = displayedFrameOrientation !== observedOrientation;
-      if (orientationChanged) {
-        displayedFrameOrientation = observedOrientation;
-        $('bezel').classList.toggle('landscape', observedOrientation === 'landscape');
-        if (uiMode === 'inspect') {
-          resetInspectState();
-          void loadInspectTree();
-        } else if (uiMode === 'annotate') {
-          annotateStrokes = [];
-          clearOverlay();
-        }
-      }
-      if (orientationChanged || frameSizeChanged) {
-        updateScreenBoxSize();
-        applyZoom();
-      }
-      if (frameSizeChanged) checkScreenGeometry();
-      wsFramesInSec++;
     } catch {}
   }
   rendering = false;
 }
 
+/** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
+function notePaintedFrame(udid: string, width: number, height: number) {
+  const observedOrientation: Orientation = width > height ? 'landscape' : 'portrait';
+  const frameSizeChanged = !displayedFrameSize || displayedFrameSize.width !== width || displayedFrameSize.height !== height;
+  displayedFrameSize = { width, height };
+  displayedFrameUdid = udid;
+  const orientationChanged = displayedFrameOrientation !== observedOrientation;
+  if (orientationChanged) {
+    displayedFrameOrientation = observedOrientation;
+    $('bezel').classList.toggle('landscape', observedOrientation === 'landscape');
+    if (uiMode === 'inspect') {
+      resetInspectState();
+      void loadInspectTree();
+    } else if (uiMode === 'annotate') {
+      annotateStrokes = [];
+      clearOverlay();
+    }
+  }
+  if (orientationChanged || frameSizeChanged) {
+    updateScreenBoxSize();
+    applyZoom();
+  }
+  if (frameSizeChanged) checkScreenGeometry();
+  wsFramesInSec++;
+}
+
+// --- H.264 video (WebCodecs) ---
+async function detectH264(): Promise<boolean> {
+  try {
+    if (typeof VideoDecoder === 'undefined') return false;
+    const res = await VideoDecoder.isConfigSupported({ codec: 'avc1.640033', optimizeForLatency: true });
+    return Boolean(res.supported);
+  } catch {
+    return false;
+  }
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+function closeVideoDecoder() {
+  if (videoDecoder) {
+    try { videoDecoder.close(); } catch {}
+  }
+  videoDecoder = null;
+  videoStream = null;
+  videoNeedsKey = true;
+}
+
+/** Ask the server for a keyframe, e.g. after the decoder lost sync or a frozen mode ended. */
+function requestKeyframe() {
+  if (videoStream && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'request_keyframe' }));
+  }
+}
+
+function configureVideo(gen: number, msg: any) {
+  closeVideoDecoder();
+  videoStream = {
+    gen,
+    udid: String(msg.udid),
+    config: {
+      codec: String(msg.codec),
+      description: base64ToBytes(String(msg.description)),
+      codedWidth: Number(msg.width),
+      codedHeight: Number(msg.height),
+      optimizeForLatency: true,
+      hardwareAcceleration: 'prefer-hardware',
+    },
+  };
+  createVideoDecoder();
+}
+
+function createVideoDecoder() {
+  const stream = videoStream;
+  if (!stream) return;
+  const decoder = new VideoDecoder({
+    output: (frame) => paintVideoFrame(stream.gen, stream.udid, frame),
+    error: () => {
+      if (videoDecoder !== decoder) return;
+      videoDecoder = null;
+      const now = Date.now();
+      videoErrorTimes = [...videoErrorTimes.filter((t) => now - t < 10_000), now];
+      if (videoErrorTimes.length >= 3) {
+        // Keeps failing: reconnect without H.264 so the server sends image frames instead.
+        h264Supported = false;
+        showToast('Video decoding failed; switching to image frames');
+        startTransport();
+        return;
+      }
+      createVideoDecoder();
+      requestKeyframe();
+    },
+  });
+  decoder.configure(stream.config);
+  videoDecoder = decoder;
+  videoNeedsKey = true;
+}
+
+function decodeVideoChunk(gen: number, udid: string, key: boolean, timestamp: number, data: Uint8Array) {
+  const stream = videoStream;
+  if (!videoDecoder || !stream || stream.gen !== gen || stream.udid !== udid) return;
+  if (videoNeedsKey && !key) return;
+  if (!key && videoDecoder.decodeQueueSize > 6) {
+    // Decoder is behind: skip to the next keyframe rather than show ever-older frames.
+    videoNeedsKey = true;
+    requestKeyframe();
+    return;
+  }
+  videoNeedsKey = false;
+  videoDecoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data }));
+}
+
+function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
+  try {
+    // While Inspect/Annotate freeze the picture, keep decoding (so the decoder stays in sync) but do not paint.
+    if (gen !== transportGen || (snapshot?.activeUdid && udid !== snapshot.activeUdid) || isScreenFrozen()) return;
+    const width = frame.displayWidth;
+    const height = frame.displayHeight;
+    if (screenCanvas.width !== width || screenCanvas.height !== height) {
+      screenCanvas.width = width;
+      screenCanvas.height = height;
+    }
+    screenCtx.drawImage(frame, 0, 0);
+    notePaintedFrame(udid, width, height);
+  } finally {
+    frame.close();
+  }
+}
+
 function stopTransport() {
   transportGen++;
   latestFrame = null;
+  closeVideoDecoder();
   wsIntentionalClose = true;
   if (ws) {
     try { ws.close(); } catch {}
@@ -187,7 +302,7 @@ function startTransport() {
   wsIntentionalClose = false;
   const wsGen = ++transportGen;
   try {
-    const sock = new WebSocket(url);
+    const sock = new WebSocket(h264Supported ? `${url}&video=h264` : url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
@@ -210,13 +325,24 @@ function startTransport() {
             showToast(msg.message);
           } else if (msg.type === 'state_changed') {
             void refreshState(false);
+          } else if (msg.type === 'video_config' && msg.udid && msg.codec && msg.description) {
+            configureVideo(wsGen, msg);
           }
         } catch {}
         return;
       }
-      if (isScreenFrozen()) return;
       const view = new Uint8Array(ev.data);
       if (view.length < 3) return;
+      if (view[0] === 4) {
+        // H.264: [4][udidLen][udid][flags][8-byte BE timestamp µs][AVCC access unit]
+        const at = 2 + view[1];
+        if (view.length <= at + 9) return;
+        const frameUdid = textDecoder.decode(view.subarray(2, at));
+        const timestamp = Number(new DataView(view.buffer, view.byteOffset + at + 1, 8).getBigUint64(0));
+        decodeVideoChunk(wsGen, frameUdid, (view[at] & 1) === 1, timestamp, view.subarray(at + 9));
+        return;
+      }
+      if (isScreenFrozen()) return;
       const mime = view[0] === 2 ? 'image/png' : view[0] === 3 ? 'image/bmp' : 'image/jpeg';
       const udidLen = view[1];
       if (view.length <= 2 + udidLen) return;
@@ -229,6 +355,7 @@ function startTransport() {
       ws = null;
       transportGen++;
       latestFrame = null;
+      closeVideoDecoder();
       displayedFrameUdid = null;
       displayedFrameSize = null;
       resetLivePointer();
@@ -247,7 +374,7 @@ function startTransport() {
 
 window.setInterval(() => {
   if ((ws && ws.readyState === WebSocket.OPEN) || fallbackTimer !== null) {
-    $('fps-badge').textContent = `${wsFramesInSec} fps`;
+    $('fps-badge').textContent = `${wsFramesInSec} fps${videoStream ? ' · H.264' : ''}`;
   }
   wsFramesInSec = 0;
 }, 1000);
@@ -751,6 +878,7 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
   resetInspectState();
   annotateStrokes = [];
   clearOverlay();
+  if (next === 'live') requestKeyframe();
 
   $('pill-inspect').classList.toggle('active', next === 'inspect');
   $('pill-annotate').classList.toggle('active', next === 'annotate');
@@ -1044,6 +1172,7 @@ $('mode-refresh').addEventListener('click', () => {
   // Dropping the tree unfreezes the screen, so the picture catches up while the new tree loads.
   resetInspectState();
   clearOverlay();
+  requestKeyframe();
   void loadInspectTree();
 });
 
@@ -1336,6 +1465,7 @@ app.onhostcontextchanged = (ctx: any) => {
 };
 
 async function init() {
+  h264Supported = await detectH264();
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);

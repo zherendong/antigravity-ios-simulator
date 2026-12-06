@@ -16,8 +16,8 @@ An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a fi
 - **5-State Setup Wizard + Zero-Xcode Demo Mode**: Automatically detects `non_macos`, missing Xcode, unselected `xcode-select`, missing iOS Simulator runtime, and optional `AXe` availability. Includes a built-in **Demo Mode** (interactive mock iPhone 16 Pro) so anyone can test the full UI and agent loop even without Xcode installed.
 - **Pluggable Progressive-Enhancement Driver (`SimulatorBackend`)**:
   - **Layer 0 (`xcrun simctl`)**: Zero extra dependencies once Xcode is installed — device lifecycle, install/launch/deep links, dark/light mode, status bar override, GPS simulation, live console logs, screenshots, and live preview.
-  - **Layer 1 (`AXe`, optional)**: Auto-detected when `brew install cameroncooke/axe/axe` is installed. Uses a persistent per-device `axe serve` session pool (keeping Xcode 27 `dtuhidd` warm with low latency), `axe stream-video --format raw` JPEG streaming (with automatic fallback to `simctl` polling), direct tap/swipe/keyboard injection, and accessibility tree inspection. Kept cleanly separated over a subprocess boundary so this project stays **100% MIT**.
-- **Dual Video Transport**: Primary binary WebSocket (`ws://127.0.0.1:<port>`) with automatic zero-CSP fallback over MCP `tools/call`.
+  - **Layer 1 (`AXe`, optional)**: Auto-detected when `brew install cameroncooke/axe/axe` is installed. Uses a persistent per-device `axe serve` session pool (keeping Xcode 27 `dtuhidd` warm with low latency), direct tap/swipe/keyboard injection, and accessibility tree inspection. Kept cleanly separated over a subprocess boundary so this project stays **100% MIT**.
+- **Native H.264 Live View**: A small native helper (`native/sim-stream`, built with the local `clang` during `npm run build`) reads the simulator's screen buffer through CoreSimulator and encodes it with the VideoToolbox hardware encoder. Frames are sent only when the screen changes, up to 60 fps, over the loopback WebSocket, and the pane decodes them with WebCodecs `VideoDecoder`. Measured on an iPhone 18 Pro Max simulator (Xcode 27): 57–60 fps while scrolling at 1320×2868, about 6 Mbps, a few percent of one CPU core. If the helper or the decoder is unavailable, the pane falls back to image frames (`axe stream-video`, then `simctl` screenshots), and to MCP `tools/call` polling when the WebSocket is blocked.
 - **Agent-Native Ergonomics**:
   - **4 Compact Model Tools** (`sim_device`, `sim_inspect`, `sim_interact`, `sim_capture`) with device logical point (`pt`) coordinate discipline and a compact indented accessibility tree format.
   - **DevTools Element Inspector**: Click any element on the simulator screen to highlight its frame and attach its accessibility metadata + screenshot pill directly into chat via `updateModelContext`.
@@ -71,7 +71,8 @@ Antigravity / MCP Apps Host
   └── aux_pane UI <── postMessage + ws://127.0.0.1:<port> ─────────────┤
                                                                        ▼
                                                         Single-Process MCP Server
-                                                          ├── SimulatorWsHub (0-sub pause)
+                                                          ├── SimulatorWsHub (0-sub pause, H.264 or image frames)
+                                                          ├── sim-stream helper (screen buffer → VideoToolbox H.264)
                                                           ├── InteractionCoordinator (lease)
                                                           └── SimulatorBackend
                                                                ├── SimctlBackend (Layer 0)
@@ -85,7 +86,7 @@ Antigravity / MCP Apps Host
 
 - [x] **Milestone 1**: Repo scaffold, pluggable `SimulatorBackend`, `simctl` baseline, 5-state Setup Wizard, interactive `MockBackend` Demo Mode, 4-tool MCP contract, DevTools Element Inspector, Screenshot Annotator, Live Logs drawer, and unit/contract tests.
 - [ ] **Milestone 2**: Live macOS / Xcode 27 E2E tuning with `axe serve` and real iOS apps.
-- [ ] **Milestone 3**: Optional community MIT Swift native driver (`CoreSimulator` + `VideoToolbox` H.264 → WebCodecs `VideoDecoder`).
+- [x] **Milestone 3**: Native live view: CoreSimulator screen buffer + `VideoToolbox` H.264 → WebCodecs `VideoDecoder`.
 
 ---
 
