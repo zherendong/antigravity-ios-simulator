@@ -1,0 +1,17 @@
+{
+  "name": "ios-simulator",
+  "displayName": "iOS Simulator",
+  "description": "Interactive iOS Simulator workbench in the side pane (MCP App SEP-1865) with live screen streaming, DevTools element inspector, screenshot annotation, and compact agent tools.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Zheren Dong",
+    "url": "https://github.com/zherendong"
+  },
+  "repository": "https://github.com/zherendong/antigravity-ios-simulator",
+  "suggestedPrompts": [
+    "Open the iOS Simulator panel and check my Xcode environment",
+    "Inspect the current simulator screen UI hierarchy and verify button layout",
+    "Launch my app in the iOS Simulator and check recent console logs for errors"
+  ]
+}

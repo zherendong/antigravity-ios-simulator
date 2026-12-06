@@ -1,0 +1,25 @@
+{
+  "name": "antigravity-ios-simulator",
+  "version": "0.1.0",
+  "description": "Open-standard MCP App (SEP-1865) iOS Simulator workbench plugin for Antigravity IDE and compatible MCP Apps hosts.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "install-plugin": "node scripts/install-local.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

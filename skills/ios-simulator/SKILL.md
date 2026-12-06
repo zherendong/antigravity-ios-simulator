@@ -1,0 +1,25 @@
+---
+name: ios-simulator
+description: Drive, inspect, and debug apps inside the embedded iOS Simulator MCP App panel using compact, point-accurate tools.
+---
+
+# iOS Simulator Workflow
+
+Use the `ios-simulator` MCP server's 4 compact tools (`sim_device`, `sim_inspect`, `sim_interact`, `sim_capture`) whenever building, previewing, testing, or debugging an iOS app or mobile web page in the simulator.
+
+## Core Rules
+
+1. **Open / Attach First (`sim_device`)**:
+   - Call `sim_device` with `action: "open"` (or `"boot"` / `"launch"`) first.
+   - Read `screenPoints` (`width`, `height`, `orientation`) from the response. All tap and swipe coordinates are in **logical device points (`pt`)**, never physical screenshot pixels.
+2. **Inspect Text Tree Before Taking Screenshots (`sim_inspect`)**:
+   - Prefer `sim_inspect(mode="tree")` or `sim_inspect(mode="marker", marker="...")` to find buttons, text fields, labels, identifiers, and exact `pt` frames.
+   - Use `sim_capture(action="screenshot")` when visual layout, styling, colors, or animations need verification.
+3. **Interact Precisely (`sim_interact`)**:
+   - Prefer tapping by `identifier` or `label` when available, or use the center `(x, y)` of a node's `frame` from `sim_inspect`.
+   - Before automating a multi-step sequence, check `sim_device(action="recent_user_actions")` if the user may have interacted with the simulator manually.
+4. **Stay Build-System Agnostic**:
+   - This plugin intentionally does not wrap `xcodebuild`, Metro, or Flutter build commands.
+   - Build apps using Xcode's `xcrun mcpbridge`, `xcodebuild`, `npx expo`, or `flutter`, then install/launch the resulting `.app` bundle or URL with `sim_device(action="install" | "launch" | "open_url")`.
+5. **Read Attached Context Resources**:
+   - When the user attaches a context pill from the iOS Simulator side pane (element inspection, annotated screenshot, or recent logs), inspect the attached `sim://...` resource immediately via `read_resource`.

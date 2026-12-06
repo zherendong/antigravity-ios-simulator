@@ -1,0 +1,92 @@
+# antigravity-ios-simulator
+
+English | [简体中文](./README.zh-CN.md)
+
+An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a first-class **Antigravity IDE plugin** (`aux_pane`) — and portable to other MCP Apps-capable clients.
+
+> **Framework-agnostic by design**: Works with Swift/Xcode (`xcrun mcpbridge` / `xcodebuild`), React Native / Expo, Flutter, Capacitor, or Mobile Safari — without locking you into a build system.
+
+---
+
+## Features
+
+- **Side-Pane Interactive Workbench (`aux_pane`)**: Appears in the Antigravity `+` menu, auto-opens on agent tool calls, syncs automatically with host light/dark themes, and pauses frame streaming automatically when hidden to save battery.
+- **5-State Setup Wizard + Zero-Xcode Demo Mode**: Automatically detects `non_macos`, missing Xcode, unselected `xcode-select`, missing iOS Simulator runtime, and optional `AXe` availability. Includes a built-in **Demo Mode** (interactive mock iPhone 16 Pro) so anyone can test the full UI and agent loop even without Xcode installed.
+- **Pluggable Progressive-Enhancement Driver (`SimulatorBackend`)**:
+  - **Layer 0 (`xcrun simctl`)**: Zero extra dependencies once Xcode is installed — device lifecycle, install/launch/deep links, dark/light mode, status bar override, GPS simulation, live console logs, screenshots, and live preview.
+  - **Layer 1 (`AXe`, optional)**: Auto-detected when `brew install cameroncooke/tap/axe` is installed. Uses a persistent per-device `axe serve` session pool (keeping Xcode 27 `dtuhidd` warm with low latency), `axe stream-video --format raw` JPEG streaming, direct tap/swipe/keyboard injection, and accessibility tree inspection. Kept cleanly separated over a subprocess boundary so this project stays **100% MIT**.
+- **Dual Video Transport**: Primary binary WebSocket (`ws://127.0.0.1:<port>`) with automatic zero-CSP fallback over MCP `tools/call`.
+- **Agent-Native Ergonomics**:
+  - **4 Compact Model Tools** (`sim_device`, `sim_inspect`, `sim_interact`, `sim_capture`) with device logical point (`pt`) coordinate discipline and a compact indented accessibility tree format.
+  - **DevTools Element Inspector**: Click any element on the simulator screen to highlight its frame and attach its accessibility metadata + screenshot pill directly into chat via `updateModelContext`.
+  - **Screenshot Annotator**: Freeze and draw markup directly onto the screen, then attach the annotated PNG (`sim://annotations/...`) as a context pill.
+  - **Human-Agent Interaction Lease**: Prevents manual clicks from fighting automated agent steps and exposes `recent_user_actions` to the agent.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Node.js >= 20**
+- **macOS + Xcode** (with an iOS Simulator runtime) for real simulators — or use **Demo Mode** on any OS without Xcode.
+- *(Optional, recommended for full touch & UI inspection)*:
+  ```bash
+  brew install cameroncooke/tap/axe
+  ```
+
+### Install Locally in Antigravity
+
+```bash
+git clone https://github.com/zherendong/antigravity-ios-simulator.git
+cd antigravity-ios-simulator
+npm install
+npm run build
+npm run install-plugin
+```
+
+`npm run install-plugin` symlinks this repository to `~/.gemini/config/plugins/ios-simulator`.
+
+Open Antigravity's right-hand side pane **`+` menu** and select **iOS Simulator**.
+
+---
+
+## Development & Testing
+
+```bash
+npm run typecheck   # Strict TypeScript check
+npm test            # Vitest unit & MCP contract tests (no Xcode required)
+npm run build       # Bundles dist/server/index.js and single-file dist/ui/app.html
+```
+
+---
+
+## Architecture Overview
+
+```text
+Antigravity / MCP Apps Host
+  ├── Agent Chat  <── stdio MCP (4 compact tools + sim:// resources) ──┐
+  └── aux_pane UI <── postMessage + ws://127.0.0.1:<port> ─────────────┤
+                                                                       ▼
+                                                        Single-Process MCP Server
+                                                          ├── SimulatorWsHub (0-sub pause)
+                                                          ├── InteractionCoordinator (lease)
+                                                          └── SimulatorBackend
+                                                               ├── SimctlBackend (Layer 0)
+                                                               ├── AxeBackend (Layer 1, persistent `axe serve`)
+                                                               └── MockBackend (Demo / CI)
+```
+
+---
+
+## Roadmap
+
+- [x] **Milestone 1**: Repo scaffold, pluggable `SimulatorBackend`, `simctl` baseline, 5-state Setup Wizard, interactive `MockBackend` Demo Mode, 4-tool MCP contract, DevTools Element Inspector, Screenshot Annotator, Live Logs drawer, and unit/contract tests.
+- [ ] **Milestone 2**: Live macOS / Xcode 27 E2E tuning with `axe serve` and real iOS apps.
+- [ ] **Milestone 3**: Optional community MIT Swift native driver (`CoreSimulator` + `VideoToolbox` H.264 → WebCodecs `VideoDecoder`).
+
+---
+
+## License
+
+[MIT](./LICENSE)

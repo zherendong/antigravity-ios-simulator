@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { classifyEnvironment, parseSimctlRuntimes } from '../src/driver/env-check.js';
+
+describe('env-check', () => {
+  it('detects non-macOS platforms', () => {
+    const res = classifyEnvironment({
+      platform: 'linux',
+      xcodeAppPath: null,
+      developerDir: null,
+      iosRuntimes: [],
+      axePath: null,
+    });
+    expect(res.state).toBe('non_macos');
+  });
+
+  it('detects xcode_missing when neither Xcode.app nor developer dir is present', () => {
+    const res = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: null,
+      developerDir: '/Library/Developer/CommandLineTools',
+      iosRuntimes: [],
+      axePath: null,
+    });
+    expect(res.state).toBe('xcode_missing');
+    expect(res.xcodeInstalled).toBe(false);
+  });
+
+  it('detects xcode_not_selected when Xcode.app exists but CommandLineTools is active', () => {
+    const res = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: '/Applications/Xcode.app',
+      developerDir: '/Library/Developer/CommandLineTools',
+      iosRuntimes: [],
+      axePath: null,
+    });
+    expect(res.state).toBe('xcode_not_selected');
+    expect(res.commands.selectXcode).toContain('sudo xcode-select -s');
+  });
+
+  it('detects runtime_missing when Xcode is selected but no iOS runtime exists', () => {
+    const res = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: '/Applications/Xcode.app',
+      developerDir: '/Applications/Xcode.app/Contents/Developer',
+      iosRuntimes: [],
+      axePath: null,
+    });
+    expect(res.state).toBe('runtime_missing');
+    expect(res.commands.downloadRuntime).toBe('xcodebuild -downloadPlatform iOS');
+  });
+
+  it('returns ready and reflects optional AXe installation', () => {
+    const readyNoAxe = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: '/Applications/Xcode.app',
+      developerDir: '/Applications/Xcode.app/Contents/Developer',
+      iosRuntimes: ['iOS 18.4'],
+      axePath: null,
+    });
+    expect(readyNoAxe.state).toBe('ready');
+    expect(readyNoAxe.axeInstalled).toBe(false);
+    expect(readyNoAxe.commands.installAxe).toContain('brew install');
+
+    const readyWithAxe = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: '/Applications/Xcode.app',
+      developerDir: '/Applications/Xcode.app/Contents/Developer',
+      iosRuntimes: ['iOS 18.4'],
+      axePath: '/opt/homebrew/bin/axe',
+    });
+    expect(readyWithAxe.state).toBe('ready');
+    expect(readyWithAxe.axeInstalled).toBe(true);
+    expect(readyWithAxe.commands.installAxe).toBeUndefined();
+  });
+
+  it('parses available iOS runtimes from simctl JSON', () => {
+    const json = JSON.stringify({
+      runtimes: [
+        { name: 'iOS 18.4', platform: 'iOS', isAvailable: true },
+        { name: 'iOS 17.0', platform: 'iOS', isAvailable: false },
+        { name: 'watchOS 11.0', platform: 'watchOS', isAvailable: true },
+      ],
+    });
+    expect(parseSimctlRuntimes(json)).toEqual(['iOS 18.4']);
+  });
+});

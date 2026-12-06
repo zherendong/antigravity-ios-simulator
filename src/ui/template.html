@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>iOS Simulator</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--color-background-primary, #ffffff);
+      color: var(--color-text-primary, #171717);
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+      font-size: 12px;
+      user-select: none;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    /* Top bars */
+    .menubar, .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--color-border-secondary, rgba(128,128,128,0.18));
+      background: var(--color-background-primary, #ffffff);
+      flex-shrink: 0;
+    }
+    .menubar-left, .menubar-right, .toolbar-left, .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .menu-wrap { position: relative; }
+    .menu-btn, .icon-btn, .chip-btn, select {
+      background: transparent;
+      color: var(--color-text-primary, #171717);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 4px 7px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .menu-btn:hover, .icon-btn:hover, .chip-btn:hover {
+      background: var(--color-background-secondary, rgba(128,128,128,0.1));
+    }
+    .icon-btn.active {
+      background: rgba(37, 99, 235, 0.14);
+      color: #2563eb;
+      border-color: rgba(37, 99, 235, 0.3);
+    }
+    select {
+      border-color: var(--color-border-secondary, rgba(128,128,128,0.22));
+      background: var(--color-background-secondary, rgba(128,128,128,0.06));
+      max-width: 210px;
+    }
+
+    .dropdown {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 185px;
+      padding: 4px;
+      border-radius: 8px;
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.25));
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+      z-index: 40;
+      display: none;
+    }
+    .dropdown.open { display: block; }
+    .dropdown button {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: var(--color-text-primary, #171717);
+      border: none;
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .dropdown button:hover {
+      background: var(--color-background-secondary, rgba(128,128,128,0.12));
+    }
+    .dropdown .sep {
+      height: 1px;
+      background: var(--color-border-secondary, rgba(128,128,128,0.18));
+      margin: 4px 2px;
+    }
+
+    .badge {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.25));
+      background: var(--color-background-secondary, rgba(128,128,128,0.08));
+      color: var(--color-text-secondary, #525252);
+      white-space: nowrap;
+    }
+    .badge.demo { color: #7c3aed; border-color: rgba(124,58,237,0.35); background: rgba(124,58,237,0.08); }
+    .badge.axe { color: #059669; border-color: rgba(5,150,105,0.35); background: rgba(5,150,105,0.08); }
+    .badge.simctl { color: #d97706; border-color: rgba(217,119,6,0.35); background: rgba(217,119,6,0.08); }
+
+    /* Center stage */
+    .stage {
+      flex: 1;
+      position: relative;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 12px 72px;
+      background: var(--color-background-secondary, rgba(128,128,128,0.04));
+    }
+
+    /* Realistic iPhone Bezel */
+    .bezel {
+      position: relative;
+      padding: 12px;
+      border-radius: 46px;
+      background: #141416;
+      box-shadow:
+        0 0 0 2px #52525b,
+        0 0 0 4px #18181b,
+        0 18px 42px rgba(0, 0, 0, 0.28);
+      transition: transform 0.15s ease;
+      transform-origin: center center;
+    }
+    .bezel.frameless {
+      padding: 0;
+      border-radius: 12px;
+      background: transparent;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+    }
+    .bezel.landscape { border-radius: 36px; }
+
+    .screen-box {
+      position: relative;
+      width: 280px;
+      height: 606px;
+      border-radius: 34px;
+      overflow: hidden;
+      background: #0a0a0c;
+    }
+    .bezel.frameless .screen-box { border-radius: 12px; }
+    .bezel.landscape .screen-box {
+      width: 540px;
+      height: 250px;
+      border-radius: 26px;
+    }
+
+    canvas#screen, canvas#overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    canvas#screen { touch-action: none; cursor: pointer; }
+    canvas#overlay { pointer-events: none; }
+    canvas#overlay.interactive { pointer-events: auto; cursor: crosshair; }
+
+    /* Setup Wizard inside iPhone screen */
+    .setup-screen {
+      position: absolute;
+      inset: 0;
+      background: var(--color-background-primary, #ffffff);
+      color: var(--color-text-primary, #171717);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 36px 18px 20px;
+      overflow-y: auto;
+    }
+    .setup-head { text-align: center; }
+    .setup-head h1 { font-size: 18px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.02em; }
+    .setup-head p { font-size: 11.5px; color: var(--color-text-secondary, #6b7280); margin: 0 0 18px; }
+
+    .step-list { display: flex; flex-direction: column; gap: 8px; }
+    .step-item {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--color-background-secondary, #f3f4f6);
+      border: 1px solid var(--color-border-secondary, rgba(128,128,128,0.14));
+    }
+    .step-item.muted { opacity: 0.55; }
+    .step-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      border: 1.5px solid var(--color-text-secondary, #6b7280);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .step-dot.done {
+      border-color: #16a34a;
+      background: #16a34a;
+      color: #fff;
+    }
+    .step-title { font-weight: 600; font-size: 12px; }
+    .step-desc { font-size: 11px; color: var(--color-text-secondary, #6b7280); margin-top: 2px; }
+    .cmd-chip {
+      margin-top: 5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: var(--color-background-primary, #fff);
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.25));
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .setup-poll {
+      text-align: center;
+      font-size: 11px;
+      color: var(--color-text-secondary, #6b7280);
+      margin-top: 12px;
+    }
+    .setup-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+    .primary-btn {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: none;
+      background: var(--color-text-primary, #171717);
+      color: var(--color-background-primary, #ffffff);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .primary-btn:hover { opacity: 0.9; }
+    .secondary-btn {
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.3));
+      background: transparent;
+      color: var(--color-text-primary, #171717);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .secondary-btn:hover { background: var(--color-background-secondary, rgba(128,128,128,0.08)); }
+
+    /* Mode banner (Inspect / Annotate) */
+    .mode-bar {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.3));
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .mode-bar.visible { display: inline-flex; }
+    .mode-bar button {
+      border: none;
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 11px;
+      cursor: pointer;
+      background: #2563eb;
+      color: #fff;
+      font-weight: 500;
+    }
+    .mode-bar button.ghost {
+      background: var(--color-background-secondary, rgba(128,128,128,0.14));
+      color: var(--color-text-primary, #171717);
+    }
+
+    /* Bottom floating pill toolbar */
+    .floating-pill {
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 8px;
+      border-radius: 14px;
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.22));
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+    }
+
+    /* Toast */
+    .toast {
+      position: absolute;
+      bottom: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 30;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #18181b;
+      color: #fafafa;
+      font-size: 11px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+      white-space: nowrap;
+    }
+    .toast.show { opacity: 0.95; }
+
+    /* Log drawer */
+    .log-drawer {
+      height: 0;
+      overflow: hidden;
+      border-top: 1px solid var(--color-border-secondary, rgba(128,128,128,0.2));
+      background: var(--color-background-primary, #ffffff);
+      display: flex;
+      flex-direction: column;
+      transition: height 0.18s ease;
+      flex-shrink: 0;
+    }
+    .log-drawer.open { height: 180px; }
+    .log-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 10px;
+      border-bottom: 1px solid var(--color-border-secondary, rgba(128,128,128,0.15));
+    }
+    .log-header input {
+      flex: 1;
+      max-width: 180px;
+      padding: 3px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.25));
+      background: var(--color-background-secondary, transparent);
+      color: var(--color-text-primary, #171717);
+      font-size: 11px;
+    }
+    .log-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      line-height: 1.45;
+      user-select: text;
+    }
+    .log-line { white-space: pre-wrap; word-break: break-word; }
+    .log-line.error, .log-line.fault { color: #dc2626; }
+    .log-line.info { color: #2563eb; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Menu Bar -->
+    <div class="menubar">
+      <div class="menubar-left">
+        <div class="menu-wrap">
+          <button class="menu-btn" data-menu="menu-device">Device ▾</button>
+          <div id="menu-device" class="dropdown">
+            <button data-act="appearance-dark">Appearance: Dark</button>
+            <button data-act="appearance-light">Appearance: Light</button>
+            <button data-act="statusbar-clean">Clean Status Bar (9:41)</button>
+            <div class="sep"></div>
+            <button data-act="rotate">Rotate Orientation</button>
+            <button data-act="shutdown">Shut Down Simulator</button>
+            <div class="sep"></div>
+            <button data-act="toggle-demo" id="menu-demo-btn">Switch to Demo Mode</button>
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="menu-btn" data-menu="menu-view">View ▾</button>
+          <div id="menu-view" class="dropdown">
+            <button data-act="zoom-fit">Zoom to Fit</button>
+            <button data-act="zoom-100">Actual Size (1:1)</button>
+            <button data-act="toggle-bezel">Toggle Device Bezel</button>
+            <div class="sep"></div>
+            <button data-act="toggle-logs">Toggle Console Logs</button>
+          </div>
+        </div>
+        <div class="menu-wrap">
+          <button class="menu-btn" data-menu="menu-edit">Edit ▾</button>
+          <div id="menu-edit" class="dropdown">
+            <button data-act="copy-state">Copy Simulator State JSON</button>
+            <button data-act="attach-state">Attach State Pill to Chat</button>
+          </div>
+        </div>
+      </div>
+      <div class="menubar-right">
+        <span id="fps-badge" class="badge" style="display:none">0 fps</span>
+        <span id="cap-badge" class="badge">Connecting…</span>
+      </div>
+    </div>
+
+    <!-- Device & Zoom Bar -->
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <select id="device-select" title="Choose simulator">
+          <option value="">Choose simulator</option>
+        </select>
+        <button id="btn-boot" class="chip-btn" style="display:none">Boot</button>
+      </div>
+      <div class="toolbar-right">
+        <button class="icon-btn" id="btn-zoom-out" title="Zoom Out">−</button>
+        <button class="icon-btn" id="btn-zoom-fit" title="Zoom to Fit">Fit</button>
+        <button class="icon-btn" id="btn-zoom-100" title="1:1">1:1</button>
+        <button class="icon-btn" id="btn-zoom-in" title="Zoom In">+</button>
+      </div>
+    </div>
+
+    <!-- Stage -->
+    <div class="stage" id="stage">
+      <!-- Inspect / Annotate floating banner -->
+      <div id="mode-bar" class="mode-bar">
+        <span id="mode-label">Inspect Mode — click any element</span>
+        <button id="mode-primary">Attach to Chat</button>
+        <button id="mode-clear" class="ghost" style="display:none">Clear</button>
+        <button id="mode-exit" class="ghost">Done</button>
+      </div>
+
+      <div id="bezel" class="bezel">
+        <div class="screen-box" id="screen-box">
+          <canvas id="screen" width="393" height="852"></canvas>
+          <canvas id="overlay" width="393" height="852"></canvas>
+          <div id="setup-screen" class="setup-screen" style="display:none"></div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast"></div>
+
+      <!-- Bottom Floating Toolbar -->
+      <div class="floating-pill" id="floating-pill">
+        <button class="icon-btn" id="pill-home" title="Home Button">⌂</button>
+        <button class="icon-btn" id="pill-rotate" title="Rotate">↻</button>
+        <button class="icon-btn" id="pill-shot" title="Screenshot &amp; Attach to Chat">📷</button>
+        <button class="icon-btn" id="pill-inspect" title="DevTools Element Inspector">⌖</button>
+        <button class="icon-btn" id="pill-annotate" title="Annotate Screenshot &amp; Send">✎</button>
+        <button class="icon-btn" id="pill-logs" title="Console Logs">&gt;_</button>
+      </div>
+    </div>
+
+    <!-- Console Log Drawer -->
+    <div id="log-drawer" class="log-drawer">
+      <div class="log-header">
+        <strong>Console Logs</strong>
+        <input id="log-filter" type="text" placeholder="Filter process or text…" />
+        <button class="chip-btn" id="btn-attach-logs">Attach to Chat</button>
+        <button class="icon-btn" id="btn-close-logs">✕</button>
+      </div>
+      <div id="log-body" class="log-body"></div>
+    </div>
+  </div>
+
+  <script>/*__INLINE_SCRIPT__*/</script>
+</body>
+</html>

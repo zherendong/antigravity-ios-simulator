@@ -1,0 +1,333 @@
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import type {
+  Appearance,
+  AxNode,
+  BackendCapabilities,
+  DeviceInfo,
+  FramePayload,
+  HardwareButton,
+  LogEntry,
+  Orientation,
+  ScreenPoints,
+  StatusBarOptions,
+} from '../shared/types.js';
+import type { FrameStreamHandle, LogStreamHandle, SimulatorBackend } from './backend.js';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Maps iPhone Simulator display names to logical point dimensions & display scale.
+ * Defaults to iPhone 16 (393x852 @3x) when an unknown future model appears.
+ */
+export function inferScreenPoints(deviceName: string): ScreenPoints {
+  const n = deviceName.toLowerCase();
+  if (n.includes('16 pro max') || n.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
+  if (n.includes('16 pro') || n.includes('17 pro')) return { width: 402, height: 874, scale: 3 };
+  if (n.includes('16 plus') || n.includes('15 plus') || n.includes('15 pro max') || n.includes('14 pro max')) {
+    return { width: 430, height: 932, scale: 3 };
+  }
+  if (n.includes('16e') || n.includes('14') || n.includes('13') || n.includes('12')) {
+    if (n.includes('mini')) return { width: 375, height: 812, scale: 3 };
+    if (n.includes('pro max') || n.includes('plus')) return { width: 428, height: 926, scale: 3 };
+    return { width: 390, height: 844, scale: 3 };
+  }
+  if (n.includes('se')) return { width: 375, height: 667, scale: 2 };
+  if (n.includes('air')) return { width: 420, height: 912, scale: 3 };
+  return { width: 393, height: 852, scale: 3 };
+}
+
+export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
+  const parsed = JSON.parse(jsonText) as {
+    devices?: Record<string, Array<{
+      udid: string;
+      name: string;
+      state: string;
+      isAvailable?: boolean;
+    }>>;
+  };
+  const devices: DeviceInfo[] = [];
+  for (const [runtimeKey, list] of Object.entries(parsed.devices ?? {})) {
+    if (!runtimeKey.toLowerCase().includes('ios')) continue;
+    const runtimeLabel = runtimeKey
+      .replace(/^com\.apple\.CoreSimulator\.SimRuntime\./, '')
+      .replace(/^iOS-/, 'iOS ')
+      .replace(/-/g, '.');
+    for (const d of list) {
+      if (d.isAvailable === false) continue;
+      if (!d.name.toLowerCase().includes('iphone')) continue;
+      devices.push({
+        udid: d.udid,
+        name: d.name,
+        runtime: runtimeLabel,
+        state: d.state,
+        screenPoints: inferScreenPoints(d.name),
+        orientation: 'portrait',
+      });
+    }
+  }
+  // Booted devices first, then newest runtime / name
+  devices.sort((a, b) => {
+    const aBoot = a.state === 'Booted' ? 0 : 1;
+    const bBoot = b.state === 'Booted' ? 0 : 1;
+    if (aBoot !== bBoot) return aBoot - bBoot;
+    return b.runtime.localeCompare(a.runtime) || a.name.localeCompare(b.name);
+  });
+  return devices;
+}
+
+function parseLogLine(line: string): LogEntry | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('Filtering the log data') || trimmed.startsWith('Timestamp')) {
+    return null;
+  }
+  // Compact format: "2026-12-05 21:00:00.123 Df MyApp[1234:5678] message..."
+  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([A-Za-z]{1,2})\s+([^\s\[]+)(?:\[\d+:[^\]]+\])?\s*(.*)$/);
+  if (m) {
+    const code = m[2];
+    const level: LogEntry['level'] =
+      code === 'E' ? 'error' : code === 'F' ? 'fault' : code === 'I' ? 'info' : code === 'Db' ? 'debug' : 'default';
+    return { ts: m[1], level, process: m[3], message: m[4] };
+  }
+  return { ts: new Date().toISOString(), level: 'default', process: 'simulator', message: trimmed };
+}
+
+export class SimctlBackend implements SimulatorBackend {
+  readonly capabilities: BackendCapabilities = {
+    kind: 'simctl',
+    label: 'Basic (simctl)',
+    liveStream: true,
+    interactiveInput: false,
+    accessibilityTree: false,
+    logs: true,
+    lifecycle: true,
+  };
+
+  private readonly logsByUdid = new Map<string, LogEntry[]>();
+  private readonly activeStreams = new Set<() => void>();
+  private readonly orientations = new Map<string, Orientation>();
+  private readonly appearances = new Map<string, Appearance>();
+
+  protected async runSimctl(args: string[], timeout = 20000): Promise<string> {
+    const { stdout } = await execFileAsync('xcrun', ['simctl', ...args], {
+      timeout,
+      maxBuffer: 25 * 1024 * 1024,
+      encoding: 'utf8',
+    });
+    return stdout;
+  }
+
+  protected async runSimctlBuffer(args: string[], timeout = 15000): Promise<Buffer> {
+    const { stdout } = await execFileAsync('xcrun', ['simctl', ...args], {
+      timeout,
+      maxBuffer: 25 * 1024 * 1024,
+      encoding: 'buffer',
+    });
+    return stdout;
+  }
+
+  async listDevices(): Promise<DeviceInfo[]> {
+    const json = await this.runSimctl(['list', 'devices', 'available', '-j']);
+    return parseSimctlDevices(json).map((d) => ({
+      ...d,
+      orientation: this.orientations.get(d.udid) ?? 'portrait',
+      appearance: this.appearances.get(d.udid),
+    }));
+  }
+
+  async boot(udid: string): Promise<DeviceInfo> {
+    try {
+      await this.runSimctl(['boot', udid], 30000);
+    } catch (err: any) {
+      const msg = String(err?.stderr || err?.message || '');
+      if (!msg.includes('current state: Booted')) {
+        throw err;
+      }
+    }
+    await this.runSimctl(['bootstatus', udid, '-b'], 60000).catch(() => {});
+    const devices = await this.listDevices();
+    const found = devices.find((d) => d.udid === udid);
+    if (!found) throw new Error(`Simulator ${udid} not found after boot.`);
+    return found;
+  }
+
+  async shutdown(udid: string): Promise<void> {
+    await this.runSimctl(['shutdown', udid], 20000);
+  }
+
+  async install(udid: string, appPath: string): Promise<void> {
+    await this.runSimctl(['install', udid, appPath], 60000);
+  }
+
+  async launch(udid: string, bundleId: string, args: string[] = []): Promise<{ pid?: number }> {
+    const out = await this.runSimctl(['launch', udid, bundleId, ...args], 20000);
+    const match = out.match(/:\s*(\d+)/);
+    return { pid: match ? Number(match[1]) : undefined };
+  }
+
+  async terminate(udid: string, bundleId: string): Promise<void> {
+    await this.runSimctl(['terminate', udid, bundleId], 15000);
+  }
+
+  async openUrl(udid: string, url: string): Promise<void> {
+    await this.runSimctl(['openurl', udid, url], 15000);
+  }
+
+  async setAppearance(udid: string, appearance: Appearance): Promise<void> {
+    await this.runSimctl(['ui', udid, 'appearance', appearance], 10000);
+    this.appearances.set(udid, appearance);
+  }
+
+  async setStatusBar(udid: string, options: StatusBarOptions): Promise<void> {
+    if (options.clear) {
+      await this.runSimctl(['status_bar', udid, 'clear'], 10000);
+      return;
+    }
+    const args = ['status_bar', udid, 'override'];
+    if (options.time) args.push('--time', options.time);
+    if (options.batteryLevel !== undefined) args.push('--batteryLevel', String(options.batteryLevel));
+    if (options.batteryState) args.push('--batteryState', options.batteryState);
+    if (options.wifiBars !== undefined) args.push('--wifiBars', String(options.wifiBars));
+    if (options.cellularBars !== undefined) args.push('--cellularBars', String(options.cellularBars));
+    await this.runSimctl(args, 10000);
+  }
+
+  async setLocation(udid: string, lat: number, lon: number): Promise<void> {
+    await this.runSimctl(['location', udid, 'set', `${lat},${lon}`], 10000);
+  }
+
+  async setOrientation(udid: string, orientation: Orientation): Promise<void> {
+    this.orientations.set(udid, orientation);
+  }
+
+  async screenshot(udid: string): Promise<FramePayload> {
+    const data = await this.runSimctlBuffer(['io', udid, 'screenshot', '--type=png', '-'], 10000);
+    return {
+      seq: Date.now(),
+      mimeType: 'image/png',
+      width: 0,
+      height: 0,
+      data,
+    };
+  }
+
+  startFrameStream(
+    udid: string,
+    onFrame: (frame: FramePayload) => void,
+    onError: (err: Error) => void,
+  ): FrameStreamHandle {
+    let stopped = false;
+    let seq = 0;
+
+    const loop = async () => {
+      while (!stopped) {
+        const t0 = Date.now();
+        try {
+          const data = await this.runSimctlBuffer(['io', udid, 'screenshot', '--type=jpeg', '-'], 6000);
+          if (stopped) break;
+          seq++;
+          onFrame({ seq, mimeType: 'image/jpeg', width: 0, height: 0, data });
+        } catch (err: any) {
+          if (stopped) break;
+          onError(err instanceof Error ? err : new Error(String(err)));
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        const elapsed = Date.now() - t0;
+        const waitMs = Math.max(40, 140 - elapsed); // ~7 fps steady polling
+        if (!stopped) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+      }
+    };
+
+    void loop();
+
+    const stop = () => {
+      stopped = true;
+      this.activeStreams.delete(stop);
+    };
+    this.activeStreams.add(stop);
+    return { stop };
+  }
+
+  async tap(_udid: string, _x: number, _y: number): Promise<void> {
+    throw new Error('Direct touch injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  async swipe(
+    _udid: string,
+    _fromX: number,
+    _fromY: number,
+    _toX: number,
+    _toY: number,
+    _durationMs?: number,
+  ): Promise<void> {
+    throw new Error('Swipe injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  async typeText(_udid: string, _text: string): Promise<void> {
+    throw new Error('Keyboard injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  async pressKey(_udid: string, _key: string): Promise<void> {
+    throw new Error('Key injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  async pressButton(_udid: string, _button: HardwareButton): Promise<void> {
+    throw new Error('Hardware buttons require AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  async describeUi(_udid: string): Promise<AxNode> {
+    throw new Error('Accessibility tree inspection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+  }
+
+  getRecentLogs(
+    udid: string,
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
+  ): LogEntry[] {
+    let entries = this.logsByUdid.get(udid) ?? [];
+    if (options.processFilter) {
+      const needle = options.processFilter.toLowerCase();
+      entries = entries.filter(
+        (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle),
+      );
+    }
+    const limit = options.limit ?? 100;
+    return entries.slice(-limit);
+  }
+
+  startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle {
+    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'stream', '--style', 'compact'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let pending = '';
+    const ring = this.logsByUdid.get(udid) ?? [];
+    this.logsByUdid.set(udid, ring);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      pending += chunk.toString('utf8');
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) {
+        const entry = parseLogLine(line);
+        if (!entry) continue;
+        ring.push(entry);
+        if (ring.length > 500) ring.splice(0, ring.length - 500);
+        onEntry(entry);
+      }
+    });
+
+    const stop = () => {
+      try { child.kill('SIGTERM'); } catch {}
+      this.activeStreams.delete(stop);
+    };
+    this.activeStreams.add(stop);
+    return { stop };
+  }
+
+  dispose(): void {
+    for (const stop of [...this.activeStreams]) {
+      stop();
+    }
+  }
+}

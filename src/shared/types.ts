@@ -1,0 +1,127 @@
+export type EnvState =
+  | 'ready'
+  | 'non_macos'
+  | 'xcode_missing'
+  | 'xcode_not_selected'
+  | 'runtime_missing';
+
+export interface EnvStatus {
+  state: EnvState;
+  platform: string;
+  xcodeInstalled: boolean;
+  xcodePath: string | null;
+  developerDir: string | null;
+  iosRuntimesCount: number;
+  iosRuntimes: string[];
+  axeInstalled: boolean;
+  axePath: string | null;
+  message: string;
+  commands: {
+    selectXcode?: string;
+    downloadRuntime?: string;
+    installAxe?: string;
+  };
+}
+
+export type BackendKind = 'simctl' | 'axe' | 'mock';
+export type Orientation = 'portrait' | 'landscape';
+export type Appearance = 'light' | 'dark';
+
+export interface BackendCapabilities {
+  kind: BackendKind;
+  label: string;
+  liveStream: boolean;
+  interactiveInput: boolean;
+  accessibilityTree: boolean;
+  logs: boolean;
+  lifecycle: boolean;
+}
+
+export interface ScreenPoints {
+  width: number;
+  height: number;
+  scale: number;
+}
+
+export interface DeviceInfo {
+  udid: string;
+  name: string;
+  runtime: string;
+  state: 'Booted' | 'Shutdown' | 'Creating' | 'Booting' | 'Shutting Down' | string;
+  screenPoints: ScreenPoints;
+  orientation: Orientation;
+  appearance?: Appearance;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AxNode {
+  type: string;
+  label?: string;
+  identifier?: string;
+  value?: string;
+  enabled?: boolean;
+  hidden?: boolean;
+  traits?: string[];
+  frame: Rect;
+  children?: AxNode[];
+}
+
+export interface UserStep {
+  ts: string;
+  kind: 'tap' | 'swipe' | 'type' | 'key' | 'button' | 'rotate';
+  summary: string;
+  x?: number;
+  y?: number;
+}
+
+export interface LogEntry {
+  ts: string;
+  level: 'debug' | 'info' | 'default' | 'error' | 'fault';
+  process: string;
+  message: string;
+}
+
+export type HardwareButton = 'home' | 'lock' | 'siri' | 'volume_up' | 'volume_down';
+
+export interface FramePayload {
+  seq: number;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/bmp';
+  width: number;
+  height: number;
+  data: Buffer;
+}
+
+export interface StatusBarOptions {
+  time?: string;
+  batteryLevel?: number;
+  batteryState?: 'charged' | 'charging' | 'discharging';
+  wifiBars?: number;
+  cellularBars?: number;
+  clear?: boolean;
+}
+
+export interface PluginPrefs {
+  lastUdid?: string;
+  zoom?: number | 'fit';
+  showBezel?: boolean;
+  demoMode?: boolean;
+}
+
+export interface AppSnapshot {
+  env: EnvStatus;
+  capabilities: BackendCapabilities;
+  demoMode: boolean;
+  devices: DeviceInfo[];
+  activeUdid: string | null;
+  activeDevice: DeviceInfo | null;
+  prefs: PluginPrefs;
+  wsUrl: string;
+  httpUrl: string;
+  port: number;
+}
