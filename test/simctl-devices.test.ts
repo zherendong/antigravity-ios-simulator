@@ -96,6 +96,10 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
       expect(storeB.readArtifact(a3.uri)?.data.toString('utf8')).toBe('three');
       expect(storeA.readArtifact(a2.uri)?.data.toString('utf8')).toBe('two');
       expect(storeA.readArtifact(a1.uri)).toBeNull();
+      // Newest annotation MUST survive even when peer store saves on tied mtime with smaller local saveSeq
+      const a4 = storeB.saveArtifact('annotations', Buffer.from('four'), 'image/png');
+      expect(storeB.readArtifact(a4.uri)?.data.toString('utf8')).toBe('four');
+      expect(storeA.listArtifacts()).toHaveLength(2);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

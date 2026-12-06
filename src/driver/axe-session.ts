@@ -95,7 +95,7 @@ export class AxeDeviceSession {
     this.readyTimer = setTimeout(() => {
       if (this.child === child && !this.isReady) {
         const err = new Error(`axe serve (${this.udid}) did not emit ready message within ${readyTimeoutMs}ms`);
-        this.close();
+        this.resetChild();
         this.failAllPending(err);
       }
     }, readyTimeoutMs);
@@ -203,7 +203,7 @@ export class AxeDeviceSession {
     const idleMs = this.options.idleMs ?? 5 * 60 * 1000;
     this.idleTimer = setTimeout(() => {
       if (!this.active && this.queue.length === 0) {
-        this.close();
+        this.resetChild();
       }
     }, idleMs);
   }
@@ -213,7 +213,7 @@ export class AxeDeviceSession {
       const timer = setTimeout(() => {
         if (this.active?.timer === timer) {
           this.active = null;
-          this.close();
+          this.resetChild();
           reject(new Error(`axe serve command timed out: ${commandLine}`));
           // Immediately dispatch any command queued behind the timed-out one on a fresh child
           this.flushNext();
@@ -228,7 +228,8 @@ export class AxeDeviceSession {
     });
   }
 
-  close(): void {
+  /** Tears down only the current child process (used internally for timeout retry & idle eviction). */
+  private resetChild(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -244,6 +245,12 @@ export class AxeDeviceSession {
     if (oldChild) {
       try { oldChild.kill('SIGTERM'); } catch {}
     }
+  }
+
+  /** Explicit session close: kills child AND rejects/clears all pending & queued commands. */
+  close(): void {
+    this.resetChild();
+    this.failAllPending(new Error(`axe serve (${this.udid}) session closed`));
   }
 }
 

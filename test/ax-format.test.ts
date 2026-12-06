@@ -92,6 +92,21 @@ describe('ax-format', () => {
     expect(res.text).toContain('top_sibling_btn');
   });
 
+  it('does not expose children of an unlabeled root container when maxDepth=0', () => {
+    const unlabeledRoot: AxNode = {
+      type: 'Window',
+      frame: { x: 0, y: 0, width: 393, height: 852 },
+      children: [
+        { type: 'Button', label: 'A', frame: { x: 10, y: 10, width: 50, height: 30 } },
+        { type: 'Button', label: 'B', frame: { x: 70, y: 10, width: 50, height: 30 } },
+      ],
+    };
+    const res = formatAxTree(unlabeledRoot, { maxDepth: 0 });
+    expect(res.nodeCount).toBe(0);
+    expect(res.depthPruned).toBe(true);
+    expect(res.text).toBe('');
+  });
+
   it('hit tests deepest visible semantic node', () => {
     const hit = hitTestAxNode(sampleTree, 100, 520);
     expect(hit?.identifier).toBe('sign_in_btn');

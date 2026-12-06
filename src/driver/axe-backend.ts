@@ -186,20 +186,45 @@ export class AxeBackend extends SimctlBackend {
     return null;
   }
 
+  private extractOrientationFromReceipt(receipt: unknown): Orientation | null {
+    if (!receipt || typeof receipt !== 'object') return null;
+    const obj = receipt as Record<string, any>;
+    const res = obj.data?.result ?? obj.result ?? obj;
+    const activeScreen = res?.activeScreen;
+    if (activeScreen && typeof activeScreen === 'object') {
+      const w = Number(activeScreen.width ?? 0);
+      const h = Number(activeScreen.height ?? 0);
+      if (w > 0 && h > 0) return w > h ? 'landscape' : 'portrait';
+      const orient = String(activeScreen.orientation ?? '').toLowerCase();
+      if (orient.includes('landscape')) return 'landscape';
+      if (orient.includes('portrait')) return 'portrait';
+    }
+    const rawOrient = String(res?.orientation ?? '').toLowerCase();
+    if (rawOrient.includes('landscape')) return 'landscape';
+    if (rawOrient.includes('portrait')) return 'portrait';
+    return null;
+  }
+
   override async setOrientation(udid: string, orientation: Orientation): Promise<void> {
     const current = (await this.measureLiveOrientation(udid)) ?? this.confirmedOrientations.get(udid) ?? null;
     if (current === orientation) return;
 
     const dir = orientation === 'landscape' ? 'left' : 'right';
-    await this.pool.send(udid, `rotate ${dir}`);
+    const receipt = await this.pool.send(udid, `rotate ${dir}`);
 
-    const observed = await this.measureLiveOrientation(udid);
-    if (observed && observed !== orientation) {
+    const observed =
+      (await this.measureLiveOrientation(udid)) ?? this.extractOrientationFromReceipt(receipt);
+    if (!observed) {
+      throw new Error(
+        `Could not verify that simulator rotated to ${orientation} (no live screen bounds or rotation receipt).`,
+      );
+    }
+    if (observed !== orientation) {
       throw new Error(
         `Simulator did not rotate to ${orientation} (still ${observed}). The active app or simulator model may not support programmatic rotation.`,
       );
     }
-    this.confirmedOrientations.set(udid, observed ?? orientation);
+    this.confirmedOrientations.set(udid, observed);
   }
 
   override startFrameStream(

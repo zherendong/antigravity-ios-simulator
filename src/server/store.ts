@@ -102,12 +102,14 @@ export class PluginStore {
     return items;
   }
 
-  private enforceRetention(): void {
+  private enforceRetention(protectedFilePath?: string): void {
     const items = this.scanRegularArtifacts();
-    const excess = items.length - this.maxArtifacts;
-    for (let i = 0; i < excess; i++) {
+    let excess = items.length - this.maxArtifacts;
+    for (let i = 0; i < items.length && excess > 0; i++) {
+      if (protectedFilePath && items[i].filePath === protectedFilePath) continue;
       try {
         fs.unlinkSync(items[i].filePath);
+        excess--;
       } catch {}
     }
   }
@@ -144,14 +146,14 @@ export class PluginStore {
     const filename = `${kind}-${id}.${ext}`;
     const filePath = path.join(this.capturesDir, filename);
     fs.writeFileSync(filePath, data);
-
-    this.enforceRetention();
+    const realSaved = fs.realpathSync(filePath);
+    this.enforceRetention(realSaved);
 
     return {
       id,
       kind,
       mimeType,
-      filePath,
+      filePath: realSaved,
       uri: `sim://${kind}/${id}.${ext}`,
       createdAt: new Date().toISOString(),
     };
@@ -164,10 +166,24 @@ export class PluginStore {
     const id = m[2];
     const ext = m[3].toLowerCase();
     const filePath = path.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
-    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+
+    // On platforms without kernel O_NOFOLLOW (e.g. Windows where O_NOFOLLOW is 0), verify lstat + realpath first
+    const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+    const nonBlock = fs.constants.O_NONBLOCK ?? 0;
+    if (noFollow === 0) {
+      try {
+        const st = fs.lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile()) return null;
+        const real = fs.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path.sep}`)) return null;
+      } catch {
+        return null;
+      }
+    }
+
     let fd: number | null = null;
     try {
-      fd = fs.openSync(filePath, openFlags);
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow | nonBlock);
       const st = fs.fstatSync(fd);
       if (!st.isFile()) return null;
       return { mimeType: extToMime(ext), data: fs.readFileSync(fd) };

@@ -560,11 +560,11 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
       if (action === 'shutdown') {
         await backend.shutdown(udid);
+        const snapshot = await buildPublicSnapshot();
         if (udid === manager.getActiveUdid()) {
           hub.restartStream();
           hub.broadcastJson({ type: 'state_changed' });
         }
-        const snapshot = await buildPublicSnapshot();
         return {
           content: [{ type: 'text', text: `Shut down simulator ${target.name} (${udid}).` }],
           structuredContent: snapshot,

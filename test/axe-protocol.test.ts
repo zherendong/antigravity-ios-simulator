@@ -204,4 +204,27 @@ describe('AXe v2.2.0 protocol helpers', () => {
     expect(res.depthPruned).toBe(true);
     expect(res.text).not.toContain('One');
   });
+
+  it('rejects active and queued commands on explicit close without spawning a replacement child', async () => {
+    let spawnCount = 0;
+    const spawnFn: SpawnAxeFn = () => {
+      spawnCount++;
+      const fake = createFakeChild();
+      setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
+      return fake.child;
+    };
+    const session = new AxeDeviceSession('/opt/homebrew/bin/axe', 'TEST-UDID', { spawnFn });
+    const p1 = session.send('describe-ui', 40);
+    const p2 = session.send('tap -x 1 -y 1', 200);
+
+    await new Promise((r) => setTimeout(r, 15));
+    session.close();
+
+    await expect(p1).rejects.toThrow(/session closed/);
+    await expect(p2).rejects.toThrow(/session closed/);
+
+    // Wait past p1's original timeout to confirm no second child is ever spawned
+    await new Promise((r) => setTimeout(r, 60));
+    expect(spawnCount).toBe(1);
+  });
 });

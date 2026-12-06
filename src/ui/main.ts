@@ -134,8 +134,12 @@ function startFallbackPoll() {
       const res: any = await app.callServerTool({ name: 'app_next_frame', arguments: {} });
       const sc = res?.structuredContent;
       if (pollGen === transportGen && sc?.ok && sc.dataBase64 && sc.udid) {
+        const frameUdid = String(sc.udid);
+        if (snapshot?.activeUdid && frameUdid !== snapshot.activeUdid) {
+          void refreshState(false);
+        }
         const bytes = Uint8Array.from(atob(sc.dataBase64), (c) => c.charCodeAt(0));
-        await drawImageFrame(pollGen, String(sc.udid), new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
+        await drawImageFrame(pollGen, frameUdid, new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
       }
     } catch {}
     busy = false;
@@ -226,6 +230,9 @@ document.addEventListener('visibilitychange', () => {
     stopTransport();
   } else {
     startTransport();
+    if ($('log-drawer').classList.contains('open')) {
+      void loadInitialLogs();
+    }
   }
 });
 
@@ -361,6 +368,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     latestFrame = null;
     displayedFrameUdid = null;
     displayedFrameOrientation = next.activeDevice?.orientation ?? null;
+    screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
     resetLivePointer();
     logs = [];
     logsUdid = null;
@@ -862,7 +870,12 @@ async function runControl(action: string, payload?: Record<string, unknown>) {
   try {
     const args: Record<string, unknown> = { action, payload };
     if (action !== 'save_prefs') {
-      args.expectedUdid = snapshot?.activeUdid ?? '';
+      const activeUdid = snapshot?.activeUdid ?? null;
+      if (!activeUdid || !displayedFrameUdid || displayedFrameUdid !== activeUdid) {
+        showToast('Waiting for simulator screen…');
+        return null;
+      }
+      args.expectedUdid = displayedFrameUdid;
     }
     const res: any = await app.callServerTool({ name: 'app_control', arguments: args });
     if (res?.isError) {

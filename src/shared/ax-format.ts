@@ -120,6 +120,9 @@ export function formatAxTree(root: AxNode, options: FormatAxOptions = {}): Forma
       chars += line.length + 1;
       nodeCount++;
       nextDepth = depth + 1;
+    } else if (depth === 0) {
+      // Unlabeled root container (e.g. Window) still counts as depth 0 so maxDepth=0 never exposes its children
+      nextDepth = 1;
     }
 
     for (const child of visibleChildren) {
