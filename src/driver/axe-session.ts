@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 
 interface PendingCommand {
   resolve: (value: unknown) => void;
@@ -15,9 +16,21 @@ function defaultSpawnAxe(bin: string, args: string[]) {
   return spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
-function isReadyEnvelope(parsed: unknown): boolean {
+/**
+ * Detects AXe v2.2.0 `axe serve` startup ready envelopes:
+ *   `{"success":true,"data":{"result":{"ready":true,...}}}`
+ * as well as top-level ready markers for forward compatibility.
+ */
+export function isAxeReadyEnvelope(parsed: unknown): boolean {
   if (!parsed || typeof parsed !== 'object') return false;
-  const obj = parsed as Record<string, unknown>;
+  const obj = parsed as Record<string, any>;
+  if (obj.data && typeof obj.data === 'object') {
+    const data = obj.data as Record<string, any>;
+    if (data.ready === true) return true;
+    if (data.result && typeof data.result === 'object' && data.result.ready === true) {
+      return true;
+    }
+  }
   return (
     obj.status === 'ready' ||
     obj.type === 'ready' ||
@@ -26,10 +39,25 @@ function isReadyEnvelope(parsed: unknown): boolean {
   );
 }
 
+/** Formats AXe structured error objects `{ code, message }` cleanly without producing `[object Object]`. */
+export function formatAxeError(obj: Record<string, unknown>): string {
+  const err = obj.error;
+  if (err && typeof err === 'object') {
+    const e = err as Record<string, unknown>;
+    const code = e.code !== undefined ? String(e.code) : '';
+    const msg = e.message !== undefined ? String(e.message) : JSON.stringify(e);
+    return code ? `[${code}] ${msg}` : msg;
+  }
+  if (typeof err === 'string' && err.trim()) return err;
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+  return 'axe serve command failed';
+}
+
 /**
  * Single persistent `axe serve --udid <udid>` session.
- * Waits for AXe's startup `ready` line before dispatching the first queued command
- * so responses never shift out of order.
+ * - Consumes AXe's startup `ready` envelope before dispatching queued commands.
+ * - Scopes all child-process event handlers strictly to their owning child instance.
+ * - Uses a streaming UTF-8 StringDecoder so split multi-byte characters never corrupt.
  */
 export class AxeDeviceSession {
   private child: ReturnType<SpawnAxeFn> | null = null;
@@ -72,11 +100,12 @@ export class AxeDeviceSession {
 
     const spawnFn = this.options.spawnFn ?? defaultSpawnAxe;
     const child = spawnFn(this.axeBin, ['serve', '--udid', this.udid]);
+    const decoder = new StringDecoder('utf8');
     this.child = child;
 
     const readyTimeoutMs = this.options.readyTimeoutMs ?? 15000;
     this.readyTimer = setTimeout(() => {
-      if (!this.isReady) {
+      if (this.child === child && !this.isReady) {
         const err = new Error(`axe serve (${this.udid}) did not emit ready message within ${readyTimeoutMs}ms`);
         this.close();
         this.failAllPending(err);
@@ -84,13 +113,15 @@ export class AxeDeviceSession {
     }, readyTimeoutMs);
 
     child.on('error', (err) => {
+      if (this.child !== child) return;
       this.child = null;
       this.isReady = false;
       this.failAllPending(new Error(`Failed to spawn axe serve: ${err.message}`));
     });
 
     child.stdout.on('data', (chunk: Buffer) => {
-      this.buffer += chunk.toString('utf8');
+      if (this.child !== child) return;
+      this.buffer += decoder.write(chunk);
       const lines = this.buffer.split('\n');
       this.buffer = lines.pop() ?? '';
       for (const raw of lines) {
@@ -101,6 +132,12 @@ export class AxeDeviceSession {
     });
 
     child.on('exit', (code) => {
+      if (this.child !== child) return;
+      const tail = (this.buffer + decoder.end()).trim();
+      this.buffer = '';
+      if (tail) {
+        this.handleStdoutLine(tail);
+      }
       this.child = null;
       this.isReady = false;
       this.failAllPending(new Error(`axe serve (${this.udid}) exited with code ${code}`));
@@ -115,9 +152,8 @@ export class AxeDeviceSession {
       parsed = { raw: line };
     }
 
-    // Consume AXe's startup ready banner before dispatching any queued command
     if (!this.isReady) {
-      if (isReadyEnvelope(parsed)) {
+      if (isAxeReadyEnvelope(parsed)) {
         this.isReady = true;
         if (this.readyTimer) {
           clearTimeout(this.readyTimer);
@@ -135,10 +171,8 @@ export class AxeDeviceSession {
 
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
-      if (obj.error) {
-        current.reject(new Error(String(obj.error)));
-      } else if (obj.success === false) {
-        current.reject(new Error(String(obj.message || obj.error || 'axe serve command failed')));
+      if (obj.error || obj.success === false) {
+        current.reject(new Error(formatAxeError(obj)));
       } else {
         current.resolve(parsed);
       }
@@ -155,7 +189,7 @@ export class AxeDeviceSession {
     }
     this.ensureRunning();
     if (!this.isReady || !this.child) {
-      return; // Wait for startup ready line
+      return;
     }
     const next = this.queue.shift()!;
     this.active = next.pending;
@@ -199,17 +233,15 @@ export class AxeDeviceSession {
       this.readyTimer = null;
     }
     this.isReady = false;
-    if (this.child) {
-      try { this.child.kill('SIGTERM'); } catch {}
-      this.child = null;
+    this.buffer = '';
+    const oldChild = this.child;
+    this.child = null;
+    if (oldChild) {
+      try { oldChild.kill('SIGTERM'); } catch {}
     }
   }
 }
 
-/**
- * Maintains one persistent `axe serve --udid <udid>` process per booted simulator
- * to keep Xcode 27 `dtuhidd` virtual HID services warm and eliminate per-tap spawn overhead.
- */
 export class AxeSessionPool {
   private readonly sessions = new Map<string, AxeDeviceSession>();
 

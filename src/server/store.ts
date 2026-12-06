@@ -15,6 +15,8 @@ export interface StoredArtifact {
   createdAt: string;
 }
 
+const ARTIFACT_FILE_RE = /^(screenshots|annotations|logs)-([a-z0-9-]+)\.([a-z0-9]+)$/i;
+
 function extToMime(ext: string): string {
   switch (ext.toLowerCase()) {
     case 'jpg':
@@ -40,8 +42,9 @@ export class PluginStore {
   readonly dataDir: string;
   private readonly prefsPath: string;
   private readonly capturesDir: string;
-  private readonly artifacts = new Map<string, StoredArtifact>();
+  private readonly capturesRealDir: string;
   private readonly maxArtifacts: number;
+  private saveSeq = 0;
 
   constructor(dataDir?: string, maxArtifacts = 20) {
     this.dataDir = dataDir || process.env.PLUGIN_DATA || path.join(os.tmpdir(), 'antigravity-ios-simulator');
@@ -49,48 +52,63 @@ export class PluginStore {
     this.capturesDir = path.join(this.dataDir, 'captures');
     this.maxArtifacts = maxArtifacts;
     fs.mkdirSync(this.capturesDir, { recursive: true });
-    this.rebuildIndexFromDisk();
+    this.capturesRealDir = fs.realpathSync(this.capturesDir);
+    this.enforceRetention();
   }
 
-  /** Rebuilds artifact lookup index from disk so sim:// links survive MCP restarts and honors retention cap. */
-  private rebuildIndexFromDisk(): void {
-    let entries: Array<{ name: string; filePath: string; mtimeMs: number }> = [];
+  /**
+   * Scans capturesDir using lstatSync (never following symlinks) and sorts
+   * deterministically by (mtimeMs, filename) so multiple server instances sharing
+   * PLUGIN_DATA stay consistent and tied timestamps never evict newer files.
+   */
+  private scanRegularArtifacts(): Array<StoredArtifact & { name: string; mtimeMs: number }> {
+    let names: string[];
     try {
-      entries = fs
-        .readdirSync(this.capturesDir)
-        .map((name) => {
-          const filePath = path.join(this.capturesDir, name);
-          try {
-            const st = fs.statSync(filePath);
-            if (!st.isFile()) return null;
-            return { name, filePath, mtimeMs: st.mtimeMs };
-          } catch {
-            return null;
-          }
-        })
-        .filter((e): e is { name: string; filePath: string; mtimeMs: number } => e !== null)
-        .sort((a, b) => a.mtimeMs - b.mtimeMs);
+      names = fs.readdirSync(this.capturesDir);
     } catch {
-      return;
+      return [];
     }
 
-    for (const entry of entries) {
-      const m = entry.name.match(/^(screenshots|annotations|logs)-([a-z0-9-]+)\.([a-z0-9]+)$/i);
+    const items: Array<StoredArtifact & { name: string; mtimeMs: number }> = [];
+    for (const name of names) {
+      const m = name.match(ARTIFACT_FILE_RE);
       if (!m) continue;
-      const kind = m[1] as ArtifactKind;
-      const id = m[2];
-      const ext = m[3].toLowerCase();
-      const uri = `sim://${kind}/${id}.${ext}`;
-      this.artifacts.set(uri, {
-        id,
-        kind,
-        mimeType: extToMime(ext),
-        filePath: entry.filePath,
-        uri,
-        createdAt: new Date(entry.mtimeMs).toISOString(),
-      });
+      const filePath = path.join(this.capturesDir, name);
+      try {
+        const st = fs.lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const real = fs.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path.sep}`)) continue;
+        const kind = m[1].toLowerCase() as ArtifactKind;
+        const id = m[2];
+        const ext = m[3].toLowerCase();
+        items.push({
+          id,
+          kind,
+          mimeType: extToMime(ext),
+          filePath: real,
+          uri: `sim://${kind}/${id}.${ext}`,
+          createdAt: new Date(st.mtimeMs).toISOString(),
+          name,
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {
+        continue;
+      }
     }
-    this.evictOldArtifacts();
+
+    items.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    return items;
+  }
+
+  private enforceRetention(): void {
+    const items = this.scanRegularArtifacts();
+    const excess = items.length - this.maxArtifacts;
+    for (let i = 0; i < excess; i++) {
+      try {
+        fs.unlinkSync(items[i].filePath);
+      } catch {}
+    }
   }
 
   loadPrefs(): PluginPrefs {
@@ -117,44 +135,46 @@ export class PluginStore {
     mimeType: 'image/png' | 'image/jpeg' | 'image/bmp' | 'text/plain' = 'image/png',
   ): StoredArtifact {
     const ext = mimeToExt(mimeType);
-    const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    this.saveSeq = (this.saveSeq + 1) % 10000;
+    const tsPart = Date.now().toString(36).padStart(9, '0');
+    const seqPart = String(this.saveSeq).padStart(4, '0');
+    const randPart = crypto.randomBytes(2).toString('hex');
+    const id = `${tsPart}-${seqPart}-${randPart}`;
     const filename = `${kind}-${id}.${ext}`;
     const filePath = path.join(this.capturesDir, filename);
     fs.writeFileSync(filePath, data);
 
-    const uri = `sim://${kind}/${id}.${ext}`;
-    const artifact: StoredArtifact = {
+    this.enforceRetention();
+
+    return {
       id,
       kind,
       mimeType,
       filePath,
-      uri,
+      uri: `sim://${kind}/${id}.${ext}`,
       createdAt: new Date().toISOString(),
     };
-    this.artifacts.set(uri, artifact);
-    this.evictOldArtifacts();
-    return artifact;
   }
 
   readArtifact(uri: string): { mimeType: string; data: Buffer } | null {
-    const item = this.artifacts.get(uri);
-    if (!item || !fs.existsSync(item.filePath)) return null;
-    return { mimeType: item.mimeType, data: fs.readFileSync(item.filePath) };
+    const m = uri.match(/^sim:\/\/(screenshots|annotations|logs)\/([a-z0-9-]+)\.([a-z0-9]+)$/i);
+    if (!m) return null;
+    const kind = m[1].toLowerCase();
+    const id = m[2];
+    const ext = m[3].toLowerCase();
+    const filePath = path.join(this.capturesDir, `${kind}-${id}.${ext}`);
+    try {
+      const st = fs.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const real = fs.realpathSync(filePath);
+      if (!real.startsWith(`${this.capturesRealDir}${path.sep}`)) return null;
+      return { mimeType: extToMime(ext), data: fs.readFileSync(real) };
+    } catch {
+      return null;
+    }
   }
 
   listArtifacts(): StoredArtifact[] {
-    return [...this.artifacts.values()];
-  }
-
-  private evictOldArtifacts(): void {
-    while (this.artifacts.size > this.maxArtifacts) {
-      const oldestKey = this.artifacts.keys().next().value;
-      if (!oldestKey) break;
-      const item = this.artifacts.get(oldestKey);
-      this.artifacts.delete(oldestKey);
-      if (item) {
-        try { fs.unlinkSync(item.filePath); } catch {}
-      }
-    }
+    return this.scanRegularArtifacts().map(({ name: _n, mtimeMs: _m, ...artifact }) => artifact);
   }
 }

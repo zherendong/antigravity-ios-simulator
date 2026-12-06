@@ -6,11 +6,11 @@ import { InteractionCoordinator } from '../src/driver/lease.js';
 import { inferScreenPoints, parseSimctlDevices } from '../src/driver/simctl-backend.js';
 import { PluginStore } from '../src/server/store.js';
 
-describe('simctl device metadata, lease loop, and store restart recovery', () => {
-  it('discovers user-renamed iPhones via deviceTypeIdentifier and reports accurate iPhone 14 Pro points', () => {
+describe('simctl device metadata, lease loop, and store security/sync', () => {
+  it('discovers user-renamed iPhones via deviceTypeIdentifier and reports accurate iPhone 14 Pro, Air, and 17 points', () => {
     const simctlJson = JSON.stringify({
       devices: {
-        'com.apple.CoreSimulator.SimRuntime.iOS-18-4': [
+        'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [
           {
             udid: '11111111-1111-1111-1111-111111111111',
             name: 'QA Device',
@@ -33,6 +33,16 @@ describe('simctl device metadata, lease loop, and store restart recovery', () =>
     expect(devices).toHaveLength(1);
     expect(devices[0].name).toBe('QA Device');
     expect(devices[0].screenPoints).toEqual({ width: 393, height: 852, scale: 3 });
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-Air')).toEqual({
+      width: 420,
+      height: 912,
+      scale: 3,
+    });
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-17')).toEqual({
+      width: 402,
+      height: 874,
+      scale: 3,
+    });
     expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-14')).toEqual({
       width: 390,
       height: 844,
@@ -54,22 +64,31 @@ describe('simctl device metadata, lease loop, and store restart recovery', () =>
     expect(elapsed).toBeGreaterThanOrEqual(75);
   });
 
-  it('rebuilds artifact index across restarts and enforces retention limit on disk', () => {
+  it('stays consistent across concurrent store instances, uses deterministic tie-breaking, and ignores symlinks', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sim-store-test-'));
-    try {
-      const store1 = new PluginStore(tmpDir, 3);
-      const a1 = store1.saveArtifact('screenshots', Buffer.from('one'), 'image/png');
-      const a2 = store1.saveArtifact('annotations', Buffer.from('two'), 'image/png');
-      const a3 = store1.saveArtifact('logs', Buffer.from('log-line'), 'text/plain');
+    const outsideFile = path.join(tmpDir, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'do-not-expose', 'utf8');
 
-      // Simulate restart with a fresh PluginStore instance (limit=2)
-      const store2 = new PluginStore(tmpDir, 2);
-      expect(store2.listArtifacts()).toHaveLength(2);
-      expect(store2.readArtifact(a3.uri)?.data.toString('utf8')).toBe('log-line');
-      expect(store2.readArtifact(a2.uri)?.data.toString('utf8')).toBe('two');
-      // Oldest artifact evicted cleanly from disk on restart
-      expect(store2.readArtifact(a1.uri)).toBeNull();
-      expect(fs.existsSync(a1.filePath)).toBe(false);
+    try {
+      const storeA = new PluginStore(tmpDir, 2);
+      const storeB = new PluginStore(tmpDir, 2);
+
+      // Plant a matching symlink inside captures/ pointing outside
+      fs.symlinkSync(outsideFile, path.join(tmpDir, 'captures', 'logs-evil123.txt'));
+
+      const a1 = storeA.saveArtifact('screenshots', Buffer.from('one'), 'image/png');
+      const a2 = storeB.saveArtifact('annotations', Buffer.from('two'), 'image/png');
+      const a3 = storeA.saveArtifact('logs', Buffer.from('three'), 'text/plain');
+
+      // Symlink must never be indexed or readable
+      expect(storeB.readArtifact('sim://logs/evil123.txt')).toBeNull();
+      expect(storeB.listArtifacts().some((x) => x.uri.includes('evil123'))).toBe(false);
+
+      // Peer store sees artifacts written by storeA, and oldest a1 is deterministically evicted
+      expect(storeB.listArtifacts()).toHaveLength(2);
+      expect(storeB.readArtifact(a3.uri)?.data.toString('utf8')).toBe('three');
+      expect(storeA.readArtifact(a2.uri)?.data.toString('utf8')).toBe('two');
+      expect(storeA.readArtifact(a1.uri)).toBeNull();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

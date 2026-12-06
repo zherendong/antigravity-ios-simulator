@@ -100,7 +100,10 @@ export class SimulatorWsHub {
     this.manager.stopLogStream();
     if (this.clients.size > 0) {
       this.ensureFrameStream();
-      this.manager.ensureLogStream((entry) => this.broadcastLog(entry));
+      const logUdid = this.manager.getActiveUdid();
+      if (logUdid) {
+        this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
+      }
     }
   }
 
@@ -113,8 +116,8 @@ export class SimulatorWsHub {
     }
   }
 
-  broadcastLog(entry: LogEntry): void {
-    this.broadcastJson({ type: 'log', entry });
+  broadcastLog(udid: string, entry: LogEntry): void {
+    this.broadcastJson({ type: 'log', udid, entry });
   }
 
   private handleConnection(ws: WebSocket): void {
@@ -128,7 +131,10 @@ export class SimulatorWsHub {
     );
 
     this.ensureFrameStream();
-    this.manager.ensureLogStream((entry) => this.broadcastLog(entry));
+    const logUdid = this.manager.getActiveUdid();
+    if (logUdid) {
+      this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
+    }
 
     ws.on('message', async (raw, isBinary) => {
       if (isBinary) return;
@@ -153,6 +159,21 @@ export class SimulatorWsHub {
     const udid = this.manager.getActiveUdid();
     if (!udid) {
       ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: false, error: 'No active simulator' }));
+      return;
+    }
+
+    // Reject stale manual input whose displayed frame belongs to a different simulator
+    const expectedUdid = typeof msg.expectedUdid === 'string' ? msg.expectedUdid : '';
+    if (!expectedUdid || expectedUdid !== udid) {
+      ws.send(
+        JSON.stringify({
+          type: 'ack',
+          seq: msg.seq,
+          ok: false,
+          stale: true,
+          error: 'Ignored stale input while simulator screen updates.',
+        }),
+      );
       return;
     }
 
@@ -218,12 +239,19 @@ export class SimulatorWsHub {
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== 'Booted') return;
 
+    const streamUdid = device.udid;
+    const udidBytes = Buffer.from(streamUdid, 'utf8');
+
     this.frameHandle = this.manager.startFrameStream(
       (frame) => {
+        if (this.manager.getActiveUdid() !== streamUdid) return;
         const tag = MIME_TAG[frame.mimeType] ?? 1;
-        const packet = Buffer.allocUnsafe(1 + frame.data.length);
+        // Binary wire format: [1B mimeTag][1B udidLen][udid UTF-8][image bytes]
+        const packet = Buffer.allocUnsafe(2 + udidBytes.length + frame.data.length);
         packet[0] = tag;
-        frame.data.copy(packet, 1);
+        packet[1] = udidBytes.length;
+        udidBytes.copy(packet, 2);
+        frame.data.copy(packet, 2 + udidBytes.length);
 
         for (const ws of this.clients) {
           if (ws.readyState === 1 && ws.bufferedAmount < 512 * 1024) {
@@ -232,7 +260,7 @@ export class SimulatorWsHub {
         }
       },
       (err) => {
-        this.broadcastJson({ type: 'stream_error', message: err.message });
+        this.broadcastJson({ type: 'stream_error', udid: streamUdid, message: err.message });
       },
     );
   }

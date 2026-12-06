@@ -26,8 +26,11 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
     .replace(/^com\.apple\.coresimulator\.simdevicetype\./, '')
     .replace(/[-_]/g, ' ');
 
+  if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
   if (key.includes('16 pro max') || key.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
-  if (key.includes('16 pro') || key.includes('17 pro')) return { width: 402, height: 874, scale: 3 };
+  if (key.includes('16 pro') || key.includes('17 pro') || key.includes('17')) {
+    return { width: 402, height: 874, scale: 3 };
+  }
   if (
     key.includes('16 plus') ||
     key.includes('15 plus') ||
@@ -36,9 +39,8 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
   ) {
     return { width: 430, height: 932, scale: 3 };
   }
-  if (key.includes('14 pro') || key.includes('15 pro') || key.includes('15') || key.includes('16') || key.includes('17')) {
-    if (key.includes('16e')) return { width: 390, height: 844, scale: 3 };
-    if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
+  if (key.includes('16e')) return { width: 390, height: 844, scale: 3 };
+  if (key.includes('14 pro') || key.includes('15 pro') || key.includes('15') || key.includes('16')) {
     return { width: 393, height: 852, scale: 3 };
   }
   if (key.includes('14 plus') || key.includes('13 pro max') || key.includes('12 pro max')) {
@@ -72,7 +74,6 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
       .replace(/-/g, '.');
     for (const d of list) {
       if (d.isAvailable === false) continue;
-      // Prefer stable deviceTypeIdentifier so user-renamed iPhones still appear
       const isIphone = d.deviceTypeIdentifier
         ? d.deviceTypeIdentifier.toLowerCase().includes('iphone')
         : d.name.toLowerCase().includes('iphone');
@@ -127,6 +128,7 @@ export class SimctlBackend implements SimulatorBackend {
   };
 
   private readonly logsByUdid = new Map<string, LogEntry[]>();
+  private readonly liveLogStreamCounts = new Map<string, number>();
   private readonly activeStreams = new Set<() => void>();
   private readonly appearances = new Map<string, Appearance>();
 
@@ -165,7 +167,6 @@ export class SimctlBackend implements SimulatorBackend {
         throw err;
       }
     }
-    // Propagate boot-readiness failures instead of silently succeeding
     await this.runSimctl(['bootstatus', udid, '-b'], 60000);
     const devices = await this.listDevices();
     const found = devices.find((d) => d.udid === udid);
@@ -223,7 +224,7 @@ export class SimctlBackend implements SimulatorBackend {
 
   async setOrientation(_udid: string, _orientation: Orientation): Promise<void> {
     throw new Error(
-      'Programmatic device rotation is not supported by simctl/AXe backends. Rotate from Simulator.app or try Demo Mode.',
+      'Programmatic device rotation requires AXe (`brew install cameroncooke/axe/axe`) or Demo Mode.',
     );
   }
 
@@ -312,23 +313,22 @@ export class SimctlBackend implements SimulatorBackend {
     udid: string,
     options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
   ): Promise<LogEntry[]> {
-    let entries = this.logsByUdid.get(udid) ?? [];
+    const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
+    let entries: LogEntry[];
 
-    // On-demand fallback when no live WebSocket log stream is attached
-    if (entries.length === 0) {
+    if (hasLiveStream && options.sinceSeconds === undefined) {
+      entries = this.logsByUdid.get(udid) ?? [];
+    } else {
+      // Query fresh logs on demand whenever no live viewer is streaming (or explicit lookback is requested)
       const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
-      try {
-        const out = await this.runSimctl(
-          ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'compact'],
-          12000,
-        );
-        entries = out
-          .split('\n')
-          .map(parseLogLine)
-          .filter((e): e is LogEntry => e !== null);
-      } catch {
-        entries = [];
-      }
+      const out = await this.runSimctl(
+        ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'compact'],
+        12000,
+      );
+      entries = out
+        .split('\n')
+        .map(parseLogLine)
+        .filter((e): e is LogEntry => e !== null);
     }
 
     if (options.processFilter) {
@@ -346,12 +346,25 @@ export class SimctlBackend implements SimulatorBackend {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let pending = '';
+    let stopped = false;
     const ring = this.logsByUdid.get(udid) ?? [];
     this.logsByUdid.set(udid, ring);
+    this.liveLogStreamCounts.set(udid, (this.liveLogStreamCounts.get(udid) ?? 0) + 1);
 
-    child.on('error', () => {
-      // Prevent unhandled error event on spawn failure
-    });
+    const decrementCount = () => {
+      if (stopped) return;
+      stopped = true;
+      const next = Math.max(0, (this.liveLogStreamCounts.get(udid) ?? 1) - 1);
+      if (next === 0) {
+        this.liveLogStreamCounts.delete(udid);
+      } else {
+        this.liveLogStreamCounts.set(udid, next);
+      }
+      this.activeStreams.delete(stop);
+    };
+
+    child.on('error', decrementCount);
+    child.on('exit', decrementCount);
 
     child.stdout.on('data', (chunk: Buffer) => {
       pending += chunk.toString('utf8');
@@ -367,8 +380,8 @@ export class SimctlBackend implements SimulatorBackend {
     });
 
     const stop = () => {
+      decrementCount();
       try { child.kill('SIGTERM'); } catch {}
-      this.activeStreams.delete(stop);
     };
     this.activeStreams.add(stop);
     return { stop };
