@@ -55,6 +55,43 @@ describe('ax-format', () => {
     expect(res.text).toContain('... [truncated]');
   });
 
+  it('prunes deep branches at maxDepth without hiding shallower siblings', () => {
+    const deepSiblingTree: AxNode = {
+      type: 'Application',
+      label: 'Root',
+      frame: { x: 0, y: 0, width: 393, height: 852 },
+      children: [
+        {
+          type: 'Group',
+          label: 'DeepContainer',
+          frame: { x: 0, y: 0, width: 100, height: 100 },
+          children: [
+            {
+              type: 'Group',
+              label: 'Level2',
+              frame: { x: 0, y: 0, width: 100, height: 100 },
+              children: [
+                { type: 'StaticText', label: 'TooDeep', frame: { x: 0, y: 0, width: 50, height: 20 } },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'Button',
+          identifier: 'top_sibling_btn',
+          label: 'Visible Sibling',
+          frame: { x: 20, y: 700, width: 100, height: 44 },
+        },
+      ],
+    };
+
+    const res = formatAxTree(deepSiblingTree, { maxDepth: 2 });
+    expect(res.depthPruned).toBe(true);
+    expect(res.truncated).toBe(false);
+    expect(res.text).not.toContain('TooDeep');
+    expect(res.text).toContain('top_sibling_btn');
+  });
+
   it('hit tests deepest visible semantic node', () => {
     const hit = hitTestAxNode(sampleTree, 100, 520);
     expect(hit?.identifier).toBe('sign_in_btn');

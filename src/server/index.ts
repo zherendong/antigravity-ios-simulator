@@ -15,7 +15,12 @@ const prefs = store.loadPrefs();
 const manager = new BackendManager(process.env.SIM_MOCK === '1' || Boolean(prefs.demoMode));
 const hub = new SimulatorWsHub(manager);
 
-await hub.start();
+// Keep stdio MCP available even if the host denies listening loopback sockets
+try {
+  await hub.start();
+} catch (err) {
+  console.error('[antigravity-ios-simulator] Loopback WS hub unavailable, using MCP polling fallback:', err);
+}
 
 const server = createIosSimulatorMcpServer({
   manager,

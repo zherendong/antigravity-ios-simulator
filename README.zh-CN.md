@@ -2,7 +2,9 @@
 
 [English](./README.md) | 简体中文
 
-一个基于开放标准 **MCP App (SEP-1865)** 的 iOS Simulator 交互工作台插件，针对 **Antigravity IDE (`aux_pane`)** 提供一等体验，并天然兼容其他支持 MCP Apps 的客户端。
+一个基于开放标准 **MCP App (SEP-1865)** 的 iOS Simulator 交互工作台插件，针对 **Antigravity App (v2.34.0+)** 右侧边栏（`aux_pane`）提供一等体验，并天然兼容其他支持 MCP Apps 的客户端。
+
+> **宿主说明**：交互式侧边栏面板（`aux_pane`）需在 **Antigravity App v2.34.0+** 中渲染；在 Antigravity IDE / CLI 中会直接运行 4 个紧凑型 MCP 工具而不挂载 iframe 面板。
 
 > **框架无关设计**：不绑死任何构建系统，无论使用 Swift/Xcode（`xcrun mcpbridge` / `xcodebuild`）、React Native / Expo、Flutter 还是 Mobile Safari，都能无缝接入。
 
@@ -14,7 +16,7 @@
 - **5 态环境引导页 + 零 Xcode 演示模式**：自动检测非 macOS、未装 Xcode、`xcode-select` 指向命令行工具、缺少 iOS Runtime 以及可选的 `AXe`；内置 **Demo Mode（模拟 iPhone 16 Pro）**，即使还没装 Xcode 也能完整体验 UI、流式画面、元素点选与批注回传。
 - **渐进增强的可插拔驱动层（`SimulatorBackend`）**：
   - **Layer 0（`xcrun simctl` 零依赖基线）**：只要装了 Xcode 即可开箱即用——设备启停、装包/启动/深链、深浅色、状态栏 9:41、定位模拟、实时日志、截图与实时预览。
-  - **Layer 1（可选 `AXe` 交互增强）**：安装 `brew install cameroncooke/tap/axe` 后自动启用。通过按设备常驻的 `axe serve` 进程池避免 Xcode 27 `dtuhidd` 丢点击，提供 `axe stream-video --format raw` 实时画面、直接触控/键盘注入与无障碍树读取。通过子进程边界与外部 CLI 解耦，本项目本体保持干净的 **MIT 协议**。
+  - **Layer 1（可选 `AXe` 交互增强）**：安装 `brew install cameroncooke/axe/axe` 后自动启用。通过按设备常驻的 `axe serve` 进程池避免 Xcode 27 `dtuhidd` 丢点击，提供 `axe stream-video --format raw` 实时画面（异常断流时自动降级 `simctl` 预览）、直接触控/键盘注入与无障碍树读取。通过子进程边界与外部 CLI 解耦，本项目本体保持干净的 **MIT 协议**。
 - **双模视频传输**：优先走 `ws://127.0.0.1:<port>` 二进制帧流，并在受限宿主下自动回退到零 CSP 的 `tools/call` 通道。
 - **Agent 原生交互亮点**：
   - **4 个紧凑型模型工具**（`sim_device`、`sim_inspect`、`sim_interact`、`sim_capture`），统一采用设备逻辑点（`pt`）坐标与单空格缩进压缩无障碍树。
@@ -32,10 +34,10 @@
 - 真机模拟器需 **macOS + Xcode**（及 iOS Simulator Runtime）；若暂未安装，可直接在界面内开启 **Demo Mode** 体验。
 - *（可选，推荐用于解锁直接触控与无障碍树检查）*：
   ```bash
-  brew install cameroncooke/tap/axe
+  brew install cameroncooke/axe/axe
   ```
 
-### 本地安装到 Antigravity
+### 本地安装到 Antigravity App (v2.34.0+)
 
 ```bash
 git clone https://github.com/zherendong/antigravity-ios-simulator.git
@@ -47,7 +49,7 @@ npm run install-plugin
 
 `npm run install-plugin` 会将本仓库软链接到 `~/.gemini/config/plugins/ios-simulator`。
 
-随后点击 Antigravity 右侧边栏的 **`+` 菜单**，选择 **iOS Simulator** 即可打开。
+随后点击 **Antigravity App (v2.34.0+)** 右侧边栏的 **`+` 菜单**，选择 **iOS Simulator** 即可打开。
 
 ---
 

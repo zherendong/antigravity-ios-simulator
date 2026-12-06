@@ -59,7 +59,7 @@ describe('env-check', () => {
     });
     expect(readyNoAxe.state).toBe('ready');
     expect(readyNoAxe.axeInstalled).toBe(false);
-    expect(readyNoAxe.commands.installAxe).toContain('brew install');
+    expect(readyNoAxe.commands.installAxe).toBe('brew install cameroncooke/axe/axe');
 
     const readyWithAxe = classifyEnvironment({
       platform: 'darwin',

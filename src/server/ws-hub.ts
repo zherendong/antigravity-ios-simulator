@@ -61,7 +61,19 @@ export class SimulatorWsHub {
   }
 
   async start(): Promise<number> {
-    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => {
+        this.server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        this.server.off('error', onError);
+        resolve();
+      };
+      this.server.once('error', onError);
+      this.server.once('listening', onListening);
+      this.server.listen(0, '127.0.0.1');
+    });
     const addr = this.server.address();
     this.port = typeof addr === 'object' && addr ? addr.port : 0;
     return this.port;
@@ -71,12 +83,12 @@ export class SimulatorWsHub {
     return this.port;
   }
 
-  getWsUrl(): string {
-    return `ws://127.0.0.1:${this.port}/ws?token=${this.token}`;
+  getWsUrl(): string | null {
+    return this.port > 0 ? `ws://127.0.0.1:${this.port}/ws?token=${this.token}` : null;
   }
 
-  getHttpUrl(): string {
-    return `http://127.0.0.1:${this.port}`;
+  getHttpUrl(): string | null {
+    return this.port > 0 ? `http://127.0.0.1:${this.port}` : null;
   }
 
   getClientCount(): number {
@@ -85,8 +97,10 @@ export class SimulatorWsHub {
 
   restartStream(): void {
     this.stopFrameStream();
+    this.manager.stopLogStream();
     if (this.clients.size > 0) {
       this.ensureFrameStream();
+      this.manager.ensureLogStream((entry) => this.broadcastLog(entry));
     }
   }
 

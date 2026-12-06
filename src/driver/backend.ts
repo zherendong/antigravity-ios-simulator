@@ -31,7 +31,7 @@ export interface SimulatorBackend {
   setAppearance(udid: string, appearance: Appearance): Promise<void>;
   setStatusBar(udid: string, options: StatusBarOptions): Promise<void>;
   setLocation(udid: string, lat: number, lon: number): Promise<void>;
-  setOrientation?(udid: string, orientation: Orientation): Promise<void>;
+  setOrientation(udid: string, orientation: Orientation): Promise<void>;
 
   screenshot(udid: string): Promise<FramePayload>;
   startFrameStream(
@@ -54,7 +54,10 @@ export interface SimulatorBackend {
   pressButton(udid: string, button: HardwareButton): Promise<void>;
   describeUi(udid: string): Promise<AxNode>;
 
-  getRecentLogs(udid: string, options?: { sinceSeconds?: number; processFilter?: string; limit?: number }): LogEntry[];
+  getRecentLogs(
+    udid: string,
+    options?: { sinceSeconds?: number; processFilter?: string; limit?: number },
+  ): Promise<LogEntry[]>;
   startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle;
 
   dispose(): void;

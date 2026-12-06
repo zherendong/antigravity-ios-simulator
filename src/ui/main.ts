@@ -3,8 +3,13 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { AppSnapshot, AxNode, LogEntry } from '../shared/types.js';
-import { classifyGesture, clientToDevicePoint, getEffectiveScreenDimensions, type LogicalPoint } from './input-mapper.js';
+import type { AxNode, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import {
+  classifyGesture,
+  clientToDevicePoint,
+  getEffectiveScreenDimensions,
+  type LogicalPoint,
+} from './input-mapper.js';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -15,8 +20,9 @@ const overlayCtx = overlayCanvas.getContext('2d')!;
 
 const app = new App({ name: 'iOS Simulator', version: '0.1.0' }, {});
 
-let snapshot: AppSnapshot | null = null;
+let snapshot: PrivateAppSnapshot | null = null;
 let ws: WebSocket | null = null;
+let wsUrlPrivate: string | null = null;
 let wsFramesInSec = 0;
 let rendering = false;
 let latestBlob: Blob | null = null;
@@ -24,6 +30,7 @@ let fallbackTimer: number | null = null;
 let pollEnvTimer: number | null = null;
 let zoomFactor: number | 'fit' = 'fit';
 let showBezel = true;
+let prefsHydrated = false;
 let uiMode: 'live' | 'inspect' | 'annotate' = 'live';
 let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
@@ -36,11 +43,16 @@ function showToast(msg: string) {
   el.textContent = msg;
   el.classList.add('show');
   if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2200);
+  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2400);
 }
 
 function escapeHtml(s: string): string {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 // --- Frame decoding ---
@@ -79,6 +91,7 @@ function stopTransport() {
 
 function startFallbackPoll() {
   if (fallbackTimer) return;
+  $('fps-badge').style.display = 'inline-block';
   let busy = false;
   fallbackTimer = window.setInterval(async () => {
     if (busy || document.hidden || uiMode === 'annotate') return;
@@ -99,10 +112,16 @@ function startTransport() {
   stopTransport();
   if (!snapshot || document.hidden) return;
   const ready = snapshot.demoMode || (snapshot.env.state === 'ready' && snapshot.activeDevice?.state === 'Booted');
-  if (!ready || !snapshot.wsUrl) return;
+  if (!ready) return;
+
+  const url = wsUrlPrivate || snapshot.wsUrl;
+  if (!url) {
+    startFallbackPoll();
+    return;
+  }
 
   try {
-    const sock = new WebSocket(snapshot.wsUrl);
+    const sock = new WebSocket(url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
@@ -118,13 +137,15 @@ function startTransport() {
             appendLog(msg.entry);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
             showToast(msg.error);
+          } else if (msg.type === 'stream_error' && msg.message) {
+            showToast(msg.message);
           } else if (msg.type === 'state_changed') {
             void refreshState(false);
           }
         } catch {}
         return;
       }
-      if (uiMode === 'annotate') return; // freeze screen during annotation
+      if (uiMode === 'annotate') return;
       const view = new Uint8Array(ev.data);
       if (view.length < 2) return;
       const mime = view[0] === 2 ? 'image/png' : view[0] === 3 ? 'image/bmp' : 'image/jpeg';
@@ -132,7 +153,6 @@ function startTransport() {
     };
 
     sock.onerror = () => {
-      // Seamlessly fall back to zero-CSP tools/call streaming
       if (ws === sock) {
         try { sock.close(); } catch {}
         ws = null;
@@ -145,7 +165,7 @@ function startTransport() {
 }
 
 window.setInterval(() => {
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if ((ws && ws.readyState === WebSocket.OPEN) || fallbackTimer !== null) {
     $('fps-badge').textContent = `${wsFramesInSec} fps`;
   }
   wsFramesInSec = 0;
@@ -159,8 +179,22 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// --- Manual input dispatch (WS primary, MCP app_interact fallback) ---
+async function sendManualInput(payload: Record<string, unknown>) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    cmdSeq++;
+    ws.send(JSON.stringify({ ...payload, seq: cmdSeq, clientTs: performance.now() }));
+    return;
+  }
+  try {
+    await app.callServerTool({ name: 'app_interact', arguments: payload });
+  } catch (err: any) {
+    showToast(String(err?.message || err));
+  }
+}
+
 // --- Setup Wizard (5-state auto-polling) ---
-function renderSetupWizard(snap: AppSnapshot) {
+function renderSetupWizard(snap: PublicAppSnapshot) {
   const env = snap.env;
   const container = $('setup-screen');
   const xcodeDone = env.xcodeInstalled;
@@ -193,7 +227,7 @@ function renderSetupWizard(snap: AppSnapshot) {
           <div>
             <div class="step-title">Select Xcode Developer Tools</div>
             <div class="step-desc">${selectDone ? 'Active developer directory configured.' : 'Available once Xcode is installed.'}</div>
-            ${env.commands.selectXcode ? `<div class="cmd-chip" data-copy="${escapeHtml(env.commands.selectXcode)}">📋 ${escapeHtml(env.commands.selectXcode)}</div>` : ''}
+            ${env.commands.selectXcode ? `<div class="cmd-chip" id="cmd-select-xcode">📋 ${escapeHtml(env.commands.selectXcode)}</div>` : ''}
           </div>
         </div>
         <div class="step-item ${!selectDone ? 'muted' : ''}">
@@ -201,7 +235,7 @@ function renderSetupWizard(snap: AppSnapshot) {
           <div>
             <div class="step-title">Install iOS Simulator Runtime</div>
             <div class="step-desc">${runtimeDone ? `${env.iosRuntimesCount} runtime(s) ready.` : 'Download an iOS runtime via Xcode or CLI.'}</div>
-            ${env.commands.downloadRuntime ? `<div class="cmd-chip" data-copy="${escapeHtml(env.commands.downloadRuntime)}">📋 ${escapeHtml(env.commands.downloadRuntime)}</div>` : ''}
+            ${env.commands.downloadRuntime ? `<div class="cmd-chip" id="cmd-download-runtime">📋 ${escapeHtml(env.commands.downloadRuntime)}</div>` : ''}
           </div>
         </div>
         <div class="step-item">
@@ -209,7 +243,7 @@ function renderSetupWizard(snap: AppSnapshot) {
           <div>
             <div class="step-title">Optional: AXe Interactive Driver</div>
             <div class="step-desc">${env.axeInstalled ? 'AXe detected (direct touch & UI tree enabled).' : 'Unlocks 30fps live touch & DevTools element picker.'}</div>
-            ${env.commands.installAxe ? `<div class="cmd-chip" data-copy="${escapeHtml(env.commands.installAxe)}">📋 ${escapeHtml(env.commands.installAxe)}</div>` : ''}
+            ${env.commands.installAxe ? `<div class="cmd-chip" id="cmd-install-axe">📋 ${escapeHtml(env.commands.installAxe)}</div>` : ''}
           </div>
         </div>
       </div>
@@ -221,9 +255,11 @@ function renderSetupWizard(snap: AppSnapshot) {
     </div>
   `;
 
-  container.querySelectorAll<HTMLElement>('[data-copy]').forEach((el) => {
+  const bindCopyChip = (id: string, cmd?: string) => {
+    const el = document.getElementById(id);
+    if (!el || !cmd) return;
+    el.dataset.copy = cmd;
     el.addEventListener('click', async () => {
-      const cmd = el.dataset.copy || '';
       try {
         await navigator.clipboard.writeText(cmd);
         showToast('Command copied to clipboard');
@@ -231,7 +267,10 @@ function renderSetupWizard(snap: AppSnapshot) {
         showToast(cmd);
       }
     });
-  });
+  };
+  bindCopyChip('cmd-select-xcode', env.commands.selectXcode);
+  bindCopyChip('cmd-download-runtime', env.commands.downloadRuntime);
+  bindCopyChip('cmd-install-axe', env.commands.installAxe);
 
   const primary = document.getElementById('setup-primary');
   primary?.addEventListener('click', async () => {
@@ -248,19 +287,26 @@ function renderSetupWizard(snap: AppSnapshot) {
   document.getElementById('setup-demo')?.addEventListener('click', () => void toggleDemoMode(true));
 }
 
-// --- Render full UI from AppSnapshot ---
-function applySnapshot(next: AppSnapshot) {
+// --- Render full UI from PrivateAppSnapshot ---
+function applySnapshot(next: PrivateAppSnapshot) {
   snapshot = next;
-  zoomFactor = next.prefs.zoom ?? zoomFactor;
-  showBezel = next.prefs.showBezel ?? showBezel;
+  if (next.wsUrl) {
+    wsUrlPrivate = next.wsUrl;
+  }
 
-  // Capability badge
+  // Hydrate persisted zoom/bezel only once on startup so refreshes never overwrite active zoom
+  if (!prefsHydrated) {
+    prefsHydrated = true;
+    if (next.prefs.zoom !== undefined) zoomFactor = next.prefs.zoom;
+    if (next.prefs.showBezel !== undefined) showBezel = next.prefs.showBezel;
+  }
+
   const badge = $('cap-badge');
   badge.className = `badge ${next.capabilities.kind}`;
   badge.textContent = next.capabilities.label;
+  $('btn-exit-demo').style.display = next.demoMode ? 'inline-flex' : 'none';
   $('menu-demo-btn').textContent = next.demoMode ? 'Exit Demo Mode' : 'Switch to Demo Mode';
 
-  // Device selector
   const sel = $<HTMLSelectElement>('device-select');
   if (next.devices.length === 0) {
     sel.innerHTML = `<option value="">Choose simulator</option>`;
@@ -277,13 +323,11 @@ function applySnapshot(next: AppSnapshot) {
   const bootBtn = $('btn-boot');
   bootBtn.style.display = dev && dev.state !== 'Booted' ? 'inline-flex' : 'none';
 
-  // Orientation & Bezel
   const bezel = $('bezel');
   bezel.classList.toggle('frameless', !showBezel);
   bezel.classList.toggle('landscape', dev?.orientation === 'landscape');
   applyZoom();
 
-  // Setup screen vs live canvas
   const needsSetup = !next.demoMode && next.env.state !== 'ready';
   const setupEl = $('setup-screen');
   if (needsSetup) {
@@ -297,6 +341,15 @@ function applySnapshot(next: AppSnapshot) {
     startTransport();
     void loadInitialLogs();
   }
+}
+
+function setZoom(next: number | 'fit') {
+  zoomFactor = next;
+  applyZoom();
+  void app.callServerTool({
+    name: 'app_control',
+    arguments: { action: 'save_prefs', payload: { zoom: zoomFactor } },
+  });
 }
 
 function applyZoom() {
@@ -338,14 +391,14 @@ function stopEnvPolling() {
 async function refreshState(refreshEnv: boolean) {
   const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv } });
   if (res?.structuredContent) {
-    applySnapshot(res.structuredContent as AppSnapshot);
+    applySnapshot(res.structuredContent as PrivateAppSnapshot);
   }
 }
 
 async function toggleDemoMode(enabled: boolean) {
   const res: any = await app.callServerTool({ name: 'app_toggle_demo', arguments: { enabled } });
   if (res?.structuredContent) {
-    applySnapshot(res.structuredContent as AppSnapshot);
+    applySnapshot(res.structuredContent as PrivateAppSnapshot);
     showToast(enabled ? 'Demo Mode enabled' : 'Returned to live macOS environment');
   }
 }
@@ -387,24 +440,17 @@ screenCanvas.addEventListener('pointerup', (e) => {
   const gesture = classifyGesture(pointerDownPt, endPt, elapsed);
   resetLivePointer();
 
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    cmdSeq++;
-    if (gesture.kind === 'tap') {
-      ws.send(JSON.stringify({ type: 'tap', seq: cmdSeq, x: gesture.pt.x, y: gesture.pt.y, clientTs: performance.now() }));
-    } else {
-      ws.send(
-        JSON.stringify({
-          type: 'swipe',
-          seq: cmdSeq,
-          fromX: gesture.from.x,
-          fromY: gesture.from.y,
-          toX: gesture.to.x,
-          toY: gesture.to.y,
-          durationMs: gesture.durationMs,
-          clientTs: performance.now(),
-        }),
-      );
-    }
+  if (gesture.kind === 'tap') {
+    void sendManualInput({ type: 'tap', x: gesture.pt.x, y: gesture.pt.y });
+  } else {
+    void sendManualInput({
+      type: 'swipe',
+      fromX: gesture.from.x,
+      fromY: gesture.from.y,
+      toX: gesture.to.x,
+      toY: gesture.to.y,
+      durationMs: gesture.durationMs,
+    });
   }
 });
 
@@ -415,21 +461,18 @@ screenCanvas.addEventListener('lostpointercapture', () => {
 });
 window.addEventListener('blur', resetLivePointer);
 
-// Keyboard forwarding when pane is focused in live mode
 window.addEventListener('keydown', (e) => {
-  if (uiMode !== 'live' || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (uiMode !== 'live' || !snapshot?.activeDevice) return;
   if (document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key.length === 1) {
-    cmdSeq++;
-    ws.send(JSON.stringify({ type: 'type', seq: cmdSeq, text: e.key }));
+    void sendManualInput({ type: 'type', text: e.key });
   } else if (['Backspace', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
-    cmdSeq++;
-    ws.send(JSON.stringify({ type: 'key', seq: cmdSeq, key: e.key }));
+    void sendManualInput({ type: 'key', key: e.key });
   }
 });
 
-// --- Inspect Mode (DevTools Element Picker) & Annotate Mode ---
+// --- Inspect Mode & Annotate Mode ---
 let annotateDrawing = false;
 let annotateStrokes: Array<Array<{ x: number; y: number }>> = [];
 
@@ -556,7 +599,11 @@ async function captureCompositeBase64(includeOverlay: boolean): Promise<string> 
   return dataUrl.slice(dataUrl.indexOf(',') + 1);
 }
 
-async function attachScreenshotOrAnnotation(kind: 'screenshots' | 'annotations', includeOverlay: boolean, extraText?: string) {
+async function attachScreenshotOrAnnotation(
+  kind: 'screenshots' | 'annotations',
+  includeOverlay: boolean,
+  extraText?: string,
+): Promise<boolean> {
   try {
     const dataBase64 = await captureCompositeBase64(includeOverlay);
     const saved: any = await app.callServerTool({
@@ -567,7 +614,9 @@ async function attachScreenshotOrAnnotation(kind: 'screenshots' | 'annotations',
     if (!uri) throw new Error('Failed to save capture');
 
     const dev = snapshot?.activeDevice;
-    const label = extraText || `[iOS Simulator] Attached ${kind === 'annotations' ? 'annotated screenshot' : 'screenshot'} from ${dev?.name || 'Simulator'}`;
+    const label =
+      extraText ||
+      `[iOS Simulator] Attached ${kind === 'annotations' ? 'annotated screenshot' : 'screenshot'} from ${dev?.name || 'Simulator'}`;
     await app.updateModelContext({
       content: [
         { type: 'text', text: label },
@@ -576,8 +625,10 @@ async function attachScreenshotOrAnnotation(kind: 'screenshots' | 'annotations',
       ] as any,
     });
     showToast('Attached to chat context pill!');
+    return true;
   } catch (err: any) {
     showToast(`Attach failed: ${err?.message || err}`);
+    return false;
   }
 }
 
@@ -588,11 +639,11 @@ $('mode-primary').addEventListener('click', async () => {
       return;
     }
     const text = `[iOS Simulator Element]\n${selectedAxCompact}\nDevice: ${snapshot?.activeDevice?.name || 'Simulator'}`;
-    await attachScreenshotOrAnnotation('annotations', true, text);
-    setUiMode('live');
+    const ok = await attachScreenshotOrAnnotation('annotations', true, text);
+    if (ok) setUiMode('live');
   } else if (uiMode === 'annotate') {
-    await attachScreenshotOrAnnotation('annotations', true);
-    setUiMode('live');
+    const ok = await attachScreenshotOrAnnotation('annotations', true);
+    if (ok) setUiMode('live');
   }
 });
 
@@ -604,6 +655,14 @@ $('mode-clear').addEventListener('click', () => {
 $('mode-exit').addEventListener('click', () => setUiMode('live'));
 
 // --- Logs Drawer ---
+function getFilteredLogs(): LogEntry[] {
+  const filter = ($<HTMLInputElement>('log-filter').value || '').toLowerCase();
+  const filtered = filter
+    ? logs.filter((l) => l.process.toLowerCase().includes(filter) || l.message.toLowerCase().includes(filter))
+    : logs;
+  return filtered.slice(-120);
+}
+
 function appendLog(entry: LogEntry) {
   logs.push(entry);
   if (logs.length > 300) logs.splice(0, logs.length - 300);
@@ -613,13 +672,8 @@ function appendLog(entry: LogEntry) {
 }
 
 function renderLogs() {
-  const filter = ($<HTMLInputElement>('log-filter').value || '').toLowerCase();
-  const filtered = filter
-    ? logs.filter((l) => l.process.toLowerCase().includes(filter) || l.message.toLowerCase().includes(filter))
-    : logs;
   const body = $('log-body');
-  body.innerHTML = filtered
-    .slice(-120)
+  body.innerHTML = getFilteredLogs()
     .map((l) => `<div class="log-line ${l.level}">${escapeHtml(`${l.ts} [${l.process}] ${l.message}`)}</div>`)
     .join('');
   body.scrollTop = body.scrollHeight;
@@ -640,15 +694,29 @@ $('btn-close-logs').addEventListener('click', () => {
   $('log-drawer').classList.remove('open');
   $('pill-logs').classList.remove('active');
 });
+
+// Save filtered logs as an immutable artifact so switching devices never alters the attached snapshot
 $('btn-attach-logs').addEventListener('click', async () => {
   try {
+    const devName = snapshot?.activeDevice?.name || 'Simulator';
+    const filter = ($<HTMLInputElement>('log-filter').value || '').trim();
+    const lines = getFilteredLogs().map((l) => `${l.ts} [${l.level}] ${l.process}: ${l.message}`);
+    const body =
+      lines.length > 0
+        ? `# Simulator: ${devName}${filter ? ` (filter: ${filter})` : ''}\n${lines.join('\n')}`
+        : `# Simulator: ${devName}\n(no log lines matched current view)`;
+
+    const saved: any = await app.callServerTool({ name: 'app_save_logs', arguments: { text: body } });
+    const uri = saved?.structuredContent?.uri;
+    if (!uri) throw new Error('Failed to snapshot logs');
+
     await app.updateModelContext({
       content: [
-        { type: 'text', text: `[iOS Simulator] Attached recent console logs from ${snapshot?.activeDevice?.name || 'Simulator'}` },
-        { type: 'resource_link', uri: 'sim://logs/recent.txt', name: 'recent-logs.txt', mimeType: 'text/plain' },
+        { type: 'text', text: `[iOS Simulator] Attached immutable log snapshot (${lines.length} lines) from ${devName}` },
+        { type: 'resource_link', uri, name: uri.split('/').pop() || 'logs.txt', mimeType: 'text/plain' },
       ] as any,
     });
-    showToast('Recent logs attached to chat!');
+    showToast('Log snapshot attached to chat!');
   } catch (err: any) {
     showToast(`Failed: ${err?.message || err}`);
   }
@@ -670,46 +738,68 @@ document.addEventListener('click', () => {
   document.querySelectorAll('.dropdown').forEach((d) => d.classList.remove('open'));
 });
 
+async function runControl(action: string, payload?: Record<string, unknown>) {
+  try {
+    const res: any = await app.callServerTool({ name: 'app_control', arguments: { action, payload } });
+    if (res?.isError) {
+      const msg = res?.content?.[0]?.text || `Action "${action}" failed`;
+      showToast(msg);
+      return null;
+    }
+    if (res?.structuredContent && res.structuredContent.env) {
+      applySnapshot(res.structuredContent as PrivateAppSnapshot);
+    }
+    return res?.structuredContent ?? null;
+  } catch (err: any) {
+    showToast(String(err?.message || err));
+    return null;
+  }
+}
+
 document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const act = btn.dataset.act!;
     if (act === 'appearance-dark' || act === 'appearance-light') {
       const appearance = act === 'appearance-dark' ? 'dark' : 'light';
-      const res: any = await app.callServerTool({ name: 'app_control', arguments: { action: 'appearance', payload: { appearance } } });
-      if (res?.structuredContent) applySnapshot(res.structuredContent);
-      showToast(`Appearance set to ${appearance}`);
+      const ok = await runControl('appearance', { appearance });
+      if (ok) showToast(`Appearance set to ${appearance}`);
     } else if (act === 'statusbar-clean') {
-      await app.callServerTool({
-        name: 'app_control',
-        arguments: { action: 'status_bar', payload: { time: '9:41', batteryLevel: 100, batteryState: 'charged', wifiBars: 3 } },
-      });
-      showToast('Status bar set to 9:41');
+      const ok = await runControl('status_bar', { time: '9:41', batteryLevel: 100, batteryState: 'charged', wifiBars: 3 });
+      if (ok) showToast('Status bar set to 9:41');
     } else if (act === 'rotate') {
-      const res: any = await app.callServerTool({ name: 'app_control', arguments: { action: 'rotate' } });
-      if (res?.structuredContent) applySnapshot(res.structuredContent);
+      await runControl('rotate');
     } else if (act === 'shutdown') {
-      const res: any = await app.callServerTool({ name: 'app_control', arguments: { action: 'shutdown' } });
-      if (res?.structuredContent) applySnapshot(res.structuredContent);
-      showToast('Simulator shut down');
+      const ok = await runControl('shutdown');
+      if (ok) showToast('Simulator shut down');
     } else if (act === 'toggle-demo') {
       await toggleDemoMode(!snapshot?.demoMode);
     } else if (act === 'zoom-fit') {
-      zoomFactor = 'fit';
-      applyZoom();
+      setZoom('fit');
     } else if (act === 'zoom-100') {
-      zoomFactor = 1;
-      applyZoom();
+      setZoom(1);
     } else if (act === 'toggle-bezel') {
       showBezel = !showBezel;
       $('bezel').classList.toggle('frameless', !showBezel);
-      await app.callServerTool({ name: 'app_control', arguments: { action: 'save_prefs', payload: { showBezel } } });
+      await runControl('save_prefs', { showBezel });
     } else if (act === 'toggle-logs') {
       $('log-drawer').classList.toggle('open');
       $('pill-logs').classList.toggle('active', $('log-drawer').classList.contains('open'));
       renderLogs();
     } else if (act === 'copy-state') {
-      await navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2));
-      showToast('State JSON copied');
+      // Strip private WS bearer URL before copying shareable diagnostics
+      const sanitized = snapshot
+        ? {
+            env: snapshot.env,
+            capabilities: snapshot.capabilities,
+            demoMode: snapshot.demoMode,
+            devices: snapshot.devices,
+            activeUdid: snapshot.activeUdid,
+            activeDevice: snapshot.activeDevice,
+            prefs: snapshot.prefs,
+          }
+        : null;
+      await navigator.clipboard.writeText(JSON.stringify(sanitized, null, 2));
+      showToast('State JSON copied (credentials redacted)');
     } else if (act === 'attach-state') {
       await app.updateModelContext({
         content: [
@@ -725,45 +815,40 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
 $<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
   const udid = (e.target as HTMLSelectElement).value;
   if (!udid) return;
-  const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
-  if (res?.structuredContent) applySnapshot(res.structuredContent);
+  try {
+    const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
+    if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
+  } catch (err: any) {
+    showToast(String(err?.message || err));
+  }
 });
 
 $('btn-boot').addEventListener('click', async () => {
   if (!snapshot?.activeUdid) return;
   showToast('Booting simulator…');
-  const res: any = await app.callServerTool({
-    name: 'app_select_device',
-    arguments: { udid: snapshot.activeUdid, boot: true },
-  });
-  if (res?.structuredContent) applySnapshot(res.structuredContent);
-});
-
-$('btn-zoom-out').addEventListener('click', () => {
-  zoomFactor = Math.max(0.5, (typeof zoomFactor === 'number' ? zoomFactor : 0.85) - 0.15);
-  applyZoom();
-});
-$('btn-zoom-in').addEventListener('click', () => {
-  zoomFactor = Math.min(1.6, (typeof zoomFactor === 'number' ? zoomFactor : 0.85) + 0.15);
-  applyZoom();
-});
-$('btn-zoom-fit').addEventListener('click', () => { zoomFactor = 'fit'; applyZoom(); });
-$('btn-zoom-100').addEventListener('click', () => { zoomFactor = 1; applyZoom(); });
-
-$('pill-home').addEventListener('click', async () => {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    cmdSeq++;
-    ws.send(JSON.stringify({ type: 'button', seq: cmdSeq, button: 'home' }));
-  } else {
-    await app.callServerTool({ name: 'app_control', arguments: { action: 'button', payload: { button: 'home' } } });
+  try {
+    const res: any = await app.callServerTool({
+      name: 'app_select_device',
+      arguments: { udid: snapshot.activeUdid, boot: true },
+    });
+    if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
+  } catch (err: any) {
+    showToast(String(err?.message || err));
   }
 });
 
-$('pill-rotate').addEventListener('click', async () => {
-  const res: any = await app.callServerTool({ name: 'app_control', arguments: { action: 'rotate' } });
-  if (res?.structuredContent) applySnapshot(res.structuredContent);
+$('btn-zoom-out').addEventListener('click', () => {
+  setZoom(+(Math.max(0.5, (typeof zoomFactor === 'number' ? zoomFactor : 0.85) - 0.15)).toFixed(2));
 });
+$('btn-zoom-in').addEventListener('click', () => {
+  setZoom(+(Math.min(1.6, (typeof zoomFactor === 'number' ? zoomFactor : 0.85) + 0.15)).toFixed(2));
+});
+$('btn-zoom-fit').addEventListener('click', () => setZoom('fit'));
+$('btn-zoom-100').addEventListener('click', () => setZoom(1));
+$('btn-exit-demo').addEventListener('click', () => void toggleDemoMode(false));
 
+$('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
+$('pill-rotate').addEventListener('click', () => void runControl('rotate'));
 $('pill-shot').addEventListener('click', () => void attachScreenshotOrAnnotation('screenshots', false));
 $('pill-inspect').addEventListener('click', () => setUiMode(uiMode === 'inspect' ? 'live' : 'inspect'));
 $('pill-annotate').addEventListener('click', () => setUiMode(uiMode === 'annotate' ? 'live' : 'annotate'));
@@ -777,7 +862,11 @@ $('pill-logs').addEventListener('click', () => {
 app.ontoolresult = (result: any) => {
   const sc = result?.structuredContent;
   if (sc && sc.env && sc.capabilities) {
-    applySnapshot(sc as AppSnapshot);
+    // Public snapshot from model-visible sim_device has no wsUrl -> hydrate private WS URL via app_state
+    applySnapshot({ ...sc, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 } as PrivateAppSnapshot);
+    if (!wsUrlPrivate) {
+      void refreshState(false);
+    }
   }
 };
 
@@ -791,10 +880,7 @@ async function init() {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  // Ensure initial state populates even if opened without prior result
-  if (!snapshot) {
-    await refreshState(false);
-  }
+  await refreshState(false);
 }
 
 void init();

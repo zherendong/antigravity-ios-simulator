@@ -2,7 +2,9 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a first-class **Antigravity IDE plugin** (`aux_pane`) — and portable to other MCP Apps-capable clients.
+An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a first-class **Antigravity App (v2.34.0+)** plugin (`aux_pane`) — and portable to other MCP Apps-capable clients.
+
+> **Host note**: Interactive side-pane (`aux_pane`) views render in **Antigravity App v2.34.0+**; Antigravity IDE and CLI run the 4 compact MCP tools directly without mounting the iframe.
 
 > **Framework-agnostic by design**: Works with Swift/Xcode (`xcrun mcpbridge` / `xcodebuild`), React Native / Expo, Flutter, Capacitor, or Mobile Safari — without locking you into a build system.
 
@@ -14,7 +16,7 @@ An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a fi
 - **5-State Setup Wizard + Zero-Xcode Demo Mode**: Automatically detects `non_macos`, missing Xcode, unselected `xcode-select`, missing iOS Simulator runtime, and optional `AXe` availability. Includes a built-in **Demo Mode** (interactive mock iPhone 16 Pro) so anyone can test the full UI and agent loop even without Xcode installed.
 - **Pluggable Progressive-Enhancement Driver (`SimulatorBackend`)**:
   - **Layer 0 (`xcrun simctl`)**: Zero extra dependencies once Xcode is installed — device lifecycle, install/launch/deep links, dark/light mode, status bar override, GPS simulation, live console logs, screenshots, and live preview.
-  - **Layer 1 (`AXe`, optional)**: Auto-detected when `brew install cameroncooke/tap/axe` is installed. Uses a persistent per-device `axe serve` session pool (keeping Xcode 27 `dtuhidd` warm with low latency), `axe stream-video --format raw` JPEG streaming, direct tap/swipe/keyboard injection, and accessibility tree inspection. Kept cleanly separated over a subprocess boundary so this project stays **100% MIT**.
+  - **Layer 1 (`AXe`, optional)**: Auto-detected when `brew install cameroncooke/axe/axe` is installed. Uses a persistent per-device `axe serve` session pool (keeping Xcode 27 `dtuhidd` warm with low latency), `axe stream-video --format raw` JPEG streaming (with automatic fallback to `simctl` polling), direct tap/swipe/keyboard injection, and accessibility tree inspection. Kept cleanly separated over a subprocess boundary so this project stays **100% MIT**.
 - **Dual Video Transport**: Primary binary WebSocket (`ws://127.0.0.1:<port>`) with automatic zero-CSP fallback over MCP `tools/call`.
 - **Agent-Native Ergonomics**:
   - **4 Compact Model Tools** (`sim_device`, `sim_inspect`, `sim_interact`, `sim_capture`) with device logical point (`pt`) coordinate discipline and a compact indented accessibility tree format.
@@ -32,10 +34,10 @@ An open-standard **MCP App (SEP-1865)** iOS Simulator workbench packaged as a fi
 - **macOS + Xcode** (with an iOS Simulator runtime) for real simulators — or use **Demo Mode** on any OS without Xcode.
 - *(Optional, recommended for full touch & UI inspection)*:
   ```bash
-  brew install cameroncooke/tap/axe
+  brew install cameroncooke/axe/axe
   ```
 
-### Install Locally in Antigravity
+### Install Locally in Antigravity App (v2.34.0+)
 
 ```bash
 git clone https://github.com/zherendong/antigravity-ios-simulator.git
@@ -47,7 +49,7 @@ npm run install-plugin
 
 `npm run install-plugin` symlinks this repository to `~/.gemini/config/plugins/ios-simulator`.
 
-Open Antigravity's right-hand side pane **`+` menu** and select **iOS Simulator**.
+Open **Antigravity App (v2.34.0+)** right-hand side pane **`+` menu** and select **iOS Simulator**.
 
 ---
 

@@ -9,6 +9,7 @@ export interface FormatAxOptions {
 export interface FormatAxResult {
   text: string;
   truncated: boolean;
+  depthPruned: boolean;
   nodeCount: number;
 }
 
@@ -73,11 +74,11 @@ function subtreeMatchesMarker(node: AxNode, marker: string): boolean {
 }
 
 /**
- * Formats an accessibility tree into a compact, 1-space-indented text format
- * inspired by Claude Code's iOS Simulator MCP output:
+ * Formats an accessibility tree into a compact, 1-space-indented text format:
  *   Button frame 24,520,345,48 id="login_btn" "Sign In"
  *
- * Prunes hidden nodes and empty generic containers to keep token usage minimal.
+ * Prunes hidden nodes, empty generic containers, and branches deeper than maxDepth
+ * without aborting traversal of shallower sibling subtrees.
  */
 export function formatAxTree(root: AxNode, options: FormatAxOptions = {}): FormatAxResult {
   const maxDepth = options.maxDepth ?? 12;
@@ -86,47 +87,33 @@ export function formatAxTree(root: AxNode, options: FormatAxOptions = {}): Forma
 
   const lines: string[] = [];
   let chars = 0;
-  let truncated = false;
+  let charLimitHit = false;
+  let depthPruned = false;
   let nodeCount = 0;
 
   function visit(node: AxNode, depth: number): void {
-    if (truncated || node.hidden) return;
+    if (charLimitHit || node.hidden) return;
     if (depth > maxDepth) {
-      truncated = true;
+      depthPruned = true;
       return;
     }
 
     const visibleChildren = (node.children ?? []).filter((c) => !c.hidden);
 
-    // Marker filter: skip entire branch if nothing inside matches
     if (marker && !subtreeMatchesMarker(node, marker)) {
       return;
     }
 
     const meaningful = hasSemanticContent(node);
-    const shouldEmit = meaningful && (!marker || matchesMarker(node, marker));
-
-    // Prune empty non-meaningful wrapper containers without increasing visual depth
     if (!meaningful && visibleChildren.length === 0) {
       return;
     }
 
     let nextDepth = depth;
-    if (shouldEmit) {
+    if (meaningful) {
       const line = `${' '.repeat(depth)}${formatAxNodeLine(node)}`;
       if (chars + line.length + 1 > maxChars) {
-        truncated = true;
-        return;
-      }
-      lines.push(line);
-      chars += line.length + 1;
-      nodeCount++;
-      nextDepth = depth + 1;
-    } else if (meaningful) {
-      // Keep structural ancestor context when marker matches a descendant
-      const line = `${' '.repeat(depth)}${formatAxNodeLine(node)}`;
-      if (chars + line.length + 1 > maxChars) {
-        truncated = true;
+        charLimitHit = true;
         return;
       }
       lines.push(line);
@@ -137,19 +124,20 @@ export function formatAxTree(root: AxNode, options: FormatAxOptions = {}): Forma
 
     for (const child of visibleChildren) {
       visit(child, nextDepth);
-      if (truncated) return;
+      if (charLimitHit) return;
     }
   }
 
   visit(root, 0);
 
-  if (truncated) {
+  if (charLimitHit) {
     lines.push('... [truncated]');
   }
 
   return {
     text: lines.join('\n'),
-    truncated,
+    truncated: charLimitHit,
+    depthPruned,
     nodeCount,
   };
 }
@@ -166,7 +154,6 @@ export function hitTestAxNode(root: AxNode, x: number, y: number): AxNode | null
     y >= frame.y &&
     y <= frame.y + frame.height;
 
-  // Check children in reverse paint order (topmost first)
   const children = root.children ?? [];
   for (let i = children.length - 1; i >= 0; i--) {
     const hit = hitTestAxNode(children[i], x, y);

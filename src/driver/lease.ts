@@ -32,10 +32,15 @@ export class InteractionCoordinator {
     return elapsed < this.leaseMs ? this.leaseMs - elapsed : 0;
   }
 
+  /**
+   * Loops until the human lease has truly expired, re-checking after each sleep
+   * in case the user interacted again while waiting.
+   */
   async waitForHumanLease(): Promise<void> {
-    const remaining = this.humanLeaseRemainingMs();
-    if (remaining > 0) {
+    let remaining = this.humanLeaseRemainingMs();
+    while (remaining > 0) {
       await new Promise((resolve) => setTimeout(resolve, remaining));
+      remaining = this.humanLeaseRemainingMs();
     }
   }
 

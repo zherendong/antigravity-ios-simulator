@@ -17,34 +17,51 @@ import type { FrameStreamHandle, LogStreamHandle, SimulatorBackend } from './bac
 const execFileAsync = promisify(execFile);
 
 /**
- * Maps iPhone Simulator display names to logical point dimensions & display scale.
- * Defaults to iPhone 16 (393x852 @3x) when an unknown future model appears.
+ * Infers logical point dimensions & scale from Apple's stable `deviceTypeIdentifier`
+ * (falling back to device name only when the identifier is absent).
  */
-export function inferScreenPoints(deviceName: string): ScreenPoints {
-  const n = deviceName.toLowerCase();
-  if (n.includes('16 pro max') || n.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
-  if (n.includes('16 pro') || n.includes('17 pro')) return { width: 402, height: 874, scale: 3 };
-  if (n.includes('16 plus') || n.includes('15 plus') || n.includes('15 pro max') || n.includes('14 pro max')) {
+export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = ''): ScreenPoints {
+  const key = (deviceTypeIdentifier || fallbackName)
+    .toLowerCase()
+    .replace(/^com\.apple\.coresimulator\.simdevicetype\./, '')
+    .replace(/[-_]/g, ' ');
+
+  if (key.includes('16 pro max') || key.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
+  if (key.includes('16 pro') || key.includes('17 pro')) return { width: 402, height: 874, scale: 3 };
+  if (
+    key.includes('16 plus') ||
+    key.includes('15 plus') ||
+    key.includes('15 pro max') ||
+    key.includes('14 pro max')
+  ) {
     return { width: 430, height: 932, scale: 3 };
   }
-  if (n.includes('16e') || n.includes('14') || n.includes('13') || n.includes('12')) {
-    if (n.includes('mini')) return { width: 375, height: 812, scale: 3 };
-    if (n.includes('pro max') || n.includes('plus')) return { width: 428, height: 926, scale: 3 };
-    return { width: 390, height: 844, scale: 3 };
+  if (key.includes('14 pro') || key.includes('15 pro') || key.includes('15') || key.includes('16') || key.includes('17')) {
+    if (key.includes('16e')) return { width: 390, height: 844, scale: 3 };
+    if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
+    return { width: 393, height: 852, scale: 3 };
   }
-  if (n.includes('se')) return { width: 375, height: 667, scale: 2 };
-  if (n.includes('air')) return { width: 420, height: 912, scale: 3 };
+  if (key.includes('14 plus') || key.includes('13 pro max') || key.includes('12 pro max')) {
+    return { width: 428, height: 926, scale: 3 };
+  }
+  if (key.includes('mini')) return { width: 375, height: 812, scale: 3 };
+  if (key.includes('14') || key.includes('13') || key.includes('12')) return { width: 390, height: 844, scale: 3 };
+  if (key.includes('se')) return { width: 375, height: 667, scale: 2 };
   return { width: 393, height: 852, scale: 3 };
 }
 
 export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
   const parsed = JSON.parse(jsonText) as {
-    devices?: Record<string, Array<{
-      udid: string;
-      name: string;
-      state: string;
-      isAvailable?: boolean;
-    }>>;
+    devices?: Record<
+      string,
+      Array<{
+        udid: string;
+        name: string;
+        deviceTypeIdentifier?: string;
+        state: string;
+        isAvailable?: boolean;
+      }>
+    >;
   };
   const devices: DeviceInfo[] = [];
   for (const [runtimeKey, list] of Object.entries(parsed.devices ?? {})) {
@@ -55,18 +72,22 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
       .replace(/-/g, '.');
     for (const d of list) {
       if (d.isAvailable === false) continue;
-      if (!d.name.toLowerCase().includes('iphone')) continue;
+      // Prefer stable deviceTypeIdentifier so user-renamed iPhones still appear
+      const isIphone = d.deviceTypeIdentifier
+        ? d.deviceTypeIdentifier.toLowerCase().includes('iphone')
+        : d.name.toLowerCase().includes('iphone');
+      if (!isIphone) continue;
       devices.push({
         udid: d.udid,
         name: d.name,
+        deviceTypeIdentifier: d.deviceTypeIdentifier,
         runtime: runtimeLabel,
         state: d.state,
-        screenPoints: inferScreenPoints(d.name),
+        screenPoints: inferScreenPoints(d.deviceTypeIdentifier, d.name),
         orientation: 'portrait',
       });
     }
   }
-  // Booted devices first, then newest runtime / name
   devices.sort((a, b) => {
     const aBoot = a.state === 'Booted' ? 0 : 1;
     const bBoot = b.state === 'Booted' ? 0 : 1;
@@ -81,8 +102,9 @@ function parseLogLine(line: string): LogEntry | null {
   if (!trimmed || trimmed.startsWith('Filtering the log data') || trimmed.startsWith('Timestamp')) {
     return null;
   }
-  // Compact format: "2026-12-05 21:00:00.123 Df MyApp[1234:5678] message..."
-  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([A-Za-z]{1,2})\s+([^\s\[]+)(?:\[\d+:[^\]]+\])?\s*(.*)$/);
+  const m = trimmed.match(
+    /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([A-Za-z]{1,2})\s+([^\s\[]+)(?:\[\d+:[^\]]+\])?\s*(.*)$/,
+  );
   if (m) {
     const code = m[2];
     const level: LogEntry['level'] =
@@ -99,13 +121,13 @@ export class SimctlBackend implements SimulatorBackend {
     liveStream: true,
     interactiveInput: false,
     accessibilityTree: false,
+    rotation: false,
     logs: true,
     lifecycle: true,
   };
 
   private readonly logsByUdid = new Map<string, LogEntry[]>();
   private readonly activeStreams = new Set<() => void>();
-  private readonly orientations = new Map<string, Orientation>();
   private readonly appearances = new Map<string, Appearance>();
 
   protected async runSimctl(args: string[], timeout = 20000): Promise<string> {
@@ -130,7 +152,6 @@ export class SimctlBackend implements SimulatorBackend {
     const json = await this.runSimctl(['list', 'devices', 'available', '-j']);
     return parseSimctlDevices(json).map((d) => ({
       ...d,
-      orientation: this.orientations.get(d.udid) ?? 'portrait',
       appearance: this.appearances.get(d.udid),
     }));
   }
@@ -144,10 +165,14 @@ export class SimctlBackend implements SimulatorBackend {
         throw err;
       }
     }
-    await this.runSimctl(['bootstatus', udid, '-b'], 60000).catch(() => {});
+    // Propagate boot-readiness failures instead of silently succeeding
+    await this.runSimctl(['bootstatus', udid, '-b'], 60000);
     const devices = await this.listDevices();
     const found = devices.find((d) => d.udid === udid);
     if (!found) throw new Error(`Simulator ${udid} not found after boot.`);
+    if (found.state !== 'Booted') {
+      throw new Error(`Simulator ${found.name} (${udid}) did not reach Booted state (state=${found.state}).`);
+    }
     return found;
   }
 
@@ -196,8 +221,10 @@ export class SimctlBackend implements SimulatorBackend {
     await this.runSimctl(['location', udid, 'set', `${lat},${lon}`], 10000);
   }
 
-  async setOrientation(udid: string, orientation: Orientation): Promise<void> {
-    this.orientations.set(udid, orientation);
+  async setOrientation(_udid: string, _orientation: Orientation): Promise<void> {
+    throw new Error(
+      'Programmatic device rotation is not supported by simctl/AXe backends. Rotate from Simulator.app or try Demo Mode.',
+    );
   }
 
   async screenshot(udid: string): Promise<FramePayload> {
@@ -233,7 +260,7 @@ export class SimctlBackend implements SimulatorBackend {
           await new Promise((r) => setTimeout(r, 1000));
         }
         const elapsed = Date.now() - t0;
-        const waitMs = Math.max(40, 140 - elapsed); // ~7 fps steady polling
+        const waitMs = Math.max(40, 140 - elapsed);
         if (!stopped) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
@@ -251,7 +278,7 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   async tap(_udid: string, _x: number, _y: number): Promise<void> {
-    throw new Error('Direct touch injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Direct touch injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
   async swipe(
@@ -262,30 +289,48 @@ export class SimctlBackend implements SimulatorBackend {
     _toY: number,
     _durationMs?: number,
   ): Promise<void> {
-    throw new Error('Swipe injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Swipe injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
   async typeText(_udid: string, _text: string): Promise<void> {
-    throw new Error('Keyboard injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Keyboard injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
   async pressKey(_udid: string, _key: string): Promise<void> {
-    throw new Error('Key injection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Key injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
   async pressButton(_udid: string, _button: HardwareButton): Promise<void> {
-    throw new Error('Hardware buttons require AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Hardware buttons require AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
   async describeUi(_udid: string): Promise<AxNode> {
-    throw new Error('Accessibility tree inspection requires AXe. Install it via: brew install cameroncooke/tap/axe');
+    throw new Error('Accessibility tree inspection requires AXe. Install it via: brew install cameroncooke/axe/axe');
   }
 
-  getRecentLogs(
+  async getRecentLogs(
     udid: string,
     options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
-  ): LogEntry[] {
+  ): Promise<LogEntry[]> {
     let entries = this.logsByUdid.get(udid) ?? [];
+
+    // On-demand fallback when no live WebSocket log stream is attached
+    if (entries.length === 0) {
+      const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
+      try {
+        const out = await this.runSimctl(
+          ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'compact'],
+          12000,
+        );
+        entries = out
+          .split('\n')
+          .map(parseLogLine)
+          .filter((e): e is LogEntry => e !== null);
+      } catch {
+        entries = [];
+      }
+    }
+
     if (options.processFilter) {
       const needle = options.processFilter.toLowerCase();
       entries = entries.filter(
@@ -303,6 +348,10 @@ export class SimctlBackend implements SimulatorBackend {
     let pending = '';
     const ring = this.logsByUdid.get(udid) ?? [];
     this.logsByUdid.set(udid, ring);
+
+    child.on('error', () => {
+      // Prevent unhandled error event on spawn failure
+    });
 
     child.stdout.on('data', (chunk: Buffer) => {
       pending += chunk.toString('utf8');

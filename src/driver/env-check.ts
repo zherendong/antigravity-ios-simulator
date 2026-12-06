@@ -32,7 +32,7 @@ export function parseSimctlRuntimes(jsonText: string): string[] {
 
 export function classifyEnvironment(inputs: EnvProbeInputs): EnvStatus {
   const axeInstalled = Boolean(inputs.axePath);
-  const installAxeCmd = 'brew install cameroncooke/tap/axe';
+  const installAxeCmd = 'brew install cameroncooke/axe/axe';
 
   if (inputs.platform !== 'darwin') {
     return {

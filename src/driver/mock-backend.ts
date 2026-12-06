@@ -7,6 +7,7 @@ import type {
   HardwareButton,
   LogEntry,
   Orientation,
+  Rect,
   StatusBarOptions,
 } from '../shared/types.js';
 import type { FrameStreamHandle, LogStreamHandle, SimulatorBackend } from './backend.js';
@@ -14,19 +15,26 @@ import type { FrameStreamHandle, LogStreamHandle, SimulatorBackend } from './bac
 interface MockButton {
   id: string;
   label: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+  frame: Rect;
   color: [number, number, number];
+}
+
+interface MockLayout {
+  viewport: { width: number; height: number };
+  island: Rect;
+  statusTime: Rect;
+  heroCard: Rect;
+  textField: Rect;
+  homeIndicator: Rect;
+  buttons: MockButton[];
 }
 
 const DEMO_UDID = 'MOCK-IPHONE-16-PRO-0001';
 
 /**
  * Interactive zero-Xcode Demo/CI backend.
- * Renders a crisp 24-bit BMP iPhone UI with real interactive buttons, dark/light themes,
- * tap ripples, 1:1 matching accessibility tree, and live simulated console logs.
+ * Shares a single orientation-aware layout between BMP rendering, tap hit-testing,
+ * and accessibility tree reporting in both portrait (393x852) and landscape (852x393).
  */
 export class MockBackend implements SimulatorBackend {
   readonly capabilities: BackendCapabilities = {
@@ -35,6 +43,7 @@ export class MockBackend implements SimulatorBackend {
     liveStream: true,
     interactiveInput: true,
     accessibilityTree: true,
+    rotation: true,
     logs: true,
     lifecycle: true,
   };
@@ -42,6 +51,7 @@ export class MockBackend implements SimulatorBackend {
   private device: DeviceInfo = {
     udid: DEMO_UDID,
     name: 'iPhone 16 Pro (Demo)',
+    deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro',
     runtime: 'iOS 18.4 (Mock)',
     state: 'Booted',
     screenPoints: { width: 393, height: 852, scale: 3 },
@@ -75,30 +85,65 @@ export class MockBackend implements SimulatorBackend {
     for (const cb of this.logListeners) cb(entry);
   }
 
-  private getButtons(): MockButton[] {
-    if (this.activeScreen === 'settings') {
-      return [
-        { id: 'back_home_btn', label: 'Back to Home', x: 24, y: 120, w: 160, h: 46, color: [59, 130, 246] },
-        { id: 'toggle_theme_btn', label: 'Toggle Appearance', x: 24, y: 210, w: 345, h: 54, color: [16, 185, 129] },
-      ];
+  private getLayout(): MockLayout {
+    const isLandscape = this.device.orientation === 'landscape';
+    if (!isLandscape) {
+      const buttons: MockButton[] =
+        this.activeScreen === 'settings'
+          ? [
+              { id: 'back_home_btn', label: 'Back to Home', frame: { x: 24, y: 120, width: 160, height: 46 }, color: [59, 130, 246] },
+              { id: 'toggle_theme_btn', label: 'Toggle Appearance', frame: { x: 24, y: 210, width: 345, height: 54 }, color: [16, 185, 129] },
+            ]
+          : [
+              { id: 'increment_btn', label: `Increment Counter (${this.counter})`, frame: { x: 24, y: 310, width: 345, height: 56 }, color: [37, 99, 235] },
+              { id: 'toggle_theme_btn', label: 'Toggle Dark / Light', frame: { x: 24, y: 386, width: 345, height: 52 }, color: [14, 165, 233] },
+              { id: 'reset_btn', label: 'Reset Counter', frame: { x: 24, y: 458, width: 164, height: 48 }, color: [239, 68, 68] },
+              { id: 'open_settings_btn', label: 'Open Settings', frame: { x: 205, y: 458, width: 164, height: 48 }, color: [99, 102, 241] },
+            ];
+      return {
+        viewport: { width: 393, height: 852 },
+        island: { x: 134, y: 14, width: 125, height: 32 },
+        statusTime: { x: 24, y: 16, width: 54, height: 20 },
+        heroCard: { x: 24, y: 80, width: 345, height: 190 },
+        textField: { x: 24, y: 540, width: 345, height: 52 },
+        homeIndicator: { x: 130, y: 830, width: 134, height: 6 },
+        buttons,
+      };
     }
-    return [
-      { id: 'increment_btn', label: `Increment Counter (${this.counter})`, x: 24, y: 310, w: 345, h: 56, color: [37, 99, 235] },
-      { id: 'toggle_theme_btn', label: 'Toggle Dark / Light', x: 24, y: 386, w: 345, h: 52, color: [14, 165, 233] },
-      { id: 'reset_btn', label: 'Reset Counter', x: 24, y: 458, w: 164, h: 48, color: [239, 68, 68] },
-      { id: 'open_settings_btn', label: 'Open Settings', x: 205, y: 458, w: 164, h: 48, color: [99, 102, 241] },
-    ];
+
+    // Landscape (852x393): two-column layout so every element is reachable and visible
+    const buttons: MockButton[] =
+      this.activeScreen === 'settings'
+        ? [
+            { id: 'back_home_btn', label: 'Back to Home', frame: { x: 444, y: 72, width: 368, height: 56 }, color: [59, 130, 246] },
+            { id: 'toggle_theme_btn', label: 'Toggle Appearance', frame: { x: 444, y: 148, width: 368, height: 56 }, color: [16, 185, 129] },
+          ]
+        : [
+            { id: 'increment_btn', label: `Increment Counter (${this.counter})`, frame: { x: 444, y: 64, width: 368, height: 58 }, color: [37, 99, 235] },
+            { id: 'toggle_theme_btn', label: 'Toggle Dark / Light', frame: { x: 444, y: 138, width: 368, height: 54 }, color: [14, 165, 233] },
+            { id: 'reset_btn', label: 'Reset Counter', frame: { x: 444, y: 208, width: 176, height: 54 }, color: [239, 68, 68] },
+            { id: 'open_settings_btn', label: 'Open Settings', frame: { x: 636, y: 208, width: 176, height: 54 }, color: [99, 102, 241] },
+          ];
+    return {
+      viewport: { width: 852, height: 393 },
+      island: { x: 14, y: 134, width: 32, height: 125 },
+      statusTime: { x: 60, y: 18, width: 54, height: 20 },
+      heroCard: { x: 60, y: 64, width: 360, height: 198 },
+      textField: { x: 60, y: 282, width: 752, height: 52 },
+      homeIndicator: { x: 356, y: 374, width: 140, height: 6 },
+      buttons,
+    };
   }
 
   private renderBmp(seq: number): FramePayload {
-    // Render at 1/2 logical scale (196x426 portrait or 426x196 landscape, width divisible by 4)
+    const layout = this.getLayout();
     const isLandscape = this.device.orientation === 'landscape';
     const w = isLandscape ? 428 : 196;
     const h = isLandscape ? 196 : 426;
-    const scaleX = w / (isLandscape ? this.device.screenPoints.height : this.device.screenPoints.width);
-    const scaleY = h / (isLandscape ? this.device.screenPoints.width : this.device.screenPoints.height);
+    const scaleX = w / layout.viewport.width;
+    const scaleY = h / layout.viewport.height;
 
-    const rowBytes = w * 3; // w is divisible by 4 -> rowBytes divisible by 4
+    const rowBytes = w * 3;
     const pixelBytes = rowBytes * h;
     const bmpSize = 54 + pixelBytes;
     const buf = Buffer.allocUnsafe(bmpSize);
@@ -124,7 +169,6 @@ export class MockBackend implements SimulatorBackend {
     const cardBg: [number, number, number] = isDark ? [30, 41, 59] : [226, 232, 240];
     const accent: [number, number, number] = [56, 189, 248];
 
-    // Fill background
     let off = 54;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -134,11 +178,11 @@ export class MockBackend implements SimulatorBackend {
       }
     }
 
-    const fillRect = (rx: number, ry: number, rw: number, rh: number, rgb: [number, number, number]) => {
-      const x0 = Math.max(0, Math.floor(rx * scaleX));
-      const y0 = Math.max(0, Math.floor(ry * scaleY));
-      const x1 = Math.min(w, Math.ceil((rx + rw) * scaleX));
-      const y1 = Math.min(h, Math.ceil((ry + rh) * scaleY));
+    const fillRect = (r: Rect, rgb: [number, number, number]) => {
+      const x0 = Math.max(0, Math.floor(r.x * scaleX));
+      const y0 = Math.max(0, Math.floor(r.y * scaleY));
+      const x1 = Math.min(w, Math.ceil((r.x + r.width) * scaleX));
+      const y1 = Math.min(h, Math.ceil((r.y + r.height) * scaleY));
       for (let y = y0; y < y1; y++) {
         let p = 54 + y * rowBytes + x0 * 3;
         for (let x = x0; x < x1; x++) {
@@ -149,41 +193,49 @@ export class MockBackend implements SimulatorBackend {
       }
     };
 
-    // Dynamic Island
-    fillRect(134, 14, 125, 32, [2, 6, 23]);
+    fillRect(layout.island, [2, 6, 23]);
+    fillRect(layout.heroCard, cardBg);
 
-    // Header card
-    fillRect(24, 80, 345, 190, cardBg);
-    // Live pulse bar inside header card (shows smooth 30fps motion)
-    const barW = 60 + Math.round((this.counter % 10) * 24);
-    const scanX = 40 + ((seq * 6) % 270);
-    fillRect(40, 120, Math.min(310, barW), 16, accent);
-    fillRect(scanX, 156, 36, 10, [16, 185, 129]);
+    const hc = layout.heroCard;
+    const barW = Math.min(hc.width - 32, 60 + Math.round((this.counter % 10) * 24));
+    const scanX = hc.x + 16 + ((seq * 6) % Math.max(40, hc.width - 68));
+    fillRect({ x: hc.x + 16, y: hc.y + 36, width: barW, height: 16 }, accent);
+    fillRect({ x: scanX, y: hc.y + 72, width: 36, height: 10 }, [16, 185, 129]);
 
-    // Counter visual blocks
-    const blocks = Math.min(12, Math.max(1, this.counter));
+    const blocks = Math.min(11, Math.max(1, this.counter));
     for (let i = 0; i < blocks; i++) {
-      fillRect(40 + i * 25, 192, 18, 42, [99, 102, 241]);
+      fillRect({ x: hc.x + 16 + i * 26, y: hc.y + 108, width: 18, height: 44 }, [99, 102, 241]);
     }
 
-    // Buttons
-    for (const btn of this.getButtons()) {
-      fillRect(btn.x, btn.y, btn.w, btn.h, btn.color);
-      // Inner subtle highlight bar representing text label
-      fillRect(btn.x + 20, btn.y + Math.floor(btn.h / 2) - 4, Math.min(btn.w - 40, 140), 8, [255, 255, 255]);
+    for (const btn of layout.buttons) {
+      fillRect(btn.frame, btn.color);
+      fillRect(
+        {
+          x: btn.frame.x + 18,
+          y: btn.frame.y + Math.floor(btn.frame.height / 2) - 4,
+          width: Math.min(btn.frame.width - 36, 140),
+          height: 8,
+        },
+        [255, 255, 255],
+      );
     }
 
-    // Text field preview
-    fillRect(24, 540, 345, 52, cardBg);
-    fillRect(38, 560, Math.min(300, Math.max(24, this.typedText.length * 10)), 10, isDark ? [203, 213, 225] : [51, 65, 85]);
+    fillRect(layout.textField, cardBg);
+    fillRect(
+      {
+        x: layout.textField.x + 14,
+        y: layout.textField.y + 20,
+        width: Math.min(layout.textField.width - 28, Math.max(24, this.typedText.length * 10)),
+        height: 10,
+      },
+      isDark ? [203, 213, 225] : [51, 65, 85],
+    );
 
-    // Home indicator
-    fillRect(130, 830, 134, 6, isDark ? [148, 163, 184] : [71, 85, 105]);
+    fillRect(layout.homeIndicator, isDark ? [148, 163, 184] : [71, 85, 105]);
 
-    // Tap ripple feedback (visible for 450ms)
     if (this.lastTap && Date.now() - this.lastTap.at < 450) {
       const r = 14 + Math.round(((Date.now() - this.lastTap.at) / 450) * 20);
-      fillRect(this.lastTap.x - r, this.lastTap.y - r, r * 2, r * 2, [250, 204, 21]);
+      fillRect({ x: this.lastTap.x - r, y: this.lastTap.y - r, width: r * 2, height: r * 2 }, [250, 204, 21]);
     }
 
     return { seq, mimeType: 'image/bmp', width: w, height: h, data: buf };
@@ -254,7 +306,7 @@ export class MockBackend implements SimulatorBackend {
     const timer = setInterval(() => {
       seq++;
       onFrame(this.renderBmp(seq));
-    }, 33); // ~30 fps smooth preview
+    }, 33);
     this.streamTimers.add(timer);
     return {
       stop: () => {
@@ -266,8 +318,13 @@ export class MockBackend implements SimulatorBackend {
 
   async tap(_udid: string, x: number, y: number): Promise<void> {
     this.lastTap = { x, y, at: Date.now() };
-    const hit = this.getButtons().find(
-      (b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h,
+    const layout = this.getLayout();
+    const hit = layout.buttons.find(
+      (b) =>
+        x >= b.frame.x &&
+        x <= b.frame.x + b.frame.width &&
+        y >= b.frame.y &&
+        y <= b.frame.y + b.frame.height,
     );
     if (!hit) {
       this.emitLog('debug', 'DemoApp', `Tap at (${Math.round(x)}, ${Math.round(y)})`);
@@ -316,33 +373,33 @@ export class MockBackend implements SimulatorBackend {
   }
 
   async describeUi(_udid: string): Promise<AxNode> {
-    const buttons = this.getButtons();
+    const layout = this.getLayout();
     return {
       type: 'Application',
       label: 'DemoApp',
       identifier: 'com.example.demoapp',
-      frame: { x: 0, y: 0, width: 393, height: 852 },
+      frame: { x: 0, y: 0, width: layout.viewport.width, height: layout.viewport.height },
       children: [
         {
           type: 'StaticText',
           identifier: 'status_time',
           label: this.statusTime,
-          frame: { x: 24, y: 16, width: 54, height: 20 },
+          frame: layout.statusTime,
         },
         {
           type: 'Group',
           identifier: 'hero_card',
           label: `Demo Status (${this.activeScreen})`,
           value: `counter=${this.counter}, theme=${this.device.appearance}`,
-          frame: { x: 24, y: 80, width: 345, height: 190 },
+          frame: layout.heroCard,
         },
-        ...buttons.map<AxNode>((b) => ({
+        ...layout.buttons.map<AxNode>((b) => ({
           type: 'Button',
           identifier: b.id,
           label: b.label,
           traits: ['button'],
           enabled: true,
-          frame: { x: b.x, y: b.y, width: b.w, height: b.h },
+          frame: b.frame,
         })),
         {
           type: 'TextField',
@@ -350,16 +407,16 @@ export class MockBackend implements SimulatorBackend {
           label: 'Message Input',
           value: this.typedText,
           enabled: true,
-          frame: { x: 24, y: 540, width: 345, height: 52 },
+          frame: layout.textField,
         },
       ],
     };
   }
 
-  getRecentLogs(
+  async getRecentLogs(
     _udid: string,
     options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
-  ): LogEntry[] {
+  ): Promise<LogEntry[]> {
     let entries = this.logs;
     if (options.processFilter) {
       const needle = options.processFilter.toLowerCase();

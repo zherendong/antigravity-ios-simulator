@@ -33,6 +33,7 @@ export interface BackendCapabilities {
   liveStream: boolean;
   interactiveInput: boolean;
   accessibilityTree: boolean;
+  rotation: boolean;
   logs: boolean;
   lifecycle: boolean;
 }
@@ -46,6 +47,7 @@ export interface ScreenPoints {
 export interface DeviceInfo {
   udid: string;
   name: string;
+  deviceTypeIdentifier?: string;
   runtime: string;
   state: 'Booted' | 'Shutdown' | 'Creating' | 'Booting' | 'Shutting Down' | string;
   screenPoints: ScreenPoints;
@@ -87,7 +89,8 @@ export interface LogEntry {
   message: string;
 }
 
-export type HardwareButton = 'home' | 'lock' | 'siri' | 'volume_up' | 'volume_down';
+/** Hardware buttons supported cleanly across AXe and Mock backends. */
+export type HardwareButton = 'home' | 'lock' | 'siri';
 
 export interface FramePayload {
   seq: number;
@@ -113,7 +116,8 @@ export interface PluginPrefs {
   demoMode?: boolean;
 }
 
-export interface AppSnapshot {
+/** Public snapshot safe for model-visible results and clipboard export (no WS bearer token). */
+export interface PublicAppSnapshot {
   env: EnvStatus;
   capabilities: BackendCapabilities;
   demoMode: boolean;
@@ -121,7 +125,11 @@ export interface AppSnapshot {
   activeUdid: string | null;
   activeDevice: DeviceInfo | null;
   prefs: PluginPrefs;
-  wsUrl: string;
-  httpUrl: string;
+}
+
+/** App-only snapshot returned exclusively via visibility:["app"] tools. */
+export interface PrivateAppSnapshot extends PublicAppSnapshot {
+  wsUrl: string | null;
+  httpUrl: string | null;
   port: number;
 }

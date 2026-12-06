@@ -9,9 +9,11 @@ import {
 import { findAxNodeByQuery, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import type {
   Appearance,
-  AppSnapshot,
+  DeviceInfo,
   HardwareButton,
   Orientation,
+  PrivateAppSnapshot,
+  PublicAppSnapshot,
   StatusBarOptions,
 } from '../shared/types.js';
 import type { BackendManager } from '../driver/manager.js';
@@ -44,7 +46,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     };
   }
 
-  async function buildSnapshot(refreshEnv = false): Promise<AppSnapshot> {
+  async function buildPublicSnapshot(refreshEnv = false): Promise<PublicAppSnapshot> {
     if (refreshEnv) manager.refreshEnv();
     const devices = await manager.refreshDevices();
     return {
@@ -55,27 +57,61 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       activeUdid: manager.getActiveUdid(),
       activeDevice: manager.getActiveDevice(),
       prefs: store.loadPrefs(),
+    };
+  }
+
+  async function buildPrivateSnapshot(refreshEnv = false): Promise<PrivateAppSnapshot> {
+    const pub = await buildPublicSnapshot(refreshEnv);
+    return {
+      ...pub,
       wsUrl: hub.getWsUrl(),
       httpUrl: hub.getHttpUrl(),
       port: hub.getPort(),
     };
   }
 
-  async function requireActiveUdid(explicitUdid?: string): Promise<string> {
-    if (explicitUdid) {
-      manager.setActiveUdid(explicitUdid);
-      return explicitUdid;
+  /**
+   * Resolves a single concrete simulator device without mutating global pane selection
+   * unless `selectInPane` is explicitly true. Rejects wildcard selectors such as "all" or "booted".
+   */
+  async function resolveTargetDevice(
+    explicitUdid?: string,
+    options: { selectInPane?: boolean } = {},
+  ): Promise<DeviceInfo> {
+    const devices =
+      manager.getDevicesCache().length > 0 ? manager.getDevicesCache() : await manager.refreshDevices();
+
+    if (explicitUdid !== undefined) {
+      const requested = String(explicitUdid).trim();
+      let matched = devices.find((d) => d.udid === requested);
+      if (!matched) {
+        const fresh = await manager.refreshDevices();
+        matched = fresh.find((d) => d.udid === requested);
+      }
+      if (!matched) {
+        throw new Error(
+          `Unknown or non-specific simulator UDID "${requested}". Call sim_device(action="list") and pass a single device UDID.`,
+        );
+      }
+      if (options.selectInPane && manager.getActiveUdid() !== matched.udid) {
+        manager.setActiveUdid(matched.udid);
+        hub.restartStream();
+        hub.broadcastJson({ type: 'state_changed' });
+      }
+      return matched;
     }
-    if (!manager.getActiveUdid()) {
-      await manager.refreshDevices();
-    }
-    const udid = manager.getActiveUdid();
-    if (!udid) {
+
+    const active = manager.getActiveDevice();
+    if (active) return active;
+
+    const fresh = await manager.refreshDevices();
+    const fallback = manager.getActiveDevice() ?? fresh[0];
+    if (!fallback) {
       throw new Error(
         'No available iOS Simulator found. Open the iOS Simulator panel to set up Xcode or enable Demo Mode.',
       );
     }
-    return udid;
+    return fallback;
   }
 
   const server = new Server(
@@ -155,7 +191,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
     if (uri === LOGS_URI) {
       const udid = manager.getActiveUdid();
-      const entries = udid ? manager.getBackend().getRecentLogs(udid, { limit: 120 }) : [];
+      const entries = udid ? await manager.getBackend().getRecentLogs(udid, { limit: 120 }) : [];
       const text =
         entries.length > 0
           ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join('\n')
@@ -167,6 +203,17 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
     const artifact = store.readArtifact(uri);
     if (artifact) {
+      if (artifact.mimeType.startsWith('text/')) {
+        return {
+          contents: [
+            {
+              uri,
+              mimeType: artifact.mimeType,
+              text: artifact.data.toString('utf8'),
+            },
+          ],
+        };
+      }
       return {
         contents: [
           {
@@ -210,7 +257,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
               ],
               description: 'Operation to perform (defaults to "open").',
             },
-            udid: { type: 'string', description: 'Optional simulator UDID; defaults to active/booted device.' },
+            udid: { type: 'string', description: 'Optional single simulator UDID; defaults to active/booted device.' },
             appPath: { type: 'string', description: 'Path to .app bundle (for action="install").' },
             bundleId: { type: 'string', description: 'App bundle ID (for launch/terminate).' },
             url: { type: 'string', description: 'URL or deep link (for action="open_url").' },
@@ -234,7 +281,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         name: 'sim_inspect',
         title: 'Inspect Simulator UI Tree',
         description:
-          'Inspect the active iOS Simulator accessibility hierarchy in a compact text format with logical device point frames (x,y,w,h). Prefer this before taking screenshots.',
+          'Inspect the iOS Simulator accessibility hierarchy in a compact text format with logical device point frames (x,y,w,h). Prefer this before taking screenshots.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -256,7 +303,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         name: 'sim_interact',
         title: 'Interact with Simulator',
         description:
-          'Send taps, swipes, text input, keys, hardware buttons, or rotation to the active iOS Simulator using logical device points (pt) or accessibility label/identifier.',
+          'Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -274,16 +321,19 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
             toY: { type: 'number' },
             durationMs: { type: 'number' },
             text: { type: 'string', description: 'Text to type (action="type").' },
-            key: { type: 'string', description: 'Key name (action="key").' },
+            key: {
+              type: 'string',
+              description: 'Named key (Enter, Backspace, Tab, Escape, Space, Delete, ArrowUp/Down/Left/Right) or HID usage code.',
+            },
             button: {
               type: 'string',
-              enum: ['home', 'lock', 'siri', 'volume_up', 'volume_down'],
+              enum: ['home', 'lock', 'siri'],
               description: 'Hardware button (action="button").',
             },
             orientation: {
               type: 'string',
               enum: ['portrait', 'landscape'],
-              description: 'Target orientation (action="rotate").',
+              description: 'Target orientation (action="rotate", Demo/supporting backends only).',
             },
             udid: { type: 'string' },
           },
@@ -304,6 +354,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
               description: 'Capture screenshot or recent console logs (default "screenshot").',
             },
             processFilter: { type: 'string', description: 'Optional process or substring filter for logs.' },
+            sinceSeconds: { type: 'number', description: 'Lookback window in seconds when querying on-demand logs (default 60).' },
             limit: { type: 'number', description: 'Max log lines to return (default 80).' },
             udid: { type: 'string' },
           },
@@ -314,7 +365,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       {
         name: 'app_state',
         title: 'Get App State',
-        description: 'App-only state refresh.',
+        description: 'App-only state refresh (includes private loopback WS URL).',
         inputSchema: { type: 'object', properties: { refreshEnv: { type: 'boolean' } } },
         _meta: { ui: { visibility: ['app'] } },
       },
@@ -344,6 +395,29 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         _meta: { ui: { visibility: ['app'] } },
       },
       {
+        name: 'app_interact',
+        title: 'App-Only Manual Input Fallback',
+        description: 'Forwards manual pointer/keyboard/button input over MCP when WebSocket is unavailable.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['tap', 'swipe', 'type', 'key', 'button'] },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            fromX: { type: 'number' },
+            fromY: { type: 'number' },
+            toX: { type: 'number' },
+            toY: { type: 'number' },
+            durationMs: { type: 'number' },
+            text: { type: 'string' },
+            key: { type: 'string' },
+            button: { type: 'string', enum: ['home', 'lock', 'siri'] },
+          },
+          required: ['type'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
         name: 'app_inspect_point',
         title: 'Inspect Point for DevTools Overlay',
         description: 'Returns accessibility node at logical (x, y) or full node list for overlay highlighting.',
@@ -356,7 +430,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       {
         name: 'app_save_annotation',
         title: 'Save Screenshot or Annotation Artifact',
-        description: 'Persists a PNG/JPEG base64 image to PLUGIN_DATA and returns a sim:// resource URI.',
+        description: 'Persists a PNG/JPEG base64 image to PLUGIN_DATA and returns an immutable sim:// resource URI.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -365,6 +439,19 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
             dataBase64: { type: 'string' },
           },
           required: ['dataBase64'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_save_logs',
+        title: 'Save Immutable Log Snapshot',
+        description: 'Persists filtered log text as an immutable sim://logs/<id>.txt resource.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            text: { type: 'string' },
+          },
+          required: ['text'],
         },
         _meta: { ui: { visibility: ['app'] } },
       },
@@ -400,17 +487,15 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     const { name, arguments: rawArgs } = req.params;
     const args = (rawArgs ?? {}) as Record<string, any>;
 
-    // 1. Model Tool: sim_device
+    // 1. Model Tool: sim_device (returns PublicAppSnapshot — NO wsUrl token!)
     if (name === 'sim_device') {
       const action = String(args.action || 'open');
 
       if (action === 'open' || action === 'list') {
-        const snapshot = await buildSnapshot(action === 'open');
-        if (args.udid && snapshot.devices.some((d) => d.udid === args.udid)) {
-          manager.setActiveUdid(String(args.udid));
-          snapshot.activeUdid = manager.getActiveUdid();
-          snapshot.activeDevice = manager.getActiveDevice();
+        if (action === 'open' && args.udid !== undefined) {
+          await resolveTargetDevice(String(args.udid), { selectInPane: true });
         }
+        const snapshot = await buildPublicSnapshot(action === 'open');
         const dev = snapshot.activeDevice;
         const summary = dev
           ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}), backend=${snapshot.capabilities.label}.`
@@ -437,14 +522,18 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         };
       }
 
-      const udid = await requireActiveUdid(args.udid);
+      const target = await resolveTargetDevice(args.udid !== undefined ? String(args.udid) : undefined, {
+        selectInPane: action === 'boot',
+      });
+      const udid = target.udid;
       const backend = manager.getBackend();
 
       if (action === 'boot') {
         const device = await backend.boot(udid);
         manager.setActiveUdid(device.udid);
         hub.restartStream();
-        const snapshot = await buildSnapshot();
+        hub.broadcastJson({ type: 'state_changed' });
+        const snapshot = await buildPublicSnapshot();
         return {
           content: [
             {
@@ -458,10 +547,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
       if (action === 'shutdown') {
         await backend.shutdown(udid);
-        hub.restartStream();
-        const snapshot = await buildSnapshot();
+        if (udid === manager.getActiveUdid()) {
+          hub.restartStream();
+          hub.broadcastJson({ type: 'state_changed' });
+        }
+        const snapshot = await buildPublicSnapshot();
         return {
-          content: [{ type: 'text', text: `Shut down simulator ${udid}.` }],
+          content: [{ type: 'text', text: `Shut down simulator ${target.name} (${udid}).` }],
           structuredContent: snapshot,
         };
       }
@@ -469,22 +561,21 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       if (action === 'install') {
         if (!args.appPath) throw new Error('appPath is required for action="install".');
         await backend.install(udid, String(args.appPath));
-        return { content: [{ type: 'text', text: `Installed ${args.appPath} onto ${udid}.` }] };
+        return { content: [{ type: 'text', text: `Installed ${args.appPath} onto ${target.name} (${udid}).` }] };
       }
 
       if (action === 'launch') {
         if (!args.bundleId) throw new Error('bundleId is required for action="launch".');
         const res = await backend.launch(udid, String(args.bundleId));
-        const dev = manager.getActiveDevice();
-        const dims = dev ? `${dev.screenPoints.width}x${dev.screenPoints.height} pt` : 'unknown pt';
+        const dims = `${target.screenPoints.width}x${target.screenPoints.height} pt`;
         return {
           content: [
             {
               type: 'text',
-              text: `Launched ${args.bundleId} (pid=${res.pid ?? 'unknown'}) on ${udid} (${dims}).`,
+              text: `Launched ${args.bundleId} (pid=${res.pid ?? 'unknown'}) on ${target.name} (${udid}, ${dims}).`,
             },
           ],
-          structuredContent: { udid, bundleId: args.bundleId, pid: res.pid, screenPoints: dev?.screenPoints },
+          structuredContent: { udid, bundleId: args.bundleId, pid: res.pid, screenPoints: target.screenPoints },
         };
       }
 
@@ -519,10 +610,10 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       throw new Error(`Unsupported sim_device action: ${action}`);
     }
 
-    // 2. Model Tool: sim_inspect
+    // 2. Model Tool: sim_inspect (request-local udid, never mutates pane selection)
     if (name === 'sim_inspect') {
-      const udid = await requireActiveUdid(args.udid);
-      const tree = await manager.getBackend().describeUi(udid);
+      const target = await resolveTargetDevice(args.udid !== undefined ? String(args.udid) : undefined);
+      const tree = await manager.getBackend().describeUi(target.udid);
       const mode = String(args.mode || 'tree');
 
       if (mode === 'point') {
@@ -546,10 +637,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         maxChars: args.maxChars ? Number(args.maxChars) : undefined,
       });
 
-      const dev = manager.getActiveDevice();
-      const header = dev
-        ? `# ${dev.name} (${dev.screenPoints.width}x${dev.screenPoints.height} pt, ${dev.orientation}) — ${formatted.nodeCount} nodes\n`
-        : '';
+      const header = `# ${target.name} (${target.screenPoints.width}x${target.screenPoints.height} pt, ${target.orientation}) — ${formatted.nodeCount} nodes\n`;
 
       return {
         content: [{ type: 'text', text: `${header}${formatted.text}` }],
@@ -557,9 +645,10 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       };
     }
 
-    // 3. Model Tool: sim_interact
+    // 3. Model Tool: sim_interact (request-local udid)
     if (name === 'sim_interact') {
-      const udid = await requireActiveUdid(args.udid);
+      const target = await resolveTargetDevice(args.udid !== undefined ? String(args.udid) : undefined);
+      const udid = target.udid;
       await manager.coordinator.waitForHumanLease();
       const backend = manager.getBackend();
       const action = String(args.action);
@@ -631,29 +720,32 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       if (action === 'rotate') {
-        const dev = manager.getActiveDevice();
         const next: Orientation =
           args.orientation === 'landscape' || args.orientation === 'portrait'
             ? args.orientation
-            : dev?.orientation === 'landscape'
+            : target.orientation === 'landscape'
               ? 'portrait'
               : 'landscape';
-        await backend.setOrientation?.(udid, next);
+        await backend.setOrientation(udid, next);
         await manager.refreshDevices();
-        hub.broadcastJson({ type: 'state_changed' });
+        if (udid === manager.getActiveUdid()) {
+          hub.broadcastJson({ type: 'state_changed' });
+        }
         return { content: [{ type: 'text', text: `Rotated simulator to ${next}.` }] };
       }
 
       throw new Error(`Unsupported sim_interact action: ${action}`);
     }
 
-    // 4. Model Tool: sim_capture
+    // 4. Model Tool: sim_capture (request-local udid)
     if (name === 'sim_capture') {
-      const udid = await requireActiveUdid(args.udid);
+      const target = await resolveTargetDevice(args.udid !== undefined ? String(args.udid) : undefined);
+      const udid = target.udid;
       const action = String(args.action || 'screenshot');
 
       if (action === 'logs') {
-        const entries = manager.getBackend().getRecentLogs(udid, {
+        const entries = await manager.getBackend().getRecentLogs(udid, {
+          sinceSeconds: args.sinceSeconds ? Number(args.sinceSeconds) : undefined,
           processFilter: args.processFilter ? String(args.processFilter) : undefined,
           limit: args.limit ? Number(args.limit) : 80,
         });
@@ -675,21 +767,20 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       };
     }
 
-    // --- App-Only Tools ---
+    // --- App-Only Tools (receive PrivateAppSnapshot with wsUrl) ---
     if (name === 'app_state') {
-      const snapshot = await buildSnapshot(Boolean(args.refreshEnv));
+      const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
     if (name === 'app_select_device') {
-      const udid = String(args.udid);
-      manager.setActiveUdid(udid);
-      store.savePrefs({ lastUdid: udid });
+      const target = await resolveTargetDevice(String(args.udid), { selectInPane: true });
+      store.savePrefs({ lastUdid: target.udid });
       if (args.boot) {
-        await manager.getBackend().boot(udid);
+        await manager.getBackend().boot(target.udid);
       }
       hub.restartStream();
-      const snapshot = await buildSnapshot();
+      const snapshot = await buildPrivateSnapshot();
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
@@ -697,7 +788,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const enabled = Boolean(args.enabled);
       manager.setDemoMode(enabled);
       store.savePrefs({ demoMode: enabled });
-      const snapshot = await buildSnapshot();
+      const snapshot = await buildPrivateSnapshot(!enabled);
       hub.restartStream();
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
@@ -717,9 +808,50 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       };
     }
 
+    if (name === 'app_interact') {
+      const target = await resolveTargetDevice();
+      const backend = manager.getBackend();
+      const type = String(args.type);
+      if (type === 'tap') {
+        manager.coordinator.recordHumanStep({
+          kind: 'tap',
+          summary: `Tapped (${Math.round(args.x)}, ${Math.round(args.y)})`,
+          x: Math.round(args.x),
+          y: Math.round(args.y),
+        });
+        await backend.tap(target.udid, Number(args.x), Number(args.y));
+      } else if (type === 'swipe') {
+        manager.coordinator.recordHumanStep({
+          kind: 'swipe',
+          summary: `Swiped (${Math.round(args.fromX)},${Math.round(args.fromY)}) -> (${Math.round(args.toX)},${Math.round(args.toY)})`,
+        });
+        await backend.swipe(
+          target.udid,
+          Number(args.fromX),
+          Number(args.fromY),
+          Number(args.toX),
+          Number(args.toY),
+          args.durationMs ? Number(args.durationMs) : 200,
+        );
+      } else if (type === 'type') {
+        manager.coordinator.recordHumanStep({ kind: 'type', summary: `Typed ${String(args.text ?? '').length} chars` });
+        await backend.typeText(target.udid, String(args.text ?? ''));
+      } else if (type === 'key') {
+        manager.coordinator.recordHumanStep({ kind: 'key', summary: `Pressed key ${args.key}` });
+        await backend.pressKey(target.udid, String(args.key ?? ''));
+      } else if (type === 'button') {
+        const btn = String(args.button || 'home') as HardwareButton;
+        manager.coordinator.recordHumanStep({ kind: 'button', summary: `Pressed ${btn} button` });
+        await backend.pressButton(target.udid, btn);
+      } else {
+        throw new Error(`Unsupported app_interact type: ${type}`);
+      }
+      return { content: [{ type: 'text', text: 'ok' }], structuredContent: { ok: true } };
+    }
+
     if (name === 'app_inspect_point') {
-      const udid = await requireActiveUdid();
-      const tree = await manager.getBackend().describeUi(udid);
+      const target = await resolveTargetDevice();
+      const tree = await manager.getBackend().describeUi(target.udid);
       if (args.all) {
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { tree } };
       }
@@ -741,6 +873,15 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       };
     }
 
+    if (name === 'app_save_logs') {
+      const data = Buffer.from(String(args.text ?? ''), 'utf8');
+      const artifact = store.saveArtifact('logs', data, 'text/plain');
+      return {
+        content: [{ type: 'text', text: artifact.uri }],
+        structuredContent: { uri: artifact.uri, mimeType: artifact.mimeType, bytes: data.length },
+      };
+    }
+
     if (name === 'app_control') {
       const action = String(args.action);
       const payload = (args.payload ?? {}) as Record<string, any>;
@@ -750,38 +891,37 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { prefs } };
       }
 
-      const udid = await requireActiveUdid();
+      const target = await resolveTargetDevice();
       const backend = manager.getBackend();
 
       if (action === 'rotate') {
-        const dev = manager.getActiveDevice();
-        const next: Orientation = dev?.orientation === 'landscape' ? 'portrait' : 'landscape';
+        const next: Orientation = target.orientation === 'landscape' ? 'portrait' : 'landscape';
+        await backend.setOrientation(target.udid, next);
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
-        await backend.setOrientation?.(udid, next);
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
-        await backend.setAppearance(udid, appearance);
+        await backend.setAppearance(target.udid, appearance);
       } else if (action === 'status_bar') {
-        await backend.setStatusBar(udid, payload as StatusBarOptions);
+        await backend.setStatusBar(target.udid, payload as StatusBarOptions);
       } else if (action === 'shutdown') {
-        await backend.shutdown(udid);
+        await backend.shutdown(target.udid);
         hub.restartStream();
       } else if (action === 'button') {
         const btn = String(payload.button || 'home') as HardwareButton;
         manager.coordinator.recordHumanStep({ kind: 'button', summary: `Pressed ${btn}` });
-        await backend.pressButton(udid, btn);
+        await backend.pressButton(target.udid, btn);
       } else if (action === 'open_url' && payload.url) {
-        await backend.openUrl(udid, String(payload.url));
+        await backend.openUrl(target.udid, String(payload.url));
       }
 
-      const snapshot = await buildSnapshot();
+      const snapshot = await buildPrivateSnapshot();
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
     if (name === 'app_logs') {
       const udid = manager.getActiveUdid();
       const entries = udid
-        ? manager.getBackend().getRecentLogs(udid, {
+        ? await manager.getBackend().getRecentLogs(udid, {
             processFilter: args.processFilter ? String(args.processFilter) : undefined,
             limit: args.limit ? Number(args.limit) : 100,
           })

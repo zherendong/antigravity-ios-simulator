@@ -5,8 +5,78 @@ import { LengthPrefixedFrameParser } from './axe-framing.js';
 import { AxeSessionPool } from './axe-session.js';
 import { SimctlBackend } from './simctl-backend.js';
 
-function quoteArg(text: string): string {
-  return JSON.stringify(text);
+/** Standard USB HID Keyboard/Keypad Usage IDs expected by `axe key <keycode>`. */
+const NAMED_KEY_TO_HID: Record<string, number> = {
+  enter: 40,
+  return: 40,
+  escape: 41,
+  esc: 41,
+  backspace: 42,
+  tab: 43,
+  space: 44,
+  delete: 76,
+  arrowright: 79,
+  right: 79,
+  arrowleft: 80,
+  left: 80,
+  arrowdown: 81,
+  down: 81,
+  arrowup: 82,
+  up: 82,
+};
+
+export function resolveAxeHidKeyCode(key: string): number {
+  const trimmed = key.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const code = Number(trimmed);
+    if (code >= 0 && code <= 255) return code;
+  }
+  const mapped = NAMED_KEY_TO_HID[trimmed.toLowerCase()];
+  if (mapped !== undefined) return mapped;
+  throw new Error(
+    `Unsupported key "${key}" for AXe. Supported names: Enter, Return, Backspace, Tab, Escape, Space, Delete, ArrowUp/Down/Left/Right, or an integer HID usage code (0-255).`,
+  );
+}
+
+function shellSingleQuote(text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Converts arbitrary text into safe `axe serve` line commands without shell-tokenizer mangling.
+ * Printable runs use single-quoted `type`, while `\n` and `\t` map to integer HID `key` commands.
+ */
+export function buildAxeTypeCommands(text: string): string[] {
+  const normalized = text.replace(/\r\n/g, '\n');
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code < 0x20 && code !== 0x0a && code !== 0x09) {
+      throw new Error(`Unsupported control character (0x${code.toString(16)}) in AXe text input.`);
+    }
+  }
+
+  const commands: string[] = [];
+  let segment = '';
+  const flush = () => {
+    if (segment.length > 0) {
+      commands.push(`type ${shellSingleQuote(segment)}`);
+      segment = '';
+    }
+  };
+
+  for (const ch of normalized) {
+    if (ch === '\n') {
+      flush();
+      commands.push('key 40');
+    } else if (ch === '\t') {
+      flush();
+      commands.push('key 43');
+    } else {
+      segment += ch;
+    }
+  }
+  flush();
+  return commands;
 }
 
 function normalizeAxeNode(raw: any): AxNode {
@@ -30,6 +100,42 @@ function normalizeAxeNode(raw: any): AxNode {
   };
 }
 
+/**
+ * Unwraps AXe v2.2.0 `axe serve` response envelopes (`{ success, data: { result: [...] } }`),
+ * legacy `{ result: [...] }`, or raw node arrays/objects into a normalized `AxNode`.
+ */
+export function extractAxeUiTree(response: unknown): AxNode {
+  if (response && typeof response === 'object') {
+    const obj = response as Record<string, any>;
+    if (obj.success === false) {
+      throw new Error(String(obj.error || obj.message || 'AXe describe-ui failed'));
+    }
+    const payload =
+      obj.data && typeof obj.data === 'object' && 'result' in obj.data
+        ? obj.data.result
+        : 'result' in obj
+          ? obj.result
+          : obj.data ?? obj;
+
+    if (typeof payload === 'string') {
+      return extractAxeUiTree(JSON.parse(payload));
+    }
+    if (Array.isArray(payload)) {
+      if (payload.length === 1) return normalizeAxeNode(payload[0]);
+      return {
+        type: 'Application',
+        frame: { x: 0, y: 0, width: 0, height: 0 },
+        children: payload.map(normalizeAxeNode),
+      };
+    }
+    return normalizeAxeNode(payload);
+  }
+  if (Array.isArray(response) && response.length > 0) {
+    return normalizeAxeNode(response[0]);
+  }
+  throw new Error('Unexpected empty AXe describe-ui response');
+}
+
 export class AxeBackend extends SimctlBackend {
   override readonly capabilities: BackendCapabilities = {
     kind: 'axe',
@@ -37,6 +143,7 @@ export class AxeBackend extends SimctlBackend {
     liveStream: true,
     interactiveInput: true,
     accessibilityTree: true,
+    rotation: false,
     logs: true,
     lifecycle: true,
   };
@@ -56,14 +163,26 @@ export class AxeBackend extends SimctlBackend {
   ): FrameStreamHandle {
     let stopped = false;
     let seq = 0;
+    let fallbackHandle: FrameStreamHandle | null = null;
+
     const child = spawn(this.axeBin, ['stream-video', '--udid', udid, '--fps', '24', '--format', 'raw'], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+
+    const startFallback = (reason: string) => {
+      if (stopped || fallbackHandle) return;
+      onError(new Error(`${reason}; falling back to simctl screenshot stream.`));
+      fallbackHandle = super.startFrameStream(udid, onFrame, onError);
+    };
 
     const parser = new LengthPrefixedFrameParser((jpeg) => {
       if (stopped) return;
       seq++;
       onFrame({ seq, mimeType: 'image/jpeg', width: 0, height: 0, data: jpeg });
+    });
+
+    child.on('error', (err) => {
+      startFallback(`axe stream-video spawn failed (${err.message})`);
     });
 
     child.stdout.on('data', (chunk: Buffer) => {
@@ -82,9 +201,19 @@ export class AxeBackend extends SimctlBackend {
       }
     });
 
+    child.on('exit', (code, signal) => {
+      if (!stopped) {
+        startFallback(`axe stream-video stopped unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
+      }
+    });
+
     const stop = () => {
       stopped = true;
       try { child.kill('SIGTERM'); } catch {}
+      if (fallbackHandle) {
+        fallbackHandle.stop();
+        fallbackHandle = null;
+      }
       this.streamStops.delete(stop);
     };
     this.streamStops.add(stop);
@@ -103,7 +232,7 @@ export class AxeBackend extends SimctlBackend {
     toY: number,
     durationMs = 250,
   ): Promise<void> {
-    const durSec = Math.max(0.035, durationMs / 1000).toFixed(3);
+    const durSec = Math.min(10, Math.max(0.035, durationMs / 1000)).toFixed(3);
     await this.pool.send(
       udid,
       `swipe --start-x ${Math.round(fromX)} --start-y ${Math.round(fromY)} --end-x ${Math.round(toX)} --end-y ${Math.round(toY)} --duration ${durSec}`,
@@ -111,34 +240,33 @@ export class AxeBackend extends SimctlBackend {
   }
 
   override async typeText(udid: string, text: string): Promise<void> {
-    await this.pool.send(udid, `type ${quoteArg(text)}`);
+    const cmds = buildAxeTypeCommands(text);
+    for (const cmd of cmds) {
+      await this.pool.send(udid, cmd);
+    }
   }
 
   override async pressKey(udid: string, key: string): Promise<void> {
-    await this.pool.send(udid, `key ${quoteArg(key)}`);
+    const hidCode = resolveAxeHidKeyCode(key);
+    await this.pool.send(udid, `key ${hidCode}`);
   }
 
   override async pressButton(udid: string, button: HardwareButton): Promise<void> {
-    const map: Record<HardwareButton, string> = {
+    const allowed: Record<HardwareButton, string> = {
       home: 'home',
       lock: 'lock',
       siri: 'siri',
-      volume_up: 'volume-up',
-      volume_down: 'volume-down',
     };
-    await this.pool.send(udid, `button ${map[button]}`);
+    const mapped = allowed[button];
+    if (!mapped) {
+      throw new Error(`Unsupported hardware button "${button}" for AXe (supported: home, lock, siri).`);
+    }
+    await this.pool.send(udid, `button ${mapped}`);
   }
 
   override async describeUi(udid: string): Promise<AxNode> {
     const res = await this.pool.send(udid, 'describe-ui');
-    if (Array.isArray(res) && res.length > 0) {
-      return normalizeAxeNode(res[0]);
-    }
-    if (res && typeof res === 'object' && 'result' in res) {
-      const inner = (res as any).result;
-      return normalizeAxeNode(Array.isArray(inner) ? inner[0] : inner);
-    }
-    return normalizeAxeNode(res);
+    return extractAxeUiTree(res);
   }
 
   override async shutdown(udid: string): Promise<void> {
