@@ -169,7 +169,10 @@ const APP_ONLY_TOOLS = [
     name: 'app_state',
     title: 'Get App State',
     description: 'App-only state refresh (includes private loopback WS URL).',
-    inputSchema: { type: 'object', properties: { refreshEnv: { type: 'boolean' } } },
+    inputSchema: {
+      type: 'object',
+      properties: { refreshEnv: { type: 'boolean' }, remeasureScreen: { type: 'boolean' } },
+    },
     _meta: { ui: { visibility: ['app'] } },
   },
   {
@@ -315,7 +318,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
   }
 
   async function buildPublicSnapshot(refreshEnv = false): Promise<PublicAppSnapshot> {
-    if (refreshEnv) manager.refreshEnv();
+    if (refreshEnv) {
+      // Every caller that refreshes the environment can swap the driver (for example after AXe is
+      // installed), so the stream restart lives here rather than in any single tool handler.
+      const prevKind = manager.getBackend().capabilities.kind;
+      manager.refreshEnv();
+      if (manager.getBackend().capabilities.kind !== prevKind) hub.restartStream();
+    }
     const devices = await manager.refreshDevices();
     return {
       env: manager.getEnv(),
@@ -787,11 +796,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
     // --- App-Only Tools (MCP Apps-capable hosts only) ---
     if (name === 'app_state') {
-      const prevKind = manager.getBackend().capabilities.kind;
+      if (args.remeasureScreen) await manager.remeasureActiveScreen();
       const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
-      if (snapshot.capabilities.kind !== prevKind) {
-        hub.restartStream();
-      }
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 

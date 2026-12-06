@@ -151,21 +151,41 @@ export function classifyEnvironment(inputs: EnvProbeInputs): EnvStatus {
   };
 }
 
-function tryExecWithStderr(bin: string, args: string[], timeout = 3500): { ok: boolean; stdout: string; stderr: string } {
+export interface CommandResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  /** Exit code when the process ran and exited; null after a timeout, signal or spawn failure. */
+  exitStatus: number | null;
+}
+
+function tryExecWithStderr(bin: string, args: string[], timeout = 3500): CommandResult {
   try {
     const stdout = execFileSync(bin, args, {
       encoding: 'utf8',
       timeout,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-    return { ok: true, stdout, stderr: '' };
+    return { ok: true, stdout, stderr: '', exitStatus: 0 };
   } catch (err: any) {
     return {
       ok: false,
       stdout: String(err?.stdout ?? '').trim(),
       stderr: String(err?.stderr ?? err?.message ?? '').trim(),
+      exitStatus: typeof err?.status === 'number' ? err.status : null,
     };
   }
+}
+
+/**
+ * Decides whether to send the user to `sudo xcodebuild -license accept && xcodebuild -runFirstLaunch`.
+ * Only license text or a real non-zero exit of `-checkFirstLaunchStatus` counts; a timeout or a
+ * spawn failure says nothing about the license.
+ */
+export function isLicenseOrFirstLaunchPending(firstLaunch: CommandResult, runtimesStderr = ''): boolean {
+  const text = `${firstLaunch.stdout}\n${firstLaunch.stderr}\n${runtimesStderr}`;
+  if (/license|agreed to the xcode/i.test(text)) return true;
+  return !firstLaunch.ok && firstLaunch.exitStatus !== null && firstLaunch.exitStatus !== 0;
 }
 
 function tryExec(bin: string, args: string[], timeout = 3500): string | null {
@@ -224,8 +244,7 @@ export function probeEnvironment(): EnvStatus {
   if (developerDir && developerDir.includes('.app/Contents/Developer')) {
     const firstLaunch = tryExecWithStderr('xcodebuild', ['-checkFirstLaunchStatus'], 4000);
     const runtimesRes = tryExecWithStderr('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000);
-    const combinedOutput = `${firstLaunch.stdout}\n${firstLaunch.stderr}\n${runtimesRes.stderr}`;
-    if (!firstLaunch.ok || /license|agreed to the xcode/i.test(combinedOutput)) {
+    if (isLicenseOrFirstLaunchPending(firstLaunch, runtimesRes.stderr)) {
       licensePending = true;
     } else if (runtimesRes.ok && runtimesRes.stdout) {
       iosRuntimes = parseSimctlRuntimes(runtimesRes.stdout);

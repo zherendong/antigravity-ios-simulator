@@ -88,6 +88,15 @@ export class BackendManager {
     return this.devicesCache;
   }
 
+  /** Asks the driver to re-read the active simulator's screen size (e.g. after a foldable changes screens). */
+  async remeasureActiveScreen(): Promise<void> {
+    const udid = this.activeUdid;
+    if (!udid || !this.activeBackend.measureScreen) return;
+    try {
+      await this.activeBackend.measureScreen(udid);
+    } catch {}
+  }
+
   getActiveUdid(): string | null {
     return this.activeUdid;
   }

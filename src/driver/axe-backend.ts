@@ -160,6 +160,9 @@ export class AxeBackend extends SimctlBackend {
   private readonly pool: AxeSessionPool;
   private readonly streamStops = new Set<() => void>();
   private readonly confirmedOrientations = new Map<string, Orientation>();
+  /** Portrait-normalized logical size read from the accessibility root, which is the point space AXe taps use. */
+  private readonly measuredScreens = new Map<string, { width: number; height: number }>();
+  private readonly lastMeasureAttempt = new Map<string, number>();
 
   constructor(private readonly axeBin: string) {
     super();
@@ -168,10 +171,29 @@ export class AxeBackend extends SimctlBackend {
 
   override async listDevices(): Promise<DeviceInfo[]> {
     const devices = await super.listDevices();
-    return devices.map((d) => ({
-      ...d,
-      orientation: this.confirmedOrientations.get(d.udid) ?? d.orientation,
-    }));
+    // The model table in inferScreenPoints is only a fallback: measure each booted simulator once so
+    // unknown models and foldables get their real size. A failed attempt waits 60 s before retrying,
+    // and the short timeout keeps a stuck `axe serve` from stalling every device listing.
+    for (const d of devices) {
+      if (d.state !== 'Booted' || this.measuredScreens.has(d.udid)) continue;
+      if (Date.now() - (this.lastMeasureAttempt.get(d.udid) ?? 0) < 60_000) continue;
+      this.lastMeasureAttempt.set(d.udid, Date.now());
+      try {
+        await this.readUiTree(d.udid, 5000);
+      } catch {}
+    }
+    return devices.map((d) => {
+      const measured = this.measuredScreens.get(d.udid);
+      return {
+        ...d,
+        orientation: this.confirmedOrientations.get(d.udid) ?? d.orientation,
+        screenPoints: measured ? { ...d.screenPoints, ...measured } : d.screenPoints,
+      };
+    });
+  }
+
+  async measureScreen(udid: string): Promise<void> {
+    await this.describeUi(udid);
   }
 
   private async measureLiveOrientation(udid: string): Promise<Orientation | null> {
@@ -351,10 +373,20 @@ export class AxeBackend extends SimctlBackend {
   }
 
   override async describeUi(udid: string): Promise<AxNode> {
-    const res = await this.pool.send(udid, 'describe-ui');
+    return this.readUiTree(udid);
+  }
+
+  /** Reads the accessibility tree and records orientation and screen size from its root. */
+  private async readUiTree(udid: string, timeoutMs?: number): Promise<AxNode> {
+    const res = await this.pool.send(udid, 'describe-ui', timeoutMs);
     const tree = extractAxeUiTree(res);
-    if (tree.frame.width > 0 && tree.frame.height > 0) {
-      this.confirmedOrientations.set(udid, tree.frame.width > tree.frame.height ? 'landscape' : 'portrait');
+    const { x, y, width, height } = tree.frame;
+    if (width > 0 && height > 0) {
+      this.confirmedOrientations.set(udid, width > height ? 'landscape' : 'portrait');
+      // The application root covers the whole screen; ignore anything not anchored at the origin.
+      if (x === 0 && y === 0) {
+        this.measuredScreens.set(udid, { width: Math.min(width, height), height: Math.max(width, height) });
+      }
     }
     return tree;
   }
@@ -362,6 +394,8 @@ export class AxeBackend extends SimctlBackend {
   override async shutdown(udid: string): Promise<void> {
     this.pool.closeDevice(udid);
     this.confirmedOrientations.delete(udid);
+    this.measuredScreens.delete(udid);
+    this.lastMeasureAttempt.delete(udid);
     await super.shutdown(udid);
   }
 

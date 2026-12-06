@@ -42,12 +42,12 @@ let prefsHydrated = false;
 let uiMode: 'live' | 'inspect' | 'annotate' = 'live';
 let inspectedTree: AxNode | null = null;
 let inspectedTreeUdid: string | null = null;
-let inspectedTreeBounds: { width: number; height: number } | null = null;
 let hoveredAxNode: AxNode | null = null;
 let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
-let inspectLoadPromise: Promise<void> | null = null;
+let lastRemeasureKey: string | null = null;
+const INSPECT_IDLE_LABEL = 'Inspect (paused) — hover & click';
 let logs: LogEntry[] = [];
 let logsUdid: string | null = null;
 let logsRequestSeq = 0;
@@ -121,6 +121,7 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
         updateScreenBoxSize();
         applyZoom();
       }
+      if (frameSizeChanged) checkScreenGeometry();
       wsFramesInSec++;
     } catch {}
   }
@@ -153,7 +154,7 @@ function startFallbackPoll() {
   $('fps-badge').style.display = 'inline-block';
   let busy = false;
   fallbackTimer = window.setInterval(async () => {
-    if (busy || document.hidden || uiMode === 'annotate' || pollGen !== transportGen) return;
+    if (busy || document.hidden || isScreenFrozen() || pollGen !== transportGen) return;
     busy = true;
     try {
       const res: any = await app.callServerTool({ name: 'app_next_frame', arguments: {} });
@@ -213,7 +214,7 @@ function startTransport() {
         } catch {}
         return;
       }
-      if (uiMode === 'annotate') return;
+      if (isScreenFrozen()) return;
       const view = new Uint8Array(ev.data);
       if (view.length < 3) return;
       const mime = view[0] === 2 ? 'image/png' : view[0] === 3 ? 'image/bmp' : 'image/jpeg';
@@ -412,11 +413,8 @@ function applySnapshot(next: PrivateAppSnapshot) {
     displayedFrameOrientation = next.activeDevice?.orientation ?? null;
     screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
     resetLivePointer();
-    resetInspectState();
-    if (uiMode === 'annotate') {
-      annotateStrokes = [];
-      clearOverlay();
-    }
+    // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
+    if (uiMode !== 'live') setUiMode('live');
     logs = [];
     logsUdid = null;
     logsRequestSeq++;
@@ -484,8 +482,6 @@ function applySnapshot(next: PrivateAppSnapshot) {
     }
     if (uiMode !== 'live' && !next.demoMode && dev?.state !== 'Booted') {
       setUiMode('live');
-    } else if (deviceChanged && uiMode === 'inspect') {
-      void loadInspectTree();
     }
   }
   updateScreenBoxSize();
@@ -514,9 +510,6 @@ function updateScreenBoxSize() {
   ) {
     refW = displayedFrameSize.width;
     refH = displayedFrameSize.height;
-  } else if (inspectedTreeBounds && inspectedTreeUdid === activeUdid) {
-    refW = inspectedTreeBounds.width;
-    refH = inspectedTreeBounds.height;
   } else if (snap.activeDevice) {
     const dims = getEffectiveScreenDimensions(snap.activeDevice.screenPoints, getCurrentOrientation());
     refW = dims.width;
@@ -582,8 +575,8 @@ function stopEnvPolling() {
   }
 }
 
-async function refreshState(refreshEnv: boolean) {
-  const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv } });
+async function refreshState(refreshEnv: boolean, remeasureScreen = false) {
+  const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv, remeasureScreen } });
   if (res?.structuredContent) {
     applySnapshot(res.structuredContent as PrivateAppSnapshot);
   }
@@ -686,38 +679,45 @@ let annotateStrokes: Array<Array<{ x: number; y: number }>> = [];
 
 function resetInspectState() {
   inspectRequestSeq++;
-  inspectLoadPromise = null;
   inspectedTree = null;
   inspectedTreeUdid = null;
-  inspectedTreeBounds = null;
   hoveredAxNode = null;
   selectedAxNode = null;
   selectedAxCompact = null;
 }
 
-function extractTreeBounds(tree: AxNode): { width: number; height: number } | null {
-  const f = tree.frame;
-  if (!f || !Number.isFinite(f.width) || !Number.isFinite(f.height) || f.width <= 0 || f.height <= 0) {
-    return null;
-  }
-  if (f.x !== 0 || f.y !== 0) {
-    return null;
-  }
-  if (displayedFrameOrientation && f.width !== f.height) {
-    const treeLandscape = f.width > f.height;
-    if (treeLandscape !== (displayedFrameOrientation === 'landscape')) {
-      return null;
-    }
-  }
-  return { width: f.width, height: f.height };
+/**
+ * Annotate always draws on a frozen frame. Inspect freezes once its UI tree has loaded, so the
+ * cached tree and the picture on screen describe the same moment; Refresh unfreezes and reloads.
+ */
+function isScreenFrozen(): boolean {
+  return uiMode === 'annotate' || (uiMode === 'inspect' && inspectedTree !== null);
 }
 
+/**
+ * The one logical screen size used for live taps, the inspect overlay and annotations. The server
+ * fills `screenPoints` from the accessibility root when AXe is available, so it matches tap space.
+ */
 function getOverlayDimensions(): { width: number; height: number } {
-  if (uiMode === 'inspect' && inspectedTreeBounds && inspectedTreeUdid === snapshot?.activeUdid) {
-    return inspectedTreeBounds;
-  }
   const dev = snapshot?.activeDevice;
   return dev ? getEffectiveScreenDimensions(dev.screenPoints, getCurrentOrientation()) : { width: 393, height: 852 };
+}
+
+/**
+ * Foldables (and models missing from the server's fallback table) can show a frame whose aspect
+ * ratio disagrees with `screenPoints`; ask the server to re-measure once per device and frame size.
+ */
+function checkScreenGeometry() {
+  const dev = snapshot?.activeDevice;
+  if (!dev || !displayedFrameSize || displayedFrameUdid !== dev.udid || snapshot?.capabilities.kind !== 'axe') return;
+  const portraitRatio = (w: number, h: number) => Math.min(w, h) / Math.max(w, h);
+  const frameRatio = portraitRatio(displayedFrameSize.width, displayedFrameSize.height);
+  const pointsRatio = portraitRatio(dev.screenPoints.width, dev.screenPoints.height);
+  if (Math.abs(frameRatio - pointsRatio) <= 0.01 * pointsRatio) return;
+  const key = `${dev.udid}:${displayedFrameSize.width}x${displayedFrameSize.height}`;
+  if (key === lastRemeasureKey) return;
+  lastRemeasureKey = key;
+  void refreshState(false, true).catch(() => {});
 }
 
 function clientToOverlayPoint(clientX: number, clientY: number): LogicalPoint {
@@ -779,55 +779,51 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
   }
 }
 
-function loadInspectTree(): Promise<void> {
+async function loadInspectTree(): Promise<void> {
   const targetUdid = snapshot?.activeUdid ?? null;
-  if (!targetUdid) return Promise.resolve();
+  if (!targetUdid) return;
   const reqSeq = ++inspectRequestSeq;
   $('mode-label').textContent = 'Inspect — loading UI tree…';
 
-  const task = (async () => {
-    try {
-      const res: any = await app.callServerTool({
-        name: 'app_inspect_point',
-        arguments: { all: true, expectedUdid: targetUdid },
-      });
-      if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect' || snapshot?.activeUdid !== targetUdid) {
-        return;
-      }
-      if (res?.isError) {
-        const errMsg = res?.content?.[0]?.text || 'Failed to inspect UI tree';
-        $('mode-label').textContent = 'Inspect unavailable';
-        showToast(errMsg);
-        return;
-      }
-      const sc = res?.structuredContent;
-      if (!sc?.tree || sc.udid !== targetUdid) {
-        $('mode-label').textContent = 'Inspect — no UI tree returned';
-        return;
-      }
-      inspectedTree = sc.tree as AxNode;
-      inspectedTreeUdid = targetUdid;
-      inspectedTreeBounds = extractTreeBounds(inspectedTree);
-      hoveredAxNode = null;
-      selectedAxNode = null;
-      selectedAxCompact = null;
-      updateScreenBoxSize();
-      applyZoom();
-      renderInspectOverlay();
-      $('mode-label').textContent = 'Inspect — hover & click any element';
-    } catch (err: any) {
-      if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect') return;
-      $('mode-label').textContent = 'Inspect unavailable';
-      showToast(String(err?.message || err));
-    } finally {
-      if (reqSeq === inspectRequestSeq) {
-        inspectLoadPromise = null;
-      }
+  try {
+    const res: any = await app.callServerTool({
+      name: 'app_inspect_point',
+      arguments: { all: true, expectedUdid: targetUdid },
+    });
+    if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect' || snapshot?.activeUdid !== targetUdid) {
+      return;
     }
-  })();
+    if (res?.isError) {
+      $('mode-label').textContent = 'Inspect unavailable';
+      showToast(res?.content?.[0]?.text || 'Failed to inspect UI tree');
+      return;
+    }
+    const sc = res?.structuredContent;
+    if (!sc?.tree || sc.udid !== targetUdid) {
+      $('mode-label').textContent = 'Inspect — no UI tree returned';
+      return;
+    }
+    // From here the screen stays frozen (see isScreenFrozen) until Refresh or Done.
+    inspectedTree = sc.tree as AxNode;
+    inspectedTreeUdid = targetUdid;
+    renderInspectOverlay();
+    $('mode-label').textContent = INSPECT_IDLE_LABEL;
 
-  inspectLoadPromise = task;
-  return task;
+    // Reading the tree also lets the server measure the real screen size; pick it up if it changed.
+    const root = inspectedTree.frame;
+    const dims = getOverlayDimensions();
+    if (root.x === 0 && root.y === 0 && (Math.abs(root.width - dims.width) > 1 || Math.abs(root.height - dims.height) > 1)) {
+      void refreshState(false)
+        .then(() => {
+          if (uiMode === 'inspect') renderInspectOverlay();
+        })
+        .catch(() => {});
+    }
+  } catch (err: any) {
+    if (reqSeq !== inspectRequestSeq || uiMode !== 'inspect') return;
+    $('mode-label').textContent = 'Inspect unavailable';
+    showToast(String(err?.message || err));
+  }
 }
 
 function clearOverlay() {
@@ -838,7 +834,9 @@ function clearOverlay() {
 }
 
 function drawInspectBadge(node: AxNode, selected: boolean) {
-  const namePart = node.identifier ? `#${node.identifier}` : node.label ? `"${node.label}"` : '';
+  // Cap the name first: the shrink loop below measures once per removed character.
+  const rawName = node.identifier ? `#${node.identifier}` : node.label ? `"${node.label}"` : '';
+  const namePart = rawName.length > 60 ? `${rawName.slice(0, 59)}…` : rawName;
   const text = `${node.type}${namePart ? ` · ${namePart}` : ''} (${Math.round(node.frame.width)}×${Math.round(node.frame.height)})`;
   const fontSize = Math.max(11, Math.round(overlayCanvas.width * 0.028));
   overlayCtx.save();
@@ -912,18 +910,14 @@ function redrawAnnotations() {
   }
 }
 
-overlayCanvas.addEventListener('pointerdown', async (e) => {
+overlayCanvas.addEventListener('pointerdown', (e) => {
   const dev = snapshot?.activeDevice;
   if (!dev) return;
 
   if (uiMode === 'inspect') {
-    const activeUdid = snapshot?.activeUdid ?? null;
-    if (!activeUdid) return;
-    if (!inspectedTree || inspectedTreeUdid !== activeUdid) {
-      await (inspectLoadPromise ?? loadInspectTree());
-      if (uiMode !== 'inspect' || !inspectedTree || inspectedTreeUdid !== snapshot?.activeUdid) {
-        return;
-      }
+    if (!inspectedTree || inspectedTreeUdid !== snapshot?.activeUdid) {
+      showToast('UI tree is still loading…');
+      return;
     }
     const pt = clientToOverlayPoint(e.clientX, e.clientY);
     const node = hitTestAxNode(inspectedTree, pt.x, pt.y);
@@ -955,7 +949,7 @@ overlayCanvas.addEventListener('pointermove', (e) => {
       hoveredAxNode = hit;
       renderInspectOverlay();
       if (!selectedAxNode) {
-        $('mode-label').textContent = hit ? formatInspectSummary(hit) : 'Inspect — hover & click any element';
+        $('mode-label').textContent = hit ? formatInspectSummary(hit) : INSPECT_IDLE_LABEL;
       }
     }
     return;
@@ -972,7 +966,7 @@ overlayCanvas.addEventListener('pointerleave', () => {
   hoveredAxNode = null;
   renderInspectOverlay();
   if (!selectedAxNode) {
-    $('mode-label').textContent = 'Inspect — hover & click any element';
+    $('mode-label').textContent = INSPECT_IDLE_LABEL;
   }
 });
 
@@ -1046,9 +1040,11 @@ $('mode-primary').addEventListener('click', async () => {
 });
 
 $('mode-refresh').addEventListener('click', () => {
-  if (uiMode === 'inspect') {
-    void loadInspectTree();
-  }
+  if (uiMode !== 'inspect') return;
+  // Dropping the tree unfreezes the screen, so the picture catches up while the new tree loads.
+  resetInspectState();
+  clearOverlay();
+  void loadInspectTree();
 });
 
 $('mode-clear').addEventListener('click', () => {

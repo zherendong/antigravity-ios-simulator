@@ -253,8 +253,10 @@ export class SimulatorWsHub {
         udidBytes.copy(packet, 2);
         frame.data.copy(packet, 2 + udidBytes.length);
 
+        // Skip a viewer that has not drained earlier frames: dropping keeps the picture current,
+        // queueing more would only add lag.
         for (const ws of this.clients) {
-          if (ws.readyState === 1 && ws.bufferedAmount < 2 * 1024 * 1024) {
+          if (ws.readyState === 1 && ws.bufferedAmount < 512 * 1024) {
             ws.send(packet, { binary: true });
           }
         }

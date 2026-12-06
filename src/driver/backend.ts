@@ -53,6 +53,8 @@ export interface SimulatorBackend {
   pressKey(udid: string, key: string): Promise<void>;
   pressButton(udid: string, button: HardwareButton): Promise<void>;
   describeUi(udid: string): Promise<AxNode>;
+  /** Re-reads the simulator's real logical screen size (drivers that can measure it). */
+  measureScreen?(udid: string): Promise<void>;
 
   getRecentLogs(
     udid: string,

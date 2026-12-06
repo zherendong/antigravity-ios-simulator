@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { classifyEnvironment, findXcodeApp, parseSimctlRuntimes } from '../src/driver/env-check.js';
+import {
+  classifyEnvironment,
+  findXcodeApp,
+  isLicenseOrFirstLaunchPending,
+  parseSimctlRuntimes,
+} from '../src/driver/env-check.js';
 
 describe('env-check', () => {
   it('detects non-macOS platforms', () => {
@@ -106,5 +111,18 @@ describe('env-check', () => {
       '/Applications/Xcode-beta.app',
     );
     expect(findXcodeApp('/Library/Developer/CommandLineTools', exists, readdir)).toBe('/Applications/Xcode.app');
+  });
+
+  it('only reports a pending license for license text or a real non-zero exit, not a timeout', () => {
+    const ok = { ok: true, stdout: '', stderr: '', exitStatus: 0 };
+    const timedOut = { ok: false, stdout: '', stderr: 'spawnSync xcodebuild ETIMEDOUT', exitStatus: null };
+    const firstLaunchNeeded = { ok: false, stdout: '', stderr: '', exitStatus: 69 };
+    const licenseText = { ok: false, stdout: '', stderr: 'You have not agreed to the Xcode license agreements.', exitStatus: 69 };
+
+    expect(isLicenseOrFirstLaunchPending(ok)).toBe(false);
+    expect(isLicenseOrFirstLaunchPending(timedOut)).toBe(false);
+    expect(isLicenseOrFirstLaunchPending(firstLaunchNeeded)).toBe(true);
+    expect(isLicenseOrFirstLaunchPending(licenseText)).toBe(true);
+    expect(isLicenseOrFirstLaunchPending(ok, 'Agreeing to the Xcode/iOS license requires admin privileges')).toBe(true);
   });
 });
