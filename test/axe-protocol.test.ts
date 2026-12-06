@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
+import { formatAxTree } from '../src/shared/ax-format.js';
 import {
   buildAxeTypeCommands,
   extractAxeUiTree,
@@ -148,5 +149,59 @@ describe('AXe v2.2.0 protocol helpers', () => {
   it('filters benign AXe stream-video stderr progress while keeping real errors', () => {
     expect(isBenignAxeStreamStderr('Streaming 24.0 fps (120 frames sent)')).toBe(true);
     expect(isBenignAxeStreamStderr('Error: failed to attach framebuffer')).toBe(false);
+  });
+
+  it('rejects incomplete JSON reply when AXe child exits with error code', async () => {
+    const { child, stdin, stdout } = createFakeChild();
+    stdin.on('data', () => {
+      stdout.write('{"success":false,"error":{"code":"ERR"'); // truncated mid-envelope
+      child.exitCode = 1;
+      child.emit('exit', 1);
+    });
+    const spawnFn: SpawnAxeFn = () => {
+      setTimeout(() => stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
+      return child;
+    };
+    const session = new AxeDeviceSession('/opt/homebrew/bin/axe', 'TEST-UDID', { spawnFn });
+    await expect(session.send('tap -x 1 -y 1')).rejects.toThrow(/exited with code 1/);
+    session.close();
+  });
+
+  it('dispatches already-queued command on fresh child right after active command times out', async () => {
+    let spawnCount = 0;
+    const spawnFn: SpawnAxeFn = () => {
+      spawnCount++;
+      const fake = createFakeChild();
+      setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
+      if (spawnCount === 2) {
+        fake.stdin.on('data', () => {
+          fake.stdout.write('{"success":true,"data":{"second":true}}\n');
+        });
+      }
+      return fake.child;
+    };
+    const session = new AxeDeviceSession('/opt/homebrew/bin/axe', 'TEST-UDID', { spawnFn });
+    const p1 = session.send('tap -x 1 -y 1', 35);
+    const p2 = session.send('tap -x 2 -y 2', 500);
+    await expect(p1).rejects.toThrow(/timed out/);
+    await expect(p2).resolves.toMatchObject({ data: { second: true } });
+    expect(spawnCount).toBe(2);
+    session.close();
+  });
+
+  it('honors root-only maxDepth=0 even on multi-root AXe replies', () => {
+    const tree = extractAxeUiTree({
+      success: true,
+      data: {
+        result: [
+          { type: 'Button', AXLabel: 'One', frame: { x: 0, y: 0, width: 50, height: 30 } },
+          { type: 'Button', AXLabel: 'Two', frame: { x: 60, y: 0, width: 50, height: 30 } },
+        ],
+      },
+    });
+    const res = formatAxTree(tree, { maxDepth: 0 });
+    expect(res.nodeCount).toBe(1);
+    expect(res.depthPruned).toBe(true);
+    expect(res.text).not.toContain('One');
   });
 });

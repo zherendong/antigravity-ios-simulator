@@ -26,8 +26,9 @@ let ws: WebSocket | null = null;
 let wsUrlPrivate: string | null = null;
 let wsIntentionalClose = false;
 let wsFramesInSec = 0;
+let transportGen = 0;
 let rendering = false;
-let latestFrame: { udid: string; blob: Blob } | null = null;
+let latestFrame: { gen: number; udid: string; blob: Blob } | null = null;
 let displayedFrameUdid: string | null = null;
 let displayedFrameOrientation: Orientation | null = null;
 let fallbackTimer: number | null = null;
@@ -65,20 +66,20 @@ function getCurrentOrientation(): Orientation {
   return displayedFrameOrientation ?? snapshot?.activeDevice?.orientation ?? 'portrait';
 }
 
-// --- Frame decoding ---
-async function drawImageFrame(udid: string, blob: Blob) {
-  latestFrame = { udid, blob };
+// --- Frame decoding (generation-guarded so closed transports cannot restore stale frames) ---
+async function drawImageFrame(gen: number, udid: string, blob: Blob) {
+  latestFrame = { gen, udid, blob };
   if (rendering) return;
   rendering = true;
   while (latestFrame) {
     const next = latestFrame;
     latestFrame = null;
-    if (snapshot?.activeUdid && next.udid !== snapshot.activeUdid) {
-      continue; // Discard stale frames from a previously selected device
+    if (next.gen !== transportGen || (snapshot?.activeUdid && next.udid !== snapshot.activeUdid)) {
+      continue;
     }
     try {
       const bmp = await createImageBitmap(next.blob);
-      if (snapshot?.activeUdid && next.udid !== snapshot.activeUdid) {
+      if (next.gen !== transportGen || (snapshot?.activeUdid && next.udid !== snapshot.activeUdid)) {
         bmp.close();
         continue;
       }
@@ -103,6 +104,8 @@ async function drawImageFrame(udid: string, blob: Blob) {
 }
 
 function stopTransport() {
+  transportGen++;
+  latestFrame = null;
   wsIntentionalClose = true;
   if (ws) {
     try { ws.close(); } catch {}
@@ -113,22 +116,26 @@ function stopTransport() {
     fallbackTimer = null;
   }
   displayedFrameUdid = null;
+  resetLivePointer();
   $('fps-badge').style.display = 'none';
 }
 
 function startFallbackPoll() {
   if (fallbackTimer) return;
+  const pollGen = ++transportGen;
+  latestFrame = null;
+  displayedFrameUdid = null;
   $('fps-badge').style.display = 'inline-block';
   let busy = false;
   fallbackTimer = window.setInterval(async () => {
-    if (busy || document.hidden || uiMode === 'annotate') return;
+    if (busy || document.hidden || uiMode === 'annotate' || pollGen !== transportGen) return;
     busy = true;
     try {
       const res: any = await app.callServerTool({ name: 'app_next_frame', arguments: {} });
       const sc = res?.structuredContent;
-      if (sc?.ok && sc.dataBase64 && sc.udid) {
+      if (pollGen === transportGen && sc?.ok && sc.dataBase64 && sc.udid) {
         const bytes = Uint8Array.from(atob(sc.dataBase64), (c) => c.charCodeAt(0));
-        await drawImageFrame(String(sc.udid), new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
+        await drawImageFrame(pollGen, String(sc.udid), new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
       }
     } catch {}
     busy = false;
@@ -148,6 +155,7 @@ function startTransport() {
   }
 
   wsIntentionalClose = false;
+  const wsGen = ++transportGen;
   try {
     const sock = new WebSocket(url);
     sock.binaryType = 'arraybuffer';
@@ -160,7 +168,7 @@ function startTransport() {
     };
 
     sock.onmessage = (ev) => {
-      if (ws !== sock) return;
+      if (ws !== sock || wsGen !== transportGen) return;
       if (typeof ev.data === 'string') {
         try {
           const msg = JSON.parse(ev.data);
@@ -178,36 +186,29 @@ function startTransport() {
       }
       if (uiMode === 'annotate') return;
       const view = new Uint8Array(ev.data);
-      // Wire format: [1B mimeTag][1B udidLen][udid UTF-8][image bytes]
       if (view.length < 3) return;
       const mime = view[0] === 2 ? 'image/png' : view[0] === 3 ? 'image/bmp' : 'image/jpeg';
       const udidLen = view[1];
       if (view.length <= 2 + udidLen) return;
       const frameUdid = textDecoder.decode(view.subarray(2, 2 + udidLen));
-      void drawImageFrame(frameUdid, new Blob([view.subarray(2 + udidLen)], { type: mime }));
+      void drawImageFrame(wsGen, frameUdid, new Blob([view.subarray(2 + udidLen)], { type: mime }));
     };
 
-    sock.onerror = () => {
-      if (ws === sock) {
-        ws = null;
-        displayedFrameUdid = null;
-        try { sock.close(); } catch {}
-        if (!wsIntentionalClose && !document.hidden) {
-          startFallbackPoll();
-        }
+    const handleSocketDrop = () => {
+      if (ws !== sock) return;
+      ws = null;
+      transportGen++;
+      latestFrame = null;
+      displayedFrameUdid = null;
+      resetLivePointer();
+      try { sock.close(); } catch {}
+      if (!wsIntentionalClose && !document.hidden) {
+        startFallbackPoll();
       }
     };
 
-    // Recover even if the socket closes cleanly without emitting an error event
-    sock.onclose = () => {
-      if (ws === sock) {
-        ws = null;
-        displayedFrameUdid = null;
-        if (!wsIntentionalClose && !document.hidden) {
-          startFallbackPoll();
-        }
-      }
-    };
+    sock.onerror = handleSocketDrop;
+    sock.onclose = handleSocketDrop;
   } catch {
     startFallbackPoll();
   }
@@ -229,14 +230,15 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // --- Manual input dispatch (gated on displayedFrameUdid === activeUdid across WS and MCP fallback) ---
-async function sendManualInput(payload: Record<string, unknown>) {
+async function sendManualInput(payload: Record<string, unknown>, explicitUdid?: string) {
   const activeUdid = snapshot?.activeUdid ?? null;
-  if (!activeUdid || !displayedFrameUdid || displayedFrameUdid !== activeUdid) {
+  const targetUdid = explicitUdid ?? displayedFrameUdid;
+  if (!activeUdid || !targetUdid || targetUdid !== activeUdid || displayedFrameUdid !== activeUdid) {
     showToast('Waiting for simulator screen…');
     return;
   }
 
-  const tagged = { ...payload, expectedUdid: displayedFrameUdid };
+  const tagged = { ...payload, expectedUdid: targetUdid };
   if (ws && ws.readyState === WebSocket.OPEN) {
     cmdSeq++;
     ws.send(JSON.stringify({ ...tagged, seq: cmdSeq, clientTs: performance.now() }));
@@ -347,6 +349,7 @@ function renderSetupWizard(snap: PublicAppSnapshot) {
 function applySnapshot(next: PrivateAppSnapshot) {
   const prevUdid = snapshot?.activeUdid ?? null;
   const deviceChanged = prevUdid !== next.activeUdid;
+  const gotNewWsUrl = Boolean(next.wsUrl && next.wsUrl !== wsUrlPrivate);
 
   snapshot = next;
   if (next.wsUrl) {
@@ -354,8 +357,11 @@ function applySnapshot(next: PrivateAppSnapshot) {
   }
 
   if (deviceChanged) {
+    transportGen++;
+    latestFrame = null;
     displayedFrameUdid = null;
     displayedFrameOrientation = next.activeDevice?.orientation ?? null;
+    resetLivePointer();
     logs = [];
     logsUdid = null;
     logsRequestSeq++;
@@ -405,7 +411,8 @@ function applySnapshot(next: PrivateAppSnapshot) {
   } else {
     setupEl.style.display = 'none';
     stopEnvPolling();
-    if (deviceChanged || (!ws && !fallbackTimer)) {
+    // Also upgrade from polling to WebSocket once the private wsUrl arrives
+    if (deviceChanged || (!ws && !fallbackTimer) || (gotNewWsUrl && !ws)) {
       startTransport();
     }
     if (deviceChanged || logsUdid !== next.activeUdid) {
@@ -474,9 +481,10 @@ async function toggleDemoMode(enabled: boolean) {
   }
 }
 
-// --- Live Canvas Pointer Gestures ---
+// --- Live Canvas Pointer Gestures (locked to pointerdown UDID; cancelled on device switch) ---
 let activePointerId: number | null = null;
 let pointerDownPt: LogicalPoint | null = null;
+let pointerDownUdid: string | null = null;
 let pointerDownTs = 0;
 
 function resetLivePointer() {
@@ -485,6 +493,7 @@ function resetLivePointer() {
     activePointerId = null;
   }
   pointerDownPt = null;
+  pointerDownUdid = null;
 }
 
 function getLogicalPoint(e: PointerEvent): LogicalPoint | null {
@@ -496,32 +505,43 @@ function getLogicalPoint(e: PointerEvent): LogicalPoint | null {
 
 screenCanvas.addEventListener('pointerdown', (e) => {
   if (uiMode !== 'live' || e.button !== 0) return;
+  const activeUdid = snapshot?.activeUdid ?? null;
+  if (!activeUdid || !displayedFrameUdid || displayedFrameUdid !== activeUdid) return;
   const pt = getLogicalPoint(e);
   if (!pt) return;
   activePointerId = e.pointerId;
   pointerDownPt = pt;
+  pointerDownUdid = displayedFrameUdid;
   pointerDownTs = performance.now();
   try { screenCanvas.setPointerCapture(e.pointerId); } catch {}
 });
 
 screenCanvas.addEventListener('pointerup', (e) => {
-  if (uiMode !== 'live' || activePointerId !== e.pointerId || !pointerDownPt) return;
+  if (uiMode !== 'live' || activePointerId !== e.pointerId || !pointerDownPt || !pointerDownUdid) return;
+  const startUdid = pointerDownUdid;
   const endPt = getLogicalPoint(e) ?? pointerDownPt;
   const elapsed = performance.now() - pointerDownTs;
   const gesture = classifyGesture(pointerDownPt, endPt, elapsed);
   resetLivePointer();
 
+  if (startUdid !== displayedFrameUdid || startUdid !== snapshot?.activeUdid) {
+    return; // Device changed mid-gesture -> discard safely
+  }
+
   if (gesture.kind === 'tap') {
-    void sendManualInput({ type: 'tap', x: gesture.pt.x, y: gesture.pt.y });
+    void sendManualInput({ type: 'tap', x: gesture.pt.x, y: gesture.pt.y }, startUdid);
   } else {
-    void sendManualInput({
-      type: 'swipe',
-      fromX: gesture.from.x,
-      fromY: gesture.from.y,
-      toX: gesture.to.x,
-      toY: gesture.to.y,
-      durationMs: gesture.durationMs,
-    });
+    void sendManualInput(
+      {
+        type: 'swipe',
+        fromX: gesture.from.x,
+        fromY: gesture.from.y,
+        toX: gesture.to.x,
+        toY: gesture.to.y,
+        durationMs: gesture.durationMs,
+      },
+      startUdid,
+    );
   }
 });
 
@@ -529,6 +549,7 @@ screenCanvas.addEventListener('pointercancel', resetLivePointer);
 screenCanvas.addEventListener('lostpointercapture', () => {
   activePointerId = null;
   pointerDownPt = null;
+  pointerDownUdid = null;
 });
 window.addEventListener('blur', resetLivePointer);
 
@@ -839,7 +860,11 @@ document.addEventListener('click', () => {
 
 async function runControl(action: string, payload?: Record<string, unknown>) {
   try {
-    const res: any = await app.callServerTool({ name: 'app_control', arguments: { action, payload } });
+    const args: Record<string, unknown> = { action, payload };
+    if (action !== 'save_prefs') {
+      args.expectedUdid = snapshot?.activeUdid ?? '';
+    }
+    const res: any = await app.callServerTool({ name: 'app_control', arguments: args });
     if (res?.isError) {
       const msg = res?.content?.[0]?.text || `Action "${action}" failed`;
       showToast(msg);

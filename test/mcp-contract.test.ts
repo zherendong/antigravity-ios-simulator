@@ -110,13 +110,24 @@ describe('MCP server contract (MockBackend)', () => {
     const afterReset = await client.callTool({ name: 'sim_inspect', arguments: { mode: 'tree' } });
     expect((afterReset.content as any)[0].text).toContain('Increment Counter (0)');
 
-    // app_interact rejects stale UDID and accepts matching UDID
+    // app_interact and app_control reject stale UDID and accept matching UDID
     await expect(
       client.callTool({
         name: 'app_interact',
         arguments: { expectedUdid: 'STALE-UDID', type: 'type', text: 'x' },
       }),
     ).rejects.toThrow(/Stale manual input ignored/);
+
+    await expect(
+      client.callTool({
+        name: 'app_control',
+        arguments: { action: 'shutdown', expectedUdid: 'STALE-UDID' },
+      }),
+    ).rejects.toThrow(/Stale toolbar action/);
+
+    // sim_capture(logs, limit=0) returns empty list rather than all entries
+    const zeroLogs = await client.callTool({ name: 'sim_capture', arguments: { action: 'logs', limit: 0 } });
+    expect((zeroLogs.structuredContent as any).count).toBe(0);
 
     await client.callTool({
       name: 'app_interact',

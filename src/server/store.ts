@@ -97,7 +97,8 @@ export class PluginStore {
       }
     }
 
-    items.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+    // Sort by (mtimeMs, id) — id starts with zero-padded timestamp + seq so creation order beats kind name
+    items.sort((a, b) => a.mtimeMs - b.mtimeMs || a.id.localeCompare(b.id));
     return items;
   }
 
@@ -162,15 +163,20 @@ export class PluginStore {
     const kind = m[1].toLowerCase();
     const id = m[2];
     const ext = m[3].toLowerCase();
-    const filePath = path.join(this.capturesDir, `${kind}-${id}.${ext}`);
+    const filePath = path.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
+    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    let fd: number | null = null;
     try {
-      const st = fs.lstatSync(filePath);
-      if (st.isSymbolicLink() || !st.isFile()) return null;
-      const real = fs.realpathSync(filePath);
-      if (!real.startsWith(`${this.capturesRealDir}${path.sep}`)) return null;
-      return { mimeType: extToMime(ext), data: fs.readFileSync(real) };
+      fd = fs.openSync(filePath, openFlags);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return null;
+      return { mimeType: extToMime(ext), data: fs.readFileSync(fd) };
     } catch {
       return null;
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
     }
   }
 

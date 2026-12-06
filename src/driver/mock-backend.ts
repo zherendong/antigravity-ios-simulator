@@ -417,6 +417,8 @@ export class MockBackend implements SimulatorBackend {
     _udid: string,
     options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
   ): Promise<LogEntry[]> {
+    const limit = options.limit ?? 100;
+    if (limit <= 0) return [];
     let entries = this.logs;
     if (options.processFilter) {
       const needle = options.processFilter.toLowerCase();
@@ -424,7 +426,7 @@ export class MockBackend implements SimulatorBackend {
         (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle),
       );
     }
-    return entries.slice(-(options.limit ?? 100));
+    return entries.slice(-limit);
   }
 
   startLogStream(_udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle {

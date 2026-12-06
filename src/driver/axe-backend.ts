@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import type {
   AxNode,
   BackendCapabilities,
@@ -12,7 +13,6 @@ import { LengthPrefixedFrameParser } from './axe-framing.js';
 import { AxeSessionPool, formatAxeError } from './axe-session.js';
 import { SimctlBackend } from './simctl-backend.js';
 
-/** Standard USB HID Keyboard/Keypad Usage IDs expected by `axe key <keycode>`. */
 const NAMED_KEY_TO_HID: Record<string, number> = {
   enter: 40,
   return: 40,
@@ -49,11 +49,6 @@ function shellSingleQuote(text: string): string {
   return `'${text.replace(/'/g, "'\\''")}'`;
 }
 
-/**
- * Converts text into safe `axe serve` commands:
- * - Uses `--` option terminator before every literal text argument so strings like `--udid` are never parsed as flags.
- * - Maps `\n` and `\t` to integer USB HID `key` commands.
- */
 export function buildAxeTypeCommands(text: string): string[] {
   const normalized = text.replace(/\r\n/g, '\n');
   for (let i = 0; i < normalized.length; i++) {
@@ -92,7 +87,7 @@ export function isBenignAxeStreamStderr(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed) return true;
   if (/\b(error|failed|fatal|exception|denied|unable)\b/i.test(trimmed)) return false;
-  return /\b(fps|frames?|streaming|starting|started|connected|format|resolution|bitrate)\b/i.test(trimmed);
+  return /\b(fps|frames?|captured|streaming|starting|started|connected|format|resolution|bitrate)\b/i.test(trimmed);
 }
 
 function normalizeAxeNode(raw: any): AxNode {
@@ -116,10 +111,6 @@ function normalizeAxeNode(raw: any): AxNode {
   };
 }
 
-/**
- * Unwraps AXe v2.2.0 `axe serve` response envelopes (`{ success, data: { result: [...] } }`),
- * legacy `{ result: [...] }`, or raw node arrays/objects into a normalized `AxNode`.
- */
 export function extractAxeUiTree(response: unknown): AxNode {
   if (response && typeof response === 'object') {
     const obj = response as Record<string, any>;
@@ -138,8 +129,10 @@ export function extractAxeUiTree(response: unknown): AxNode {
     }
     if (Array.isArray(payload)) {
       if (payload.length === 1) return normalizeAxeNode(payload[0]);
+      // Semantic label ensures maxDepth=0 honors root-only traversal on multi-root replies
       return {
         type: 'Application',
+        label: 'SimulatorScreen',
         frame: { x: 0, y: 0, width: 0, height: 0 },
         children: payload.map(normalizeAxeNode),
       };
@@ -181,23 +174,32 @@ export class AxeBackend extends SimctlBackend {
     }));
   }
 
+  private async measureLiveOrientation(udid: string): Promise<Orientation | null> {
+    try {
+      const root = await this.describeUi(udid);
+      if (root.frame.width > 0 && root.frame.height > 0) {
+        const obs: Orientation = root.frame.width > root.frame.height ? 'landscape' : 'portrait';
+        this.confirmedOrientations.set(udid, obs);
+        return obs;
+      }
+    } catch {}
+    return null;
+  }
+
   override async setOrientation(udid: string, orientation: Orientation): Promise<void> {
-    const current = this.confirmedOrientations.get(udid) ?? 'portrait';
+    const current = (await this.measureLiveOrientation(udid)) ?? this.confirmedOrientations.get(udid) ?? null;
     if (current === orientation) return;
 
     const dir = orientation === 'landscape' ? 'left' : 'right';
     await this.pool.send(udid, `rotate ${dir}`);
 
-    // Confirm resulting orientation from live UI root bounds when available
-    try {
-      const root = await this.describeUi(udid);
-      if (root.frame.width > 0 && root.frame.height > 0) {
-        const observed: Orientation = root.frame.width > root.frame.height ? 'landscape' : 'portrait';
-        this.confirmedOrientations.set(udid, observed);
-        return;
-      }
-    } catch {}
-    this.confirmedOrientations.set(udid, orientation);
+    const observed = await this.measureLiveOrientation(udid);
+    if (observed && observed !== orientation) {
+      throw new Error(
+        `Simulator did not rotate to ${orientation} (still ${observed}). The active app or simulator model may not support programmatic rotation.`,
+      );
+    }
+    this.confirmedOrientations.set(udid, observed ?? orientation);
   }
 
   override startFrameStream(
@@ -208,6 +210,8 @@ export class AxeBackend extends SimctlBackend {
     let stopped = false;
     let seq = 0;
     let fallbackHandle: FrameStreamHandle | null = null;
+    let stderrBuf = '';
+    const stderrDecoder = new StringDecoder('utf8');
 
     const child = spawn(this.axeBin, ['stream-video', '--udid', udid, '--fps', '24', '--format', 'raw'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -238,9 +242,12 @@ export class AxeBackend extends SimctlBackend {
       }
     });
 
+    // Buffer complete stderr lines before classifying progress vs errors
     child.stderr.on('data', (chunk: Buffer) => {
       if (stopped) return;
-      const lines = chunk.toString('utf8').split('\n');
+      stderrBuf += stderrDecoder.write(chunk);
+      const lines = stderrBuf.split('\n');
+      stderrBuf = lines.pop() ?? '';
       for (const line of lines) {
         if (!isBenignAxeStreamStderr(line)) {
           onError(new Error(`axe stream-video: ${line.trim()}`));
@@ -249,6 +256,11 @@ export class AxeBackend extends SimctlBackend {
     });
 
     child.on('exit', (code, signal) => {
+      const tail = (stderrBuf + stderrDecoder.end()).trim();
+      stderrBuf = '';
+      if (!stopped && tail && !isBenignAxeStreamStderr(tail)) {
+        onError(new Error(`axe stream-video: ${tail}`));
+      }
       if (!stopped) {
         startFallback(`axe stream-video stopped unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
       }

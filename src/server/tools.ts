@@ -265,6 +265,7 @@ const APP_ONLY_TOOLS = [
       type: 'object',
       properties: {
         action: { type: 'string' },
+        expectedUdid: { type: 'string' },
         payload: { type: 'object' },
       },
       required: ['action'],
@@ -543,9 +544,9 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       if (action === 'boot') {
         const device = await backend.boot(udid);
         manager.setActiveUdid(device.udid);
+        const snapshot = await buildPublicSnapshot();
         hub.restartStream();
         hub.broadcastJson({ type: 'state_changed' });
-        const snapshot = await buildPublicSnapshot();
         return {
           content: [
             {
@@ -786,15 +787,16 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     }
 
     if (name === 'app_select_device') {
-      // Boot first before switching active pane UDID so stale frames never route input to the wrong device
       const target = await resolveTargetDevice(String(args.udid));
       if (args.boot) {
         await manager.getBackend().boot(target.udid);
       }
       manager.setActiveUdid(target.udid);
       store.savePrefs({ lastUdid: target.udid });
-      hub.restartStream();
+      // Refresh cached device state (e.g. Shutdown -> Booted) BEFORE restarting stream, then notify all panes
       const snapshot = await buildPrivateSnapshot();
+      hub.restartStream();
+      hub.broadcastJson({ type: 'state_changed' });
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
@@ -916,7 +918,15 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { prefs } };
       }
 
-      const target = await resolveTargetDevice();
+      const activeUdid = manager.getActiveUdid();
+      const expectedUdid = typeof args.expectedUdid === 'string' ? args.expectedUdid.trim() : '';
+      if (!activeUdid || !expectedUdid || expectedUdid !== activeUdid) {
+        throw new Error(
+          `Stale toolbar action "${action}" ignored: pane device (${expectedUdid || 'none'}) does not match active simulator (${activeUdid || 'none'}).`,
+        );
+      }
+
+      const target = await resolveTargetDevice(activeUdid);
       const backend = manager.getBackend();
 
       if (action === 'rotate') {
@@ -930,7 +940,6 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         await backend.setStatusBar(target.udid, payload as StatusBarOptions);
       } else if (action === 'shutdown') {
         await backend.shutdown(target.udid);
-        hub.restartStream();
       } else if (action === 'button') {
         const btn = String(payload.button || 'home') as HardwareButton;
         manager.coordinator.recordHumanStep({ kind: 'button', summary: `Pressed ${btn}` });
@@ -940,6 +949,10 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       const snapshot = await buildPrivateSnapshot();
+      if (action === 'shutdown') {
+        hub.restartStream();
+        hub.broadcastJson({ type: 'state_changed' });
+      }
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 

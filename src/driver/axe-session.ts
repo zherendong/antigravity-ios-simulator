@@ -16,11 +16,6 @@ function defaultSpawnAxe(bin: string, args: string[]) {
   return spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
-/**
- * Detects AXe v2.2.0 `axe serve` startup ready envelopes:
- *   `{"success":true,"data":{"result":{"ready":true,...}}}`
- * as well as top-level ready markers for forward compatibility.
- */
 export function isAxeReadyEnvelope(parsed: unknown): boolean {
   if (!parsed || typeof parsed !== 'object') return false;
   const obj = parsed as Record<string, any>;
@@ -39,7 +34,6 @@ export function isAxeReadyEnvelope(parsed: unknown): boolean {
   );
 }
 
-/** Formats AXe structured error objects `{ code, message }` cleanly without producing `[object Object]`. */
 export function formatAxeError(obj: Record<string, unknown>): string {
   const err = obj.error;
   if (err && typeof err === 'object') {
@@ -53,12 +47,6 @@ export function formatAxeError(obj: Record<string, unknown>): string {
   return 'axe serve command failed';
 }
 
-/**
- * Single persistent `axe serve --udid <udid>` session.
- * - Consumes AXe's startup `ready` envelope before dispatching queued commands.
- * - Scopes all child-process event handlers strictly to their owning child instance.
- * - Uses a streaming UTF-8 StringDecoder so split multi-byte characters never corrupt.
- */
 export class AxeDeviceSession {
   private child: ReturnType<SpawnAxeFn> | null = null;
   private isReady = false;
@@ -135,8 +123,14 @@ export class AxeDeviceSession {
       if (this.child !== child) return;
       const tail = (this.buffer + decoder.end()).trim();
       this.buffer = '';
-      if (tail) {
-        this.handleStdoutLine(tail);
+      // Only honor a trailing buffer on clean exit AND when it parses as complete JSON
+      if (code === 0 && tail) {
+        try {
+          JSON.parse(tail);
+          this.handleStdoutLine(tail);
+        } catch {
+          // Incomplete trailing fragment -> reject pending command below
+        }
       }
       this.child = null;
       this.isReady = false;
@@ -149,7 +143,15 @@ export class AxeDeviceSession {
     try {
       parsed = JSON.parse(line);
     } catch {
-      parsed = { raw: line };
+      // Incomplete / non-JSON line must not be treated as a successful AXe reply
+      if (this.isReady && this.active) {
+        const current = this.active;
+        this.active = null;
+        clearTimeout(current.timer);
+        current.reject(new Error(`Invalid JSON reply from axe serve: ${line.slice(0, 120)}`));
+        this.flushNext();
+      }
+      return;
     }
 
     if (!this.isReady) {
@@ -212,9 +214,12 @@ export class AxeDeviceSession {
         if (this.active?.timer === timer) {
           this.active = null;
           this.close();
-        } else {
-          this.queue = this.queue.filter((item) => item.pending.timer !== timer);
+          reject(new Error(`axe serve command timed out: ${commandLine}`));
+          // Immediately dispatch any command queued behind the timed-out one on a fresh child
+          this.flushNext();
+          return;
         }
+        this.queue = this.queue.filter((item) => item.pending.timer !== timer);
         reject(new Error(`axe serve command timed out: ${commandLine}`));
       }, timeoutMs);
 

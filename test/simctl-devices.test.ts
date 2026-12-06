@@ -43,6 +43,11 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
       height: 874,
       scale: 3,
     });
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-17e')).toEqual({
+      width: 390,
+      height: 844,
+      scale: 3,
+    });
     expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-14')).toEqual({
       width: 390,
       height: 844,
@@ -76,15 +81,17 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
       // Plant a matching symlink inside captures/ pointing outside
       fs.symlinkSync(outsideFile, path.join(tmpDir, 'captures', 'logs-evil123.txt'));
 
+      // Save screenshot -> log -> annotation within the same millisecond (tied mtime):
+      // alphabetical filename would put "annotations" first, but creation-order id must keep annotation + log and evict screenshot!
       const a1 = storeA.saveArtifact('screenshots', Buffer.from('one'), 'image/png');
-      const a2 = storeB.saveArtifact('annotations', Buffer.from('two'), 'image/png');
-      const a3 = storeA.saveArtifact('logs', Buffer.from('three'), 'text/plain');
+      const a2 = storeB.saveArtifact('logs', Buffer.from('two'), 'text/plain');
+      const a3 = storeA.saveArtifact('annotations', Buffer.from('three'), 'image/png');
 
       // Symlink must never be indexed or readable
       expect(storeB.readArtifact('sim://logs/evil123.txt')).toBeNull();
       expect(storeB.listArtifacts().some((x) => x.uri.includes('evil123'))).toBe(false);
 
-      // Peer store sees artifacts written by storeA, and oldest a1 is deterministically evicted
+      // Newest annotation MUST survive and oldest screenshot evicted
       expect(storeB.listArtifacts()).toHaveLength(2);
       expect(storeB.readArtifact(a3.uri)?.data.toString('utf8')).toBe('three');
       expect(storeA.readArtifact(a2.uri)?.data.toString('utf8')).toBe('two');

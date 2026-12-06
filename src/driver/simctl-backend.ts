@@ -27,6 +27,7 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
     .replace(/[-_]/g, ' ');
 
   if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
+  if (key.includes('17e') || key.includes('16e')) return { width: 390, height: 844, scale: 3 };
   if (key.includes('16 pro max') || key.includes('17 pro max')) return { width: 440, height: 956, scale: 3 };
   if (key.includes('16 pro') || key.includes('17 pro') || key.includes('17')) {
     return { width: 402, height: 874, scale: 3 };
@@ -39,7 +40,6 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
   ) {
     return { width: 430, height: 932, scale: 3 };
   }
-  if (key.includes('16e')) return { width: 390, height: 844, scale: 3 };
   if (key.includes('14 pro') || key.includes('15 pro') || key.includes('15') || key.includes('16')) {
     return { width: 393, height: 852, scale: 3 };
   }
@@ -129,6 +129,7 @@ export class SimctlBackend implements SimulatorBackend {
 
   private readonly logsByUdid = new Map<string, LogEntry[]>();
   private readonly liveLogStreamCounts = new Map<string, number>();
+  private readonly liveLogStartedAt = new Map<string, number>();
   private readonly activeStreams = new Set<() => void>();
   private readonly appearances = new Map<string, Appearance>();
 
@@ -313,13 +314,18 @@ export class SimctlBackend implements SimulatorBackend {
     udid: string,
     options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
   ): Promise<LogEntry[]> {
+    const limit = options.limit ?? 100;
+    if (limit <= 0) return [];
+
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
+    const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
+    const liveCoversDefaultWindow = hasLiveStream && startedAt > 0 && Date.now() - startedAt >= 60_000;
     let entries: LogEntry[];
 
-    if (hasLiveStream && options.sinceSeconds === undefined) {
+    if (liveCoversDefaultWindow && options.sinceSeconds === undefined) {
       entries = this.logsByUdid.get(udid) ?? [];
     } else {
-      // Query fresh logs on demand whenever no live viewer is streaming (or explicit lookback is requested)
+      // Query fresh logs on demand when disconnected, newly reconnected, or explicit lookback requested
       const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
       const out = await this.runSimctl(
         ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'compact'],
@@ -337,7 +343,6 @@ export class SimctlBackend implements SimulatorBackend {
         (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle),
       );
     }
-    const limit = options.limit ?? 100;
     return entries.slice(-limit);
   }
 
@@ -347,9 +352,14 @@ export class SimctlBackend implements SimulatorBackend {
     });
     let pending = '';
     let stopped = false;
-    const ring = this.logsByUdid.get(udid) ?? [];
-    this.logsByUdid.set(udid, ring);
-    this.liveLogStreamCounts.set(udid, (this.liveLogStreamCounts.get(udid) ?? 0) + 1);
+    const prevCount = this.liveLogStreamCounts.get(udid) ?? 0;
+    if (prevCount === 0) {
+      // Reset stale pre-disconnect ring and record fresh coverage start time
+      this.logsByUdid.set(udid, []);
+      this.liveLogStartedAt.set(udid, Date.now());
+    }
+    const ring = this.logsByUdid.get(udid)!;
+    this.liveLogStreamCounts.set(udid, prevCount + 1);
 
     const decrementCount = () => {
       if (stopped) return;
@@ -357,6 +367,7 @@ export class SimctlBackend implements SimulatorBackend {
       const next = Math.max(0, (this.liveLogStreamCounts.get(udid) ?? 1) - 1);
       if (next === 0) {
         this.liveLogStreamCounts.delete(udid);
+        this.liveLogStartedAt.delete(udid);
       } else {
         this.liveLogStreamCounts.set(udid, next);
       }
