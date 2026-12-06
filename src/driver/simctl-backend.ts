@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
@@ -132,6 +135,7 @@ export class SimctlBackend implements SimulatorBackend {
   private readonly liveLogStartedAt = new Map<string, number>();
   private readonly activeStreams = new Set<() => void>();
   private readonly appearances = new Map<string, Appearance>();
+  private shotSeq = 0;
 
   protected async runSimctl(args: string[], timeout = 20000): Promise<string> {
     const { stdout } = await execFileAsync('xcrun', ['simctl', ...args], {
@@ -142,13 +146,20 @@ export class SimctlBackend implements SimulatorBackend {
     return stdout;
   }
 
-  protected async runSimctlBuffer(args: string[], timeout = 15000): Promise<Buffer> {
-    const { stdout } = await execFileAsync('xcrun', ['simctl', ...args], {
-      timeout,
-      maxBuffer: 25 * 1024 * 1024,
-      encoding: 'buffer',
-    });
-    return stdout;
+  /**
+   * Captures a simulator screenshot via a unique temp file in os.tmpdir().
+   * Avoids passing "-" (which simctl treats as a literal filename in cwd on Xcode 26/27)
+   * and avoids stdout corruption if simctl prints diagnostic warnings.
+   */
+  protected async captureScreenshotFile(udid: string, type: 'png' | 'jpeg', timeout = 10000): Promise<Buffer> {
+    const ext = type === 'jpeg' ? 'jpg' : 'png';
+    const tmpFile = path.join(os.tmpdir(), `agy-sim-shot-${process.pid}-${++this.shotSeq}.${ext}`);
+    try {
+      await this.runSimctl(['io', udid, 'screenshot', `--type=${type}`, tmpFile], timeout);
+      return fs.readFileSync(tmpFile);
+    } finally {
+      try { fs.unlinkSync(tmpFile); } catch {}
+    }
   }
 
   async listDevices(): Promise<DeviceInfo[]> {
@@ -230,7 +241,7 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   async screenshot(udid: string): Promise<FramePayload> {
-    const data = await this.runSimctlBuffer(['io', udid, 'screenshot', '--type=png', '-'], 10000);
+    const data = await this.captureScreenshotFile(udid, 'png', 10000);
     return {
       seq: Date.now(),
       mimeType: 'image/png',
@@ -252,7 +263,7 @@ export class SimctlBackend implements SimulatorBackend {
       while (!stopped) {
         const t0 = Date.now();
         try {
-          const data = await this.runSimctlBuffer(['io', udid, 'screenshot', '--type=jpeg', '-'], 6000);
+          const data = await this.captureScreenshotFile(udid, 'jpeg', 6000);
           if (stopped) break;
           seq++;
           onFrame({ seq, mimeType: 'image/jpeg', width: 0, height: 0, data });

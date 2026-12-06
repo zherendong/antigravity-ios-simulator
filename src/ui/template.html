@@ -224,19 +224,28 @@
     }
     .step-title { font-weight: 600; font-size: 12px; }
     .step-desc { font-size: 11px; color: var(--color-text-secondary, #6b7280); margin-top: 2px; }
+    .step-item > div {
+      min-width: 0;
+      flex: 1;
+    }
     .cmd-chip {
-      margin-top: 5px;
-      display: inline-flex;
+      margin-top: 6px;
+      display: flex;
       align-items: center;
       gap: 6px;
-      padding: 3px 7px;
+      max-width: 100%;
+      padding: 4px 8px;
       border-radius: 6px;
       background: var(--color-background-primary, #fff);
       border: 1px solid var(--color-border-primary, rgba(128,128,128,0.25));
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 10px;
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
       cursor: pointer;
     }
+    .cmd-chip::-webkit-scrollbar { display: none; }
 
     .setup-poll {
       text-align: center;

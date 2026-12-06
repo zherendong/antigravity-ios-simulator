@@ -216,11 +216,8 @@ export function probeEnvironment(): EnvStatus {
   if (developerDir && developerDir.includes('.app/Contents/Developer')) {
     const firstLaunch = tryExecWithStderr('xcodebuild', ['-checkFirstLaunchStatus'], 4000);
     const runtimesRes = tryExecWithStderr('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000);
-    const combinedErr = `${firstLaunch.stderr}\n${runtimesRes.stderr}`;
-    if (
-      /license|agreed to the xcode/i.test(combinedErr) ||
-      (!firstLaunch.ok && !runtimesRes.ok)
-    ) {
+    const combinedOutput = `${firstLaunch.stdout}\n${firstLaunch.stderr}\n${runtimesRes.stderr}`;
+    if (!firstLaunch.ok || /license|agreed to the xcode/i.test(combinedOutput)) {
       licensePending = true;
     } else if (runtimesRes.ok && runtimesRes.stdout) {
       iosRuntimes = parseSimctlRuntimes(runtimesRes.stdout);
