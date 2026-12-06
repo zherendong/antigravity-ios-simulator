@@ -258,16 +258,22 @@ async function sendManualInput(payload: Record<string, unknown>, explicitUdid?: 
   }
 }
 
-// --- Setup Wizard (5-state auto-polling) ---
+// --- Setup Wizard (6-state auto-polling) ---
 function renderSetupWizard(snap: PublicAppSnapshot) {
   const env = snap.env;
   const container = $('setup-screen');
   const xcodeDone = env.xcodeInstalled;
-  const selectDone = env.state === 'runtime_missing' || env.state === 'ready';
+  const selectDone =
+    env.state === 'xcode_license_pending' || env.state === 'runtime_missing' || env.state === 'ready';
+  const licenseDone = env.state === 'runtime_missing' || env.state === 'ready';
   const runtimeDone = env.state === 'ready';
 
   let primaryBtnHtml = `<button id="setup-primary" class="primary-btn">Open Mac App Store</button>`;
-  if (env.state === 'xcode_not_selected' || env.state === 'runtime_missing') {
+  if (
+    env.state === 'xcode_not_selected' ||
+    env.state === 'xcode_license_pending' ||
+    env.state === 'runtime_missing'
+  ) {
     primaryBtnHtml = `<button id="setup-primary" class="primary-btn">Re-check Environment</button>`;
   } else if (env.state === 'non_macos') {
     primaryBtnHtml = `<button id="setup-primary" class="primary-btn">Launch Demo Mode</button>`;
@@ -296,6 +302,14 @@ function renderSetupWizard(snap: PublicAppSnapshot) {
           </div>
         </div>
         <div class="step-item ${!selectDone ? 'muted' : ''}">
+          <span class="step-dot ${licenseDone ? 'done' : ''}">${licenseDone ? '✓' : ''}</span>
+          <div>
+            <div class="step-title">Accept Xcode License</div>
+            <div class="step-desc">${licenseDone ? 'Xcode license accepted.' : 'Requires admin (sudo) once after installing Xcode.'}</div>
+            ${env.commands.acceptLicense ? `<div class="cmd-chip" id="cmd-accept-license">📋 ${escapeHtml(env.commands.acceptLicense)}</div>` : ''}
+          </div>
+        </div>
+        <div class="step-item ${!licenseDone ? 'muted' : ''}">
           <span class="step-dot ${runtimeDone ? 'done' : ''}">${runtimeDone ? '✓' : ''}</span>
           <div>
             <div class="step-title">Install iOS Simulator Runtime</div>
@@ -334,6 +348,7 @@ function renderSetupWizard(snap: PublicAppSnapshot) {
     });
   };
   bindCopyChip('cmd-select-xcode', env.commands.selectXcode);
+  bindCopyChip('cmd-accept-license', env.commands.acceptLicense);
   bindCopyChip('cmd-download-runtime', env.commands.downloadRuntime);
   bindCopyChip('cmd-install-axe', env.commands.installAxe);
 

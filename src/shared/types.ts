@@ -3,6 +3,7 @@ export type EnvState =
   | 'non_macos'
   | 'xcode_missing'
   | 'xcode_not_selected'
+  | 'xcode_license_pending'
   | 'runtime_missing';
 
 export interface EnvStatus {
@@ -18,6 +19,7 @@ export interface EnvStatus {
   message: string;
   commands: {
     selectXcode?: string;
+    acceptLicense?: string;
     downloadRuntime?: string;
     installAxe?: string;
   };

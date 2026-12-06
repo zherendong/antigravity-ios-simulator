@@ -37,6 +37,19 @@ describe('env-check', () => {
     expect(res.commands.selectXcode).toContain('sudo xcode-select -s');
   });
 
+  it('detects xcode_license_pending when Xcode is selected but license is not accepted yet', () => {
+    const res = classifyEnvironment({
+      platform: 'darwin',
+      xcodeAppPath: '/Applications/Xcode.app',
+      developerDir: '/Applications/Xcode.app/Contents/Developer',
+      licensePending: true,
+      iosRuntimes: [],
+      axePath: null,
+    });
+    expect(res.state).toBe('xcode_license_pending');
+    expect(res.commands.acceptLicense).toBe('sudo xcodebuild -license accept && xcodebuild -runFirstLaunch');
+  });
+
   it('detects runtime_missing when Xcode is selected but no iOS runtime exists', () => {
     const res = classifyEnvironment({
       platform: 'darwin',

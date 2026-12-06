@@ -6,6 +6,7 @@ export interface EnvProbeInputs {
   platform: string;
   xcodeAppPath: string | null;
   developerDir: string | null;
+  licensePending?: boolean;
   iosRuntimes: string[];
   axePath: string | null;
 }
@@ -92,6 +93,26 @@ export function classifyEnvironment(inputs: EnvProbeInputs): EnvStatus {
     };
   }
 
+  if (inputs.licensePending) {
+    return {
+      state: 'xcode_license_pending',
+      platform: inputs.platform,
+      xcodeInstalled: true,
+      xcodePath: inputs.xcodeAppPath,
+      developerDir: inputs.developerDir,
+      iosRuntimesCount: 0,
+      iosRuntimes: [],
+      axeInstalled,
+      axePath: inputs.axePath,
+      message: 'Xcode license and first-launch setup must be accepted with admin privileges before downloading runtimes.',
+      commands: {
+        acceptLicense: 'sudo xcodebuild -license accept && xcodebuild -runFirstLaunch',
+        downloadRuntime: 'xcodebuild -downloadPlatform iOS',
+        installAxe: axeInstalled ? undefined : installAxeCmd,
+      },
+    };
+  }
+
   if (inputs.iosRuntimes.length === 0) {
     return {
       state: 'runtime_missing',
@@ -130,12 +151,26 @@ export function classifyEnvironment(inputs: EnvProbeInputs): EnvStatus {
   };
 }
 
-function tryExec(bin: string, args: string[], timeout = 3500): string | null {
+function tryExecWithStderr(bin: string, args: string[], timeout = 3500): { ok: boolean; stdout: string; stderr: string } {
   try {
-    return execFileSync(bin, args, { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  } catch {
-    return null;
+    const stdout = execFileSync(bin, args, {
+      encoding: 'utf8',
+      timeout,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    return { ok: true, stdout, stderr: '' };
+  } catch (err: any) {
+    return {
+      ok: false,
+      stdout: String(err?.stdout ?? '').trim(),
+      stderr: String(err?.stderr ?? err?.message ?? '').trim(),
+    };
   }
+}
+
+function tryExec(bin: string, args: string[], timeout = 3500): string | null {
+  const res = tryExecWithStderr(bin, args, timeout);
+  return res.ok ? res.stdout : null;
 }
 
 function findXcodeApp(): string | null {
@@ -166,6 +201,7 @@ export function probeEnvironment(): EnvStatus {
       platform: process.platform,
       xcodeAppPath: null,
       developerDir: null,
+      licensePending: false,
       iosRuntimes: [],
       axePath: null,
     });
@@ -175,11 +211,19 @@ export function probeEnvironment(): EnvStatus {
   const developerDir = tryExec('xcode-select', ['-p']);
   const axePath = findAxeBinary();
 
+  let licensePending = false;
   let iosRuntimes: string[] = [];
   if (developerDir && developerDir.includes('.app/Contents/Developer')) {
-    const runtimesJson = tryExec('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000);
-    if (runtimesJson) {
-      iosRuntimes = parseSimctlRuntimes(runtimesJson);
+    const firstLaunch = tryExecWithStderr('xcodebuild', ['-checkFirstLaunchStatus'], 4000);
+    const runtimesRes = tryExecWithStderr('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000);
+    const combinedErr = `${firstLaunch.stderr}\n${runtimesRes.stderr}`;
+    if (
+      /license|agreed to the xcode/i.test(combinedErr) ||
+      (!firstLaunch.ok && !runtimesRes.ok)
+    ) {
+      licensePending = true;
+    } else if (runtimesRes.ok && runtimesRes.stdout) {
+      iosRuntimes = parseSimctlRuntimes(runtimesRes.stdout);
     }
   }
 
@@ -187,6 +231,7 @@ export function probeEnvironment(): EnvStatus {
     platform: process.platform,
     xcodeAppPath,
     developerDir,
+    licensePending,
     iosRuntimes,
     axePath,
   });
