@@ -100,6 +100,45 @@
     .dropdown button:hover {
       background: var(--color-background-secondary, rgba(128,128,128,0.12));
     }
+    /* The simulator list: a menu that always opens below its button (a native select opens over itself, and with a
+       long list runs off the top of the window). */
+    .device-picker {
+      background: var(--color-background-secondary, rgba(128,128,128,0.06));
+      color: var(--color-text-primary, #171717);
+      border: 1px solid var(--color-border-secondary, rgba(128,128,128,0.22));
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 260px;
+    }
+    .device-picker:hover { background: var(--color-background-secondary, rgba(128,128,128,0.12)); }
+    #device-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .device-picker .chev { opacity: 0.6; }
+    .device-menu {
+      min-width: 270px;
+      max-height: min(70vh, 460px);
+      overflow-y: auto;
+    }
+    .device-menu .group {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--color-text-secondary, rgba(23,23,23,0.55));
+      padding: 6px 8px 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .device-menu .group .dot { width: 6px; height: 6px; border-radius: 50%; background: #2563eb; }
+    .device-menu button.device { justify-content: flex-start; gap: 6px; }
+    .device-menu button.device .check { width: 14px; color: #2563eb; flex: none; }
+    .device-menu button.device .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .device-menu button.device .runtime { color: var(--color-text-secondary, rgba(23,23,23,0.55)); flex: none; }
+    .device-menu .empty { padding: 6px 8px; font-size: 12px; color: var(--color-text-secondary, rgba(23,23,23,0.55)); }
     .dropdown .sep {
       height: 1px;
       background: var(--color-border-secondary, rgba(128,128,128,0.18));
@@ -538,9 +577,12 @@
     <!-- Device & Zoom Bar -->
     <div class="toolbar">
       <div class="toolbar-left">
-        <select id="device-select" title="Choose simulator">
-          <option value="">Choose simulator</option>
-        </select>
+        <div class="menu-wrap">
+          <button id="device-picker" class="device-picker" data-menu="device-menu" title="Choose simulator">
+            <span id="device-picker-label">Choose simulator</span><span class="chev">▾</span>
+          </button>
+          <div id="device-menu" class="dropdown device-menu"></div>
+        </div>
         <button id="btn-boot" class="chip-btn" style="display:none">Boot</button>
       </div>
       <div class="toolbar-right">

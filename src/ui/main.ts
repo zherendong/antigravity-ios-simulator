@@ -740,21 +740,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     $('axe-banner-copy').dataset.copy = next.env.commands.installAxe;
   }
 
-  const sel = $<HTMLSelectElement>('device-select');
-  if (next.devices.length === 0) {
-    sel.innerHTML = `<option value="">Choose simulator</option>`;
-  } else {
-    const option = (d: DeviceInfo) =>
-      `<option value="${escapeHtml(d.udid)}" ${d.udid === next.activeUdid ? 'selected' : ''}>${escapeHtml(d.name)} · ${escapeHtml(d.runtime)}${d.state === 'Booting' ? ' (booting…)' : ''}</option>`;
-    // iPhones before iPads, each by name; the server's order (newest runtime first) is kept otherwise.
-    const byFamily = (a: DeviceInfo, b: DeviceInfo) =>
-      Number(a.family === 'ipad') - Number(b.family === 'ipad') || a.name.localeCompare(b.name, undefined, { numeric: true });
-    const running = next.devices.filter((d) => d.state === 'Booted' || d.state === 'Booting').sort(byFamily);
-    const others = next.devices.filter((d) => d.state !== 'Booted' && d.state !== 'Booting').sort(byFamily);
-    sel.innerHTML =
-      (running.length ? `<optgroup label="Booted">${running.map(option).join('')}</optgroup>` : '') +
-      (others.length ? `<optgroup label="Available (will boot)">${others.map(option).join('')}</optgroup>` : '');
-  }
+  renderDeviceMenu(next);
 
   const dev = next.activeDevice;
   // Same device, new state (e.g. shut down from another tool): drop the stale picture and reconnect so the
@@ -1883,14 +1869,51 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
   });
 });
 
-$<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
-  const udid = (e.target as HTMLSelectElement).value;
-  if (!udid) return;
+/** The simulator list: booted ones first, iPhones before iPads, the active one checked. */
+function renderDeviceMenu(next: PrivateAppSnapshot) {
+  const active = next.devices.find((d) => d.udid === next.activeUdid);
+  $('device-picker-label').textContent = active
+    ? `${active.name} · ${active.runtime}${active.state === 'Booting' ? ' (booting…)' : ''}`
+    : 'Choose simulator';
+  const byFamily = (a: DeviceInfo, b: DeviceInfo) =>
+    Number(a.family === 'ipad') - Number(b.family === 'ipad') || a.name.localeCompare(b.name, undefined, { numeric: true });
+  const running = next.devices.filter((d) => d.state === 'Booted' || d.state === 'Booting').sort(byFamily);
+  const others = next.devices.filter((d) => d.state !== 'Booted' && d.state !== 'Booting').sort(byFamily);
+  const item = (d: DeviceInfo) =>
+    `<button class="device" data-udid="${escapeHtml(d.udid)}"><span class="check">${d.udid === next.activeUdid ? '✓' : ''}</span>` +
+    `<span class="name">${escapeHtml(d.name)}${d.state === 'Booting' ? ' (booting…)' : ''}</span><span class="runtime">${escapeHtml(d.runtime)}</span></button>`;
+  $('device-menu').innerHTML =
+    next.devices.length === 0
+      ? '<div class="empty">No iPhone or iPad simulators</div>'
+      : (running.length ? `<div class="group">Booted <span class="dot"></span></div>${running.map(item).join('')}` : '') +
+        (running.length && others.length ? '<div class="sep"></div>' : '') +
+        (others.length ? `<div class="group">Available (will boot)</div>${others.map(item).join('')}` : '');
+}
+
+$('device-menu').addEventListener('click', (e) => {
+  const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-udid]');
+  if (!button) return;
+  $('device-menu').classList.remove('open');
+  void selectDevice(button.dataset.udid!);
+});
+
+// Opening the list shows the current simulator; Escape closes it.
+$('device-picker').addEventListener('click', () => {
+  requestAnimationFrame(() => $('device-menu').querySelector('button.device .check:not(:empty)')?.parentElement?.scrollIntoView({ block: 'nearest' }));
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('device-menu').classList.remove('open');
+});
+
+async function selectDevice(udid: string) {
+  if (!udid || udid === snapshot?.activeUdid) return;
   displayedFrameUdid = null; // Immediately gate input until new simulator boots & emits a frame
   // Show the chosen device's frame now; the server's answer follows.
-  const chosen = snapshot?.devices.find((d) => d.udid === udid);
-  if (snapshot && chosen) {
-    applySnapshot({ ...snapshot, activeUdid: udid, activeDevice: chosen.state === 'Shutdown' ? { ...chosen, state: 'Booting' } : chosen });
+  const found = snapshot?.devices.find((d) => d.udid === udid);
+  if (snapshot && found) {
+    const chosen = found.state === 'Shutdown' ? { ...found, state: 'Booting' } : found;
+    const devices = snapshot.devices.map((d) => (d.udid === udid ? chosen : d));
+    applySnapshot({ ...snapshot, devices, activeUdid: udid, activeDevice: chosen });
   }
   try {
     const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
@@ -1898,7 +1921,7 @@ $<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
   } catch (err: any) {
     showToast(String(err?.message || err));
   }
-});
+}
 
 $('btn-boot').addEventListener('click', async () => {
   const button = $<HTMLButtonElement>('btn-boot');
