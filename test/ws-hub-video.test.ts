@@ -29,6 +29,7 @@ function fakeManager() {
       images.starts++;
       return { stop: () => void images.stopped++ };
     },
+    startSimInput: () => null,
   };
   return { manager, video, images };
 }

@@ -6,6 +6,7 @@ import type {
   VideoStreamCallbacks,
   VideoStreamHandle,
 } from './backend.js';
+import { findSimInputBinary, startSimInput, type SimInputSession } from './sim-input.js';
 import { findSimStreamBinary, startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
@@ -154,6 +155,17 @@ export class BackendManager {
     const binary = findSimStreamBinary();
     if (!binary) return null;
     return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks);
+  }
+
+  /**
+   * Starts the in-simulator touch helper for the active simulator, or returns null when it is not available
+   * (demo mode, environment not ready, non-macOS, or the helper was not built).
+   */
+  startSimInput(onExit?: (reason: string) => void): SimInputSession | null {
+    if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
+    const binary = findSimInputBinary();
+    if (!binary) return null;
+    return startSimInput(binary, this.activeUdid, onExit);
   }
 
   dispose(): void {

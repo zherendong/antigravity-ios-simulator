@@ -68,4 +68,32 @@ if (process.platform === 'darwin') {
       `Skipped dist/bin/sim-stream (clang failed); live view will use AXe/simctl image frames.\n${res.stderr || res.error?.message || ''}`,
     );
   }
+
+  // 4. Build the in-simulator touch helper: an iOS Simulator executable whose entitlements live in its
+  //    __TEXT,__entitlements section (the server falls back to AXe input without it)
+  const inputOut = path.join(root, 'dist', 'bin', 'sim-input');
+  const arch = process.arch === 'x64' ? 'x86_64' : 'arm64';
+  const inputSrc = path.join(root, 'native', 'sim-input');
+  const built = spawnSync(
+    'xcrun',
+    [
+      '--sdk', 'iphonesimulator', 'clang',
+      '-target', `${arch}-apple-ios17.0-simulator`,
+      '-fobjc-arc',
+      '-O2',
+      '-framework', 'Foundation',
+      `-Wl,-sectcreate,__TEXT,__entitlements,${path.join(inputSrc, 'entitlements.plist')}`,
+      '-o', inputOut,
+      path.join(inputSrc, 'sim-input.m'),
+    ],
+    { encoding: 'utf8' },
+  );
+  const signed = built.status === 0 ? spawnSync('codesign', ['-s', '-', '-f', inputOut], { encoding: 'utf8' }) : null;
+  if (built.status === 0 && signed?.status === 0) {
+    console.log('Built helper -> dist/bin/sim-input');
+  } else {
+    console.warn(
+      `Skipped dist/bin/sim-input (simulator build failed); touches will go through AXe.\n${built.stderr || signed?.stderr || built.error?.message || ''}`,
+    );
+  }
 }

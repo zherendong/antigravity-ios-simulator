@@ -3,6 +3,7 @@ import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { FramePayload, HardwareButton, LogEntry, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
+import type { SimInputSession } from '../driver/sim-input.js';
 import type { BackendManager } from '../driver/manager.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
@@ -25,13 +26,18 @@ interface ClientState {
 }
 
 /**
- * One finger-down-to-lift gesture from a pane. A short gesture is replayed as one tap or swipe when the finger
+ * One finger-down-to-lift gesture from a pane. When the in-simulator helper (native/sim-input) can reach the
+ * simulator's touchscreen, every phase goes straight to it (well under a millisecond per event). Otherwise the
+ * gesture uses AXe as follows, which also wakes the simulator's input daemon so later gestures can go direct.
+ * A short gesture is replayed as one tap or swipe when the finger
  * lifts (fast, and a flick keeps its speed). A finger held longer goes live: down at the press point, then the
  * newest positions, then the lift, so drags follow the pointer and long presses work. The split exists because
  * a live finger-down through AXe costs ~300 ms while its moves cost ~17-45 ms.
  */
 interface TouchGesture {
   udid: string;
+  /** Delivered straight through the in-simulator helper (no AXe), with positions normalized to the screen. */
+  direct: { session: SimInputSession; width: number; height: number } | null;
   startX: number;
   startY: number;
   lastX: number;
@@ -63,6 +69,8 @@ export class SimulatorWsHub {
   private lastVideoConfig: (VideoConfig & { udid: string }) | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
+  /** In-simulator touch helper for the active simulator, while panes are connected. */
+  private simInput: SimInputSession | null = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
    * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
   private deviceWatch: NodeJS.Timeout | null = null;
@@ -151,11 +159,13 @@ export class SimulatorWsHub {
 
   restartStream(): void {
     this.stopFrameStream();
+    this.stopSimInput();
     this.videoFailedUdid = null;
     this.lastDeviceKey = this.deviceKey();
     this.manager.stopLogStream();
     if (this.clients.size > 0) {
       this.ensureFrameStream();
+      this.ensureSimInput();
       const logUdid = this.manager.getActiveUdid();
       if (logUdid) {
         this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
@@ -197,6 +207,7 @@ export class SimulatorWsHub {
       this.videoHandle.requestKeyframe();
     }
     this.ensureFrameStream();
+    this.ensureSimInput();
     const logUdid = this.manager.getActiveUdid();
     if (logUdid) {
       this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
@@ -232,6 +243,7 @@ export class SimulatorWsHub {
       this.clientState.delete(ws);
       if (this.clients.size === 0) {
         this.stopFrameStream();
+        this.stopSimInput();
         this.manager.stopLogStream();
         this.stopDeviceWatch();
       } else {
@@ -259,6 +271,7 @@ export class SimulatorWsHub {
       }
       const gesture: TouchGesture = {
         udid,
+        direct: null,
         startX: x,
         startY: y,
         lastX: x,
@@ -269,7 +282,13 @@ export class SimulatorWsHub {
         queue: [],
         pump: null,
       };
-      if (this.manager.getBackend().touchDown) {
+      const device = this.manager.getActiveDevice();
+      if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
+        const width = Math.min(device.screenPoints.width, device.screenPoints.height);
+        const height = Math.max(device.screenPoints.width, device.screenPoints.height);
+        gesture.direct = { session: this.simInput, width, height };
+        this.simInput.down(x / width, y / height);
+      } else if (this.manager.getBackend().touchDown) {
         gesture.holdTimer = setTimeout(() => this.goLive(gesture), LIVE_AFTER_MS);
       }
       state.touch = gesture;
@@ -281,6 +300,10 @@ export class SimulatorWsHub {
     gesture.lastX = x;
     gesture.lastY = y;
     if (msg.phase === 'move') {
+      if (gesture.direct) {
+        gesture.direct.session.move(x / gesture.direct.width, y / gesture.direct.height);
+        return;
+      }
       if (!gesture.contact) return;  // not live yet: the live finger catches up when it starts
       gesture.queue.push({ x, y });
       if (gesture.queue.length > MAX_QUEUED_MOVES) gesture.queue.splice(0, gesture.queue.length - MAX_QUEUED_MOVES);
@@ -334,6 +357,11 @@ export class SimulatorWsHub {
         : { kind: 'swipe', summary: `Swiped (${Math.round(startX)},${Math.round(startY)}) -> (${Math.round(lastX)},${Math.round(lastY)})` },
     );
     try {
+      if (gesture.direct) {
+        gesture.direct.session.up(lastX / gesture.direct.width, lastY / gesture.direct.height);
+        ws?.send(JSON.stringify({ type: 'ack', seq, ok: true }));
+        return;
+      }
       const contact = gesture.contact ? await gesture.contact : null;
       if (contact && backend.touchUp) {
         gesture.queue = gesture.queue.slice(-1);  // only the final position still matters
@@ -427,6 +455,25 @@ export class SimulatorWsHub {
         }),
       );
     }
+  }
+
+  /** Keeps the in-simulator touch helper running for the active booted simulator while panes are connected. */
+  private ensureSimInput(): void {
+    const device = this.manager.getActiveDevice();
+    if (!device || device.state !== 'Booted') return;
+    if (this.simInput?.udid === device.udid) return;
+    this.stopSimInput();
+    let session: SimInputSession | null = null;
+    session = this.manager.startSimInput(() => {
+      if (this.simInput === session) this.simInput = null;  // gestures fall back to AXe
+    });
+    this.simInput = session;
+  }
+
+  private stopSimInput(): void {
+    const session = this.simInput;
+    this.simInput = null;
+    session?.stop();
   }
 
   private deviceKey(): string {
@@ -576,6 +623,7 @@ export class SimulatorWsHub {
   close(): void {
     this.stopDeviceWatch();
     this.stopFrameStream();
+    this.stopSimInput();
     for (const ws of this.clients) {
       try { ws.close(); } catch {}
     }
