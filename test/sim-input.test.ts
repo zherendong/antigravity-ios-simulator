@@ -67,6 +67,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     up: (x: number, y: number) => void helperCalls.push(`up ${x.toFixed(3)},${y.toFixed(3)}`),
     keyboardReady,
     key: (usage: number, down: boolean) => void helperCalls.push(`key ${usage} ${down ? 'down' : 'up'}`),
+    text: (text: string) => void helperCalls.push(`text ${text}`),
     pressButton: (button: string, holdMs?: number) => void helperCalls.push(`button ${button} ${holdMs}`),
     stop: () => void helperCalls.push('stop'),
   };
@@ -296,15 +297,15 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
-  it('leaves text the US layout cannot type to the driver', async () => {
+  it('inserts text the US layout cannot type as Unicode text, with Return between lines', async () => {
     const made = setup(true);
     hub = made.hub;
     await hub.start();
     const ws = await connect(hub);
-    send(ws, { type: 'type', text: '你好' });
-    await tick(100);
-    expect(made.helperCalls).toEqual([]);
-    expect(made.backendCalls).toEqual(['type 你好']);
+    send(ws, { type: 'type', text: '你好\ncafé 🙂' });
+    await tick(150);
+    expect(made.helperCalls).toEqual(['text 你好', 'key 40 down', 'key 40 up', 'text café 🙂']);
+    expect(made.backendCalls).toEqual([]);
     ws.close();
   });
 

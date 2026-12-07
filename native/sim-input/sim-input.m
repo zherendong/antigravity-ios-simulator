@@ -10,8 +10,9 @@
 // services for each client session on its com.apple.coredevice.feature.remote.hid.digitizer service and removes
 // them when the session ends, so this program keeps a session open for as long as it runs; no other input
 // tool is needed. Each touch has the structure dtuhidd sends: a finger collection event with one finger contact.
-// Keys are keyboard-page (0x07) events from the keyboard service; Home, Lock and Siri are consumer-page (0x0C)
-// keys (Menu 0x40, Power 0x30, Voice Command 0xCF) from the buttons service.
+// Keys are keyboard-page (0x07) events from the keyboard service, and any other text is a Unicode event from
+// the same service, which the focused text field inserts as typed (any script, emoji); Home, Lock and Siri
+// are consumer-page (0x0C) keys (Menu 0x40, Power 0x30, Voice Command 0xCF) from the buttons service.
 //
 // A touch that starts at the screen's edge carries the FromEdgeTip digitizer flag on all its events, as a
 // device's touchscreen reports it: the system gestures (home, app switcher, Notification Center, Control
@@ -27,7 +28,8 @@
 //
 // stdin:  one command per line: "down x y [edge]", "move x y", "up x y", with x and y normalized to 0..1 in the
 //         main display's portrait coordinates and "edge" marking a touch that starts at the screen's edge; "key U D" with U a keyboard-page HID usage and D 1 for down or 0 for
-//         up (sent at least 8 ms apart, in order); "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
+//         up (sent at least 8 ms apart, in order); "text B64" with B64 the base64 of UTF-8 text to insert;
+//         "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
 //         Siri answers a press of about a second, as on a device); or "orient N" with N a
 //         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits
 //         when stdin closes.
@@ -67,6 +69,7 @@ enum {
 static uint32_t touchFlags;  // extra digitizer flags for the touch in progress (kEventFromEdgeTip or 0)
 
 static IOHIDEventRef (*CreateKeyboard)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t);
+static IOHIDEventRef (*CreateUnicode)(CFAllocatorRef, uint64_t, const uint8_t *, uint32_t, uint32_t /* 0: UTF-8 */, uint32_t);
 static IOHIDEventRef (*CreateFinger)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, double, double, double, double, double, Boolean, Boolean, uint32_t);
 static void (*AppendEvent)(IOHIDEventRef, IOHIDEventRef, uint32_t);
 static void (*SetInteger)(IOHIDEventRef, uint32_t, long);
@@ -175,6 +178,15 @@ static void dispatchKey(uint64_t sender, uint32_t page, uint32_t usage, BOOL dow
   CFRelease(key);
 }
 
+static void insertText(NSData *utf8) {
+  if (!keyboard) refreshServices();
+  if (!keyboard || !CreateUnicode || utf8.length == 0) return;
+  IOHIDEventRef text = CreateUnicode(kCFAllocatorDefault, mach_absolute_time(), utf8.bytes, (uint32_t)utf8.length, 0, 0);
+  SetSenderID(text, keyboard);
+  ClientDispatch(dispatcher, text);
+  CFRelease(text);
+}
+
 static void pressButton(uint32_t usage, unsigned holdMs) {
   refreshServices();
   uint64_t sender = buttons;
@@ -212,6 +224,7 @@ int main(int argc, char **argv) {
     dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
     CreateFinger = dlsym(iokit, "IOHIDEventCreateDigitizerFingerEvent");
     CreateKeyboard = dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
+    CreateUnicode = dlsym(iokit, "IOHIDEventCreateUnicodeEvent");
     CreateMachService = dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
     AppendEvent = dlsym(iokit, "IOHIDEventAppendEvent");
     SetInteger = dlsym(iokit, "IOHIDEventSetIntegerValue");
@@ -269,8 +282,15 @@ int main(int argc, char **argv) {
     }
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-      char line[128];
+      char line[1024];
       while (fgets(line, sizeof line, stdin)) {
+        if (strncmp(line, "text ", 5) == 0) {
+          NSString *encoded = [[NSString stringWithUTF8String:line + 5] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+          NSData *utf8 = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+          if (utf8) dispatch_sync(dispatch_get_main_queue(), ^{ insertText(utf8); });
+          usleep(8000);
+          continue;
+        }
         int orientation;
         if (sscanf(line, "orient %d", &orientation) == 1) {
           if (SetDeviceOrientation && orientation >= 1 && orientation <= 4) {

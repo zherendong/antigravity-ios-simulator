@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveHidKey, textToKeyStrokes } from '../src/driver/hid-keys.js';
+import { resolveHidKey, splitUtf8, textToKeyStrokes } from '../src/driver/hid-keys.js';
 
 describe('textToKeyStrokes', () => {
   it('maps letters, digits, symbols and line breaks on the US layout', () => {
@@ -24,5 +24,13 @@ describe('resolveHidKey', () => {
     expect(resolveHidKey('arrowup')).toBe(82);
     expect(resolveHidKey('225')).toBe(225);
     expect(() => resolveHidKey('Hyper')).toThrow(/Unsupported key/);
+  });
+});
+
+describe('splitUtf8', () => {
+  it('keeps pieces within the byte limit without cutting a character', () => {
+    const pieces = splitUtf8('ab你好🙂', 6);
+    expect(pieces).toEqual(['ab你', '好', '🙂']);
+    expect(pieces.join('')).toBe('ab你好🙂');
   });
 });

@@ -24,6 +24,8 @@ export interface SimInputSession {
   up(x: number, y: number): void;
   /** One keyboard-page HID usage going down or up; keys are delivered in order, at least 8 ms apart. */
   key(usage: number, down: boolean): void;
+  /** Inserts text into the focused field as typed, in any script (keep each call under about 600 bytes of UTF-8). */
+  text(text: string): void;
   /** A hardware button pressed and held for holdMs (Siri answers about a second, as on a device). */
   pressButton(button: 'home' | 'lock' | 'siri', holdMs?: number): void;
   /** Turns the simulated device; the app on screen follows if it supports that orientation. */
@@ -122,6 +124,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
+    text: (text) => write(`text ${Buffer.from(text, 'utf8').toString('base64')}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
     stop() {

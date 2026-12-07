@@ -28,7 +28,7 @@ Antigravity (or another MCP Apps host)
 ## Drivers
 
 - **`xcrun simctl`** (always available with Xcode): device lifecycle, app install and launch, deep links, appearance, status bar, location, screenshots and console logs.
-- **AXe** (optional): the accessibility tree, and input when the native helper cannot deliver it (text outside the US keyboard layout, or a simulator where the helper does not run), through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
+- **AXe** (optional): the accessibility tree, and input on a simulator where the native helper does not run, through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
 
 ## Live video
 
@@ -44,7 +44,7 @@ Without the helper or a decoder, the pane shows `simctl` screenshot frames; when
 
 - **The services**: the simulator's `dtuhidd`, an on-demand launchd daemon, creates them (a touchscreen per display, a keyboard, the main screen's buttons) for each client session on its `com.apple.coredevice.feature.remote.hid.digitizer` service and removes them when the session ends. The helper opens a session when it starts and keeps it, so no other input tool is needed.
 - **Touch**: a finger collection event from the touchscreen service. An event takes well under a millisecond; AXe's finger-down takes about 300 ms.
-- **Keys**: keyboard-page events from the keyboard service. Text is turned into key presses of the US keyboard layout (with Shift for capitals and symbols); text outside that layout goes through AXe.
+- **Keys and text**: keyboard-page events from the keyboard service. Text that the US keyboard layout covers is sent as its key presses (with Shift for capitals and symbols), so apps see real keys; other text (other scripts, emoji) is a Unicode event from the same service, which the focused field inserts as typed, with a Return key press for each line break.
 - **Edge gestures**: a touch that starts within 10 pt of the screen's edge (16 pt at the bottom, where the home indicator is) carries the FromEdgeTip digitizer flag on all its events, as a device's touchscreen reports it; the system gestures (home, app switcher, Notification Center, Control Center) answer only touches marked that way. Taps are never marked. In the pane, a press on the bezel starts a touch at the nearest point of the screen's edge.
 - **Home, Lock and Siri**: consumer-page keys (Menu, Power, Voice Command) from the buttons service, marked as built in; Siri answers a press held for about a second, as on a device.
 

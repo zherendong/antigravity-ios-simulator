@@ -17,7 +17,7 @@
 - 装有 Xcode 和 iOS 模拟器运行时的 macOS。已在 Xcode 27、iOS 27.2 模拟器（iPhone 18 Pro Max）上测试。
 - Node.js 20 或更高版本。
 - 侧边栏面板需要 Antigravity App 2.34 或更高版本；Antigravity IDE 和 CLI 可以使用 agent 工具。
-- 可选：[AXe](https://github.com/cameroncooke/AXe)（`brew install cameroncooke/axe/axe`），用于元素检查，以及输入美式键盘布局以外的字符。触摸、打字、Home/锁屏/Siri 键和旋转都不需要它。
+- 可选：[AXe](https://github.com/cameroncooke/AXe)（`brew install cameroncooke/axe/axe`），用于元素检查。触摸、手势、打字、Home/锁屏/Siri 键和旋转都不需要它。
 
 ## 安装
 
@@ -42,7 +42,7 @@ npm run install-plugin
 ## 已知限制
 
 - 实时画面、输入和旋转用到了模拟器未公开的接口，只在上面列出的版本上测试过，换一个 Xcode 版本可能失效；失效时插件会尽量退回 `simctl` 截图和 AXe 输入。
-- 打字发送的是美式键盘布局的按键，模拟器的硬件键盘布局为美式（默认）时输入结果与原文一致；该布局以外的字符交给 AXe 输入。
+- 美式键盘能打出的文字以美式布局的按键发送，这是模拟器默认的硬件键盘布局；如果把模拟器的硬件键盘布局改成别的，有些字母会不一样。其他文字（其他文字系统、emoji）会原样输入。
 - 真实模拟器需要 macOS；在其他系统上只能使用演示模式。
 
 ## 文档

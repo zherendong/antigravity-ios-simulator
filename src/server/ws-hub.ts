@@ -3,7 +3,7 @@ import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { DeviceInfo, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
-import { LEFT_SHIFT, resolveHidKey, textToKeyStrokes } from '../driver/hid-keys.js';
+import { LEFT_SHIFT, resolveHidKey, splitUtf8, textToKeyStrokes } from '../driver/hid-keys.js';
 import type { SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
@@ -572,12 +572,30 @@ export class SimulatorWsHub {
     return true;
   }
 
-  /** Types text that the US keyboard layout covers; other text (other scripts, emoji) is left to the driver. */
+  /**
+   * Types text: as key presses when the US keyboard layout covers all of it, so apps see real keys; otherwise
+   * as Unicode text (any script, emoji), with a Return key press for each line break.
+   */
   async typeDirect(udid: string, text: string): Promise<boolean> {
-    const strokes = textToKeyStrokes(text);
-    if (!strokes) return false;
     const session = await this.helperFor(udid, 'keyboard');
     if (!session) return false;
+    const strokes = textToKeyStrokes(text);
+    if (!strokes) {
+      let events = 0;
+      text.replace(/\r\n?/g, '\n').split('\n').forEach((line, index) => {
+        if (index > 0) {
+          session.key(40, true);  // Return
+          session.key(40, false);
+          events += 2;
+        }
+        for (const piece of splitUtf8(line, 200)) {
+          session.text(piece);
+          events++;
+        }
+      });
+      await sleep(events * KEY_GAP_MS + 30);
+      return true;
+    }
     let events = 0;
     for (const stroke of strokes) {
       if (stroke.shift) session.key(LEFT_SHIFT, true);

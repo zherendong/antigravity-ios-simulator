@@ -33161,6 +33161,7 @@ function startSimInput(binary, udid, callbacks = {}) {
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
+    text: (text) => write(`text ${Buffer.from(text, "utf8").toString("base64")}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
     stop() {
@@ -33632,6 +33633,23 @@ for (let i = 0; i < 26; i++) {
 for (const [usage, plain, shifted] of US_LAYOUT) {
   CHAR_TO_STROKE.set(plain, { usage, shift: false });
   if (shifted) CHAR_TO_STROKE.set(shifted, { usage, shift: true });
+}
+function splitUtf8(text, maxBytes) {
+  const pieces = [];
+  let current = "";
+  let size = 0;
+  for (const char of text) {
+    const charSize = Buffer.byteLength(char, "utf8");
+    if (size + charSize > maxBytes && current) {
+      pieces.push(current);
+      current = "";
+      size = 0;
+    }
+    current += char;
+    size += charSize;
+  }
+  if (current) pieces.push(current);
+  return pieces;
 }
 function textToKeyStrokes(text) {
   const strokes = [];
@@ -38726,12 +38744,30 @@ var SimulatorWsHub = class {
     sendDirect(route, "up", toX, toY);
     return true;
   }
-  /** Types text that the US keyboard layout covers; other text (other scripts, emoji) is left to the driver. */
+  /**
+   * Types text: as key presses when the US keyboard layout covers all of it, so apps see real keys; otherwise
+   * as Unicode text (any script, emoji), with a Return key press for each line break.
+   */
   async typeDirect(udid, text) {
-    const strokes = textToKeyStrokes(text);
-    if (!strokes) return false;
     const session = await this.helperFor(udid, "keyboard");
     if (!session) return false;
+    const strokes = textToKeyStrokes(text);
+    if (!strokes) {
+      let events2 = 0;
+      text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
+        if (index > 0) {
+          session.key(40, true);
+          session.key(40, false);
+          events2 += 2;
+        }
+        for (const piece of splitUtf8(line, 200)) {
+          session.text(piece);
+          events2++;
+        }
+      });
+      await sleep(events2 * KEY_GAP_MS + 30);
+      return true;
+    }
     let events = 0;
     for (const stroke of strokes) {
       if (stroke.shift) session.key(LEFT_SHIFT, true);

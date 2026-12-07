@@ -59,9 +59,28 @@ for (const [usage, plain, shifted] of US_LAYOUT) {
   if (shifted) CHAR_TO_STROKE.set(shifted, { usage, shift: true });
 }
 
+/** Splits text into pieces of at most maxBytes of UTF-8, never inside a character. */
+export function splitUtf8(text: string, maxBytes: number): string[] {
+  const pieces: string[] = [];
+  let current = '';
+  let size = 0;
+  for (const char of text) {
+    const charSize = Buffer.byteLength(char, 'utf8');
+    if (size + charSize > maxBytes && current) {
+      pieces.push(current);
+      current = '';
+      size = 0;
+    }
+    current += char;
+    size += charSize;
+  }
+  if (current) pieces.push(current);
+  return pieces;
+}
+
 /**
  * The key presses that type `text` on the US keyboard layout, or null when a character has no key there
- * (other scripts, emoji), in which case the text needs another input path.
+ * (other scripts, emoji), in which case the text is inserted as Unicode text instead.
  */
 export function textToKeyStrokes(text: string): KeyStroke[] | null {
   const strokes: KeyStroke[] = [];
