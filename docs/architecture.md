@@ -1,0 +1,64 @@
+# How it works
+
+## Parts
+
+```text
+Antigravity (or another MCP Apps host)
+  ├── agent chat  ── stdio MCP ──────────────┐
+  └── side pane   ── postMessage ────────────┤ (MCP tool calls, proxied by the host)
+                  ── ws://127.0.0.1:<port> ──┤ (video, touch, logs)
+                                             ▼
+                            scripts/launch.mjs (launcher)
+                                             │ stdio MCP
+                                             ▼
+                            dist/server/index.js (MCP server)
+                              ├── SimulatorWsHub: pane connections, video or image frames, touch, logs
+                              ├── sim-stream (macOS helper): screen buffer → H.264
+                              ├── sim-input (runs inside the simulator): touch, Home, rotation
+                              ├── InteractionCoordinator: keeps pane input and agent steps apart
+                              └── SimulatorBackend
+                                   ├── SimctlBackend: xcrun simctl only
+                                   ├── AxeBackend: adds AXe for input and the element tree
+                                   └── MockBackend: demo mode and tests
+```
+
+- **The pane** (`src/ui`, built into one file, `dist/ui/app.html`) is the MCP App view. It talks to the server through MCP tool calls proxied by the host (`app_*` tools, visible only to the app), and over a loopback WebSocket with a per-server token for live data.
+- **The agent tools** are `sim_device`, `sim_inspect`, `sim_interact` and `sim_capture`. Coordinates are logical points (pt) in the app's upright screen, the same space as the element tree.
+
+## Drivers
+
+- **`xcrun simctl`** (always available with Xcode): device lifecycle, app install and launch, deep links, appearance, status bar, location, screenshots and console logs.
+- **AXe** (optional): tap, swipe and keyboard input, hardware buttons, and the accessibility tree, through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
+
+## Live video
+
+`native/sim-stream` reads the simulator's screen buffer through CoreSimulator's screen API and encodes it with VideoToolbox (H.264 High profile, no B-frames, low-latency rate control). It encodes each frame the simulator draws as it arrives, up to 120 fps, and nothing while the screen is still. The pane decodes with WebCodecs `VideoDecoder` and draws each frame at its on-screen size with high-quality scaling.
+
+Measured on an iPhone 18 Pro Max simulator (Xcode 27, 1320×2868): encoded frames follow the simulator's own frame timing; a Chromium decoder kept up with app-launch bursts at 60–80 fps; decoded keyframes are about 47 dB PSNR from a lossless screenshot at 24 Mbps; the helper uses a few percent of one CPU core.
+
+Without the helper or a decoder, the pane shows `simctl` screenshot frames; when the host blocks the WebSocket, it polls frames over MCP.
+
+## Input
+
+`native/sim-input` is an iOS Simulator executable started with `xcrun simctl spawn`. Its entitlements (embedded in its `__TEXT,__entitlements` section) let it dispatch HID events through an admin event-system client:
+
+- **Touch**: a finger collection event attributed to the simulator's "CoreDevice touchscreen" service. An event takes well under a millisecond; AXe's finger-down takes about 300 ms. The service exists once the simulator's input daemon has served a CoreDevice input client, so until then the pane's gestures go through AXe, which wakes it.
+- **Home**: a consumer-page Menu key press attributed to the "CoreDevice mainScreenButtons" service. The other hardware buttons and the keyboard go through AXe.
+
+## Rotation
+
+`sim-input` sets the simulated device orientation with BackBoardServices (`BKSHIDServicesSetDeviceOrientationForAutomation`, allowed by the `com.apple.backboardd.setDeviceOrientation` entitlement) and reports both the device orientation (`BKSAccelerometer`) and the orientation of the app on screen (`FBSOrientationObserver`), including rotations made by other tools.
+
+The screen buffer keeps the panel's portrait layout in every orientation; an app that rotates draws its picture sideways into it. So the pane turns the whole device with an animation by the device orientation and shows the buffer inside it unchanged: an app that supports the orientation appears upright, and one that does not (such as the iPhone home screen) appears sideways, as on a real phone. The inspect overlay and annotations are drawn in the app's own orientation within the turned screen, pointer positions are mapped back through both turns, and saved screenshots are upright for the app. Touches reach the touchscreen in portrait panel coordinates.
+
+## Console logs
+
+Logs come from `log stream --style ndjson`. A line counts as an app's when its process runs from the simulator's `data/Containers/Bundle/Application` folder (apps installed on it and their extensions); the pane and the agent tools show only those by default, because an idle simulator logs thousands of lines a minute from iOS itself, including many harmless errors from services the simulator does not have.
+
+## Installation and updates
+
+Antigravity installs a plugin into a read-only folder and runs it as is, so the repository ships the built plugin: `dist/server/index.js` contains the server and all its dependencies, and `dist/ui/app.html` the pane. The two native helpers are compiled from `native/` on the user's Mac the first time a plugin version runs, into the plugin's writable data folder (`${PLUGIN_DATA}/bin`), and reused until their sources change. Until they are built, video and input use their fallbacks.
+
+Antigravity starts `scripts/launch.mjs`, a dependency-free launcher that runs the server as a child process and passes MCP messages between the two. It watches `dist/build-info.json`; when the build id changes (an update replaced the plugin folder, or a developer pulled or rebuilt), it lets requests in progress finish, stops the old server (which waits for its AXe processes to exit), starts the new one, replays the host's initialize handshake to it, and notifies the host that tools and resources may have changed. Messages that arrive meanwhile are queued. If the server exits unexpectedly, the launcher starts it again the same way. The host never sees the plugin's process exit.
+
+The pane reconnects to the new server's WebSocket on its own. Each build carries an id; when the server's differs from the pane's, the pane asks the user to reopen its tab to load the new interface.

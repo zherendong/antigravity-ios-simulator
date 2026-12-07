@@ -1,7 +1,8 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ios-simulator",
   "displayName": "iOS Simulator",
-  "description": "Interactive iOS Simulator workbench in the side pane (MCP App SEP-1865) with live screen streaming, DevTools element inspector, screenshot annotation, and compact agent tools.",
+  "description": "A live, interactive iOS Simulator in the side pane, with an element inspector, screenshot annotation, console logs, and agent tools.",
   "version": "0.1.0",
   "logo": "assets/logo.svg",
   "author": {
@@ -9,6 +10,15 @@
     "url": "https://github.com/zherendong"
   },
   "repository": "https://github.com/zherendong/antigravity-ios-simulator",
+  "homepage": "https://github.com/zherendong/antigravity-ios-simulator",
+  "license": "MIT",
+  "keywords": [
+    "ios",
+    "simulator",
+    "xcode",
+    "mobile",
+    "mcp-app"
+  ],
   "suggestedPrompts": [
     "Open the iOS Simulator panel and check my Xcode environment",
     "Inspect the current simulator screen UI hierarchy and verify button layout",

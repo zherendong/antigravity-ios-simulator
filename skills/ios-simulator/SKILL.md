@@ -21,5 +21,7 @@ Use the `ios-simulator` MCP server's 4 compact tools (`sim_device`, `sim_inspect
 4. **Stay Build-System Agnostic**:
    - This plugin intentionally does not wrap `xcodebuild`, Metro, or Flutter build commands.
    - Build apps using Xcode's `xcrun mcpbridge`, `xcodebuild`, `npx expo`, or `flutter`, then install/launch the resulting `.app` bundle or URL with `sim_device(action="install" | "launch" | "open_url")`.
-5. **Read Attached Context Resources**:
+5. **Read Logs From the App, Not iOS (`sim_capture`)**:
+   - `sim_capture(action="logs")` returns only apps installed on the simulator. Pass `includeSystem: true` only when the problem may be in iOS itself; system processes log thousands of lines a minute, mostly harmless errors.
+6. **Read Attached Context Resources**:
    - When the user attaches a context pill from the iOS Simulator side pane (element inspection, annotated screenshot, or recent logs), inspect the attached `sim://...` resource immediately via `read_resource`.
