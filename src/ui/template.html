@@ -258,6 +258,51 @@
       -webkit-mask-size: 100% 100%;
       mask-size: 100% 100%;
     }
+    /* Turning the device for a change of screen (a foldable opening or closing) is not animated: the fold is. */
+    .bezel.instant { transition: none; }
+    /* A foldable drawn half open (see fold-view.ts): the bezel's own picture gives way to two tilted halves. */
+    .bezel.folded { background-image: none !important; background-color: transparent !important; box-shadow: none !important; }
+    .bezel.folded > .screen-box { visibility: hidden; }
+    .fold-view { position: absolute; inset: 0; display: none; pointer-events: none; }
+    .fold-view.visible { display: block; }
+    .bezel.touchable .fold-view.visible { pointer-events: auto; cursor: var(--touch-cursor, pointer); }
+    .fold-half { position: absolute; overflow: hidden; backface-visibility: hidden; }
+    .fold-device {
+      position: absolute;
+      box-sizing: border-box;
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+    }
+    .fold-device.plain {
+      border-radius: 46px;
+      background-color: #141416;
+      box-shadow: 0 0 0 2px #52525b, 0 0 0 4px #18181b;
+    }
+    .fold-screen { position: absolute; overflow: hidden; border-radius: 34px; background: #0a0a0c; }
+    .fold-screen.shaped { border-radius: 0; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
+    .fold-screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .fold-shade { position: absolute; inset: 0; pointer-events: none; }
+    /* The hinge angle while a foldable is half open, above the toolbar. */
+    .hinge-slider {
+      position: absolute;
+      bottom: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 10px;
+      border-radius: 12px;
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, rgba(128,128,128,0.22));
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+      font-size: 11px;
+      color: var(--color-text-secondary, #6b7280);
+    }
+    .hinge-slider.visible { display: inline-flex; }
+    .hinge-slider input { width: 150px; }
+    .hinge-slider output { min-width: 30px; text-align: right; font-variant-numeric: tabular-nums; }
     .bezel.frameless {
       padding: 0;
       border-radius: 12px;
@@ -636,6 +681,12 @@
 
       <div id="toast" class="toast"></div>
 
+      <!-- A foldable's hinge angle while half open (see the fold controls in main.ts). -->
+      <div class="hinge-slider" id="hinge-slider" title="Hinge angle">
+        <input type="range" id="hinge-range" min="20" max="170" step="1" value="130" aria-label="Hinge angle" />
+        <output id="hinge-value">130°</output>
+      </div>
+
       <!-- Bottom Floating Toolbar -->
       <div class="floating-pill" id="floating-pill">
         <button class="icon-btn" id="pill-home" title="Home Button">⌂</button>
@@ -645,7 +696,7 @@
         <button class="icon-btn fold-btn" id="pill-fold-closed" title="Closed (cover screen)" style="display:none">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="1.5" width="6" height="11" rx="1.2"/></svg>
         </button>
-        <button class="icon-btn fold-btn" id="pill-fold-half" title="Half open (inner screen, hinge at 130°)" style="display:none">
+        <button class="icon-btn fold-btn" id="pill-fold-half" title="Half open (set the hinge angle with the slider)" style="display:none">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M7 11.5 1.8 6.6M7 11.5l5.2-4.9"/><path d="M1.5 12.5h11" stroke-dasharray="1.4 1.2"/></svg>
         </button>
         <button class="icon-btn fold-btn" id="pill-fold-open" title="Open (inner screen)" style="display:none">

@@ -13,6 +13,7 @@ import type {
   Appearance,
   DeviceInfo,
   FoldPosition,
+  FoldState,
   HardwareButton,
   Orientation,
   PrivateAppSnapshot,
@@ -26,8 +27,24 @@ import type { SimulatorWsHub } from './ws-hub.js';
 /** A foldable's positions as tool replies and recorded steps name them. */
 const FOLD_WORDS: Record<FoldPosition, string> = { closed: 'closed', half_open: 'half open', open: 'open' };
 
-function isFoldPosition(value: unknown): value is FoldPosition {
-  return value === 'closed' || value === 'half_open' || value === 'open';
+/**
+ * The hinge angle for a fold request: a position (half open at `angle`, 130 degrees unless given), or with no
+ * position, `angle` itself (0 to 180).
+ */
+export function foldDegrees(state: unknown, angle: unknown): number | null {
+  if (state === 'closed') return 0;
+  if (state === 'open') return 180;
+  if (state !== 'half_open' && state !== undefined) return null;
+  if (angle === undefined || angle === null || angle === '') return state === 'half_open' ? 130 : null;
+  const degrees = Number(angle);
+  if (!Number.isFinite(degrees)) return null;
+  return state === 'half_open' ? (degrees > 0 && degrees < 180 ? degrees : null) : degrees >= 0 && degrees <= 180 ? degrees : null;
+}
+
+/** A fold's result as a sentence: position, hinge angle and the screen lit. */
+function describeFold(name: string, fold: FoldState): string {
+  const angle = fold.position === 'half_open' ? ` (hinge at ${Math.round(fold.hinge)} degrees)` : '';
+  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen lit.`;
 }
 
 export const APP_URI = 'ui://ios-simulator/app.html';
@@ -127,7 +144,11 @@ const MODEL_TOOLS = [
         x: { type: 'number', description: 'Logical X point (tap, or the center of a pinch).' },
         y: { type: 'number', description: 'Logical Y point (tap, or the center of a pinch).' },
         scale: { type: 'number', description: 'Pinch: final finger distance over the starting one (2 zooms in, 0.5 zooms out).' },
-        angle: { type: 'number', description: 'Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0.' },
+        angle: {
+          type: 'number',
+          description:
+            'Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0. Fold with state "half_open": the hinge angle, 1-179 degrees (default 130).',
+        },
         identifier: { type: 'string', description: 'Tap element matching accessibility identifier.' },
         label: { type: 'string', description: 'Tap element matching accessibility label.' },
         fromX: { type: 'number' },
@@ -154,7 +175,7 @@ const MODEL_TOOLS = [
           type: 'string',
           enum: ['closed', 'half_open', 'open'],
           description:
-            'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen; half_open (the hinge at 130 degrees) and open show the inner screen.',
+            'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), where the inner screen is lit once it is past about 120.',
         },
         udid: { type: 'string' },
       },
@@ -192,8 +213,8 @@ const APP_ONLY_TOOLS = [
   {
     name: 'app_device_frame',
     title: 'Get Device Frame',
-    description: "App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape.",
-    inputSchema: { type: 'object', properties: { udid: { type: 'string' } }, required: ['udid'] },
+    description: "App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape (screen \"inner\": a foldable's inner screen).",
+    inputSchema: { type: 'object', properties: { udid: { type: 'string' }, screen: { type: 'string', enum: ['cover', 'inner'] } }, required: ['udid'] },
     _meta: { ui: { visibility: ['app'] } },
   },
   {
@@ -562,7 +583,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const snapshot = await buildPublicSnapshot(action === 'open');
         const dev = snapshot.activeDevice;
         const summary = dev
-          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, folded ${dev.fold}` : ''}), backend=${snapshot.capabilities.label}.`
+          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === 'half_open' ? ` at ${Math.round(dev.fold.hinge)} degrees` : ''}, ${dev.fold.screen} screen lit` : ''}), backend=${snapshot.capabilities.label}.`
           : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} — ${snapshot.env.message}`;
         return {
           content: [{ type: 'text', text: summary }],
@@ -798,13 +819,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       if (action === 'fold') {
-        const want = isFoldPosition(args.state) ? args.state : null;
-        if (!want) throw new Error('action="fold" needs state: "closed", "half_open" or "open".');
-        const result = await hub.fold(udid, want);
+        const degrees = foldDegrees(args.state, args.angle);
+        if (degrees === null) throw new Error('action="fold" needs state: "closed", "open" or "half_open" (with angle 1-179, default 130).');
+        const result = await hub.fold(udid, degrees);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager.refreshDevices();
         hub.broadcastJson({ type: 'state_changed' });
-        if (result === want) await manager.waitForSettledTree(udid);
+        await manager.waitForSettledTree(udid);
         const device = manager.getActiveDevice();
         const short = device ? Math.min(device.screenPoints.width, device.screenPoints.height) : 0;
         const long = device ? Math.max(device.screenPoints.width, device.screenPoints.height) : 0;
@@ -817,7 +838,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
           content: [
             {
               type: 'text',
-              text: result === want ? `Folded ${target.name} ${FOLD_WORDS[want]}.${size}` : `Asked to fold ${target.name} ${FOLD_WORDS[want]}, but it is ${FOLD_WORDS[result]}.`,
+              text: `${describeFold(target.name, result)}${size}`,
             },
           ],
         };
@@ -890,7 +911,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     }
 
     if (name === 'app_device_frame') {
-      const frame = await manager.deviceFrame(String(args.udid));
+      const frame = await manager.deviceFrame(String(args.udid), args.screen === 'inner' ? 'inner' : 'cover');
       return { content: [{ type: 'text', text: frame ? 'ok' : 'no-frame' }], structuredContent: { frame } };
     }
 
@@ -1065,10 +1086,12 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         if (onScreen === null) await backend.setOrientation(target.udid, next);
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
       } else if (action === 'fold') {
-        if (!isFoldPosition(payload.state)) throw new Error('A fold needs state: "closed", "half_open" or "open".');
-        const result = await hub.fold(target.udid, payload.state);
+        const degrees = foldDegrees(payload.state, payload.angle);
+        if (degrees === null) throw new Error('A fold needs state: "closed", "open" or "half_open", or an angle.');
+        // A slider being dragged sends quick moves; the last one, on release, waits for the screen.
+        const result = await hub.fold(target.udid, degrees, payload.quick === true);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        manager.coordinator.recordHumanStep({ kind: 'fold', summary: `Folded ${FOLD_WORDS[result]}` });
+        if (payload.quick !== true) manager.coordinator.recordHumanStep({ kind: 'fold', summary: describeFold('It', result) });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
         await backend.setAppearance(target.udid, appearance);

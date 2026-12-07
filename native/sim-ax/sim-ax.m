@@ -17,7 +17,7 @@
 // Usage: sim-ax --udid <UDID> [--developer-dir <dir>]
 //        sim-ax --device-types [--developer-dir <dir>]
 //        sim-ax --render-pdf <in.pdf> <scale> <out.png>
-//        sim-ax --render-chrome <chrome dir> <screen width pt> <screen height pt> <scale> <out.png>
+//        sim-ax --render-chrome <chrome dir> <screen width pt> <screen height pt> <scale> <out.png> [quarter turns]
 //
 // With --render-pdf it draws the first page of a PDF (Xcode's device frame artwork is vector PDF) at scale times its
 // size into a PNG and prints {"width":W,"height":H,"pageWidth":PW,"pageHeight":PH}.
@@ -25,7 +25,9 @@
 // With --render-chrome it draws a device's frame from Xcode's DeviceKit chrome (<chrome dir> is a .devicechrome
 // bundle's Contents/Resources, described by its chrome.json) around a screen of the given size, the way the
 // Simulator draws it: the composite picture when the chrome has one drawn for this screen size, otherwise the nine
-// pieces (corners at their size, edges stretched), with the hardware buttons beneath the frame. It prints
+// pieces (corners at their size, edges stretched), with the hardware buttons beneath the frame. For a screen the
+// system shows turned (a foldable's inner screen: quarter turns clockwise), the button artwork, drawn for the turned
+// view, is turned back. It prints
 // {"width","height","screenX","screenY","screenWidth","screenHeight"} in points; the PNG is scale times that size.
 //
 // With --device-types it prints one line, {"deviceTypes":[{"identifier","name","family","width","height","scale"}]},
@@ -350,14 +352,32 @@ static void drawPdf(CGContextRef context, CGPDFDocumentRef document, CGRect rect
   CGContextRestoreGState(context);
 }
 
+// Draws a PDF page into rect turned by quarter turns counter-clockwise as seen. A foldable's inner-screen artwork
+// draws its buttons as they look once the system has turned the screen a quarter clockwise; drawn turned back here,
+// they come out right when the pane turns the whole frame.
+static void drawPdfTurned(CGContextRef context, CGPDFDocumentRef document, CGRect rect, int turns) {
+  turns = ((turns % 4) + 4) % 4;
+  if (turns == 0) {
+    drawPdf(context, document, rect);
+    return;
+  }
+  CGContextSaveGState(context);
+  CGContextTranslateCTM(context, CGRectGetMidX(rect), CGRectGetMidY(rect));
+  CGContextRotateCTM(context, -turns * M_PI_2);  // y points down in this context, so a negative angle turns counter-clockwise
+  CGSize size = turns % 2 ? CGSizeMake(rect.size.height, rect.size.width) : rect.size;
+  drawPdf(context, document, CGRectMake(-size.width / 2, -size.height / 2, size.width, size.height));
+  CGContextRestoreGState(context);
+}
+
 // A chrome input is placed against one edge of the device ("anchor"); along that edge it is measured from the start
 // ("leading"), the end ("trailing") or the middle ("center"). Its offset moves it into the device: a side button
 // shows only the part that stands out of the frame.
-static void drawButtons(CGContextRef context, NSString *dir, NSArray *inputs, CGRect device, BOOL onTop) {
+static void drawButtons(CGContextRef context, NSString *dir, NSArray *inputs, CGRect device, BOOL onTop, int turns) {
   for (NSDictionary *input in inputs) {
     if ([input[@"onTop"] boolValue] != onTop) continue;
     CGPDFDocumentRef button = openPdf(dir, input[@"image"]);
     CGSize size = pdfSize(button);
+    if (turns % 2) size = CGSizeMake(size.height, size.width);
     NSDictionary *offset = input[@"offsets"][@"normal"];
     double ox = [offset[@"x"] doubleValue], oy = [offset[@"y"] doubleValue];
     NSString *anchor = input[@"anchor"], *align = input[@"align"];
@@ -375,12 +395,12 @@ static void drawButtons(CGContextRef context, NSString *dir, NSArray *inputs, CG
     else if ([anchor isEqualToString:@"bottom"]) rect = CGRectMake(along, CGRectGetMaxY(device) + oy, size.width, size.height);
     else if ([anchor isEqualToString:@"right"]) rect = CGRectMake(CGRectGetMaxX(device) + ox, along, size.width, size.height);
     else if ([anchor isEqualToString:@"left"]) rect = CGRectMake(CGRectGetMinX(device) + ox - size.width, along, size.width, size.height);
-    if (!CGRectIsNull(rect)) drawPdf(context, button, rect);
+    if (!CGRectIsNull(rect)) drawPdfTurned(context, button, rect, turns);
     if (button) CGPDFDocumentRelease(button);
   }
 }
 
-static int renderChrome(NSString *dir, double screenWidth, double screenHeight, double scale, NSString *output) {
+static int renderChrome(NSString *dir, double screenWidth, double screenHeight, double scale, NSString *output, int turns) {
   NSDictionary *chrome = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"chrome.json"]] ?: [NSData data] options:0 error:nil];
   NSDictionary *images = chrome[@"images"], *sizing = images[@"sizing"];
   if (![images isKindOfClass:NSDictionary.class] || ![sizing isKindOfClass:NSDictionary.class] || !(scale > 0)) {
@@ -401,7 +421,7 @@ static int renderChrome(NSString *dir, double screenWidth, double screenHeight, 
   // Buttons beneath the frame first (the frame covers the part inside the device), then the frame, then the ones
   // drawn on top of it (a Home button).
   NSArray *inputs = [chrome[@"inputs"] isKindOfClass:NSArray.class] ? chrome[@"inputs"] : @[];
-  drawButtons(context, dir, inputs, device, NO);
+  drawButtons(context, dir, inputs, device, NO, turns);
   CGPDFDocumentRef composite = openPdf(dir, images[@"composite"]);
   CGSize compositeSize = pdfSize(composite);
   BOOL compositeFits = compositeSize.width > 0 && fabs(compositeSize.width / compositeSize.height - device.size.width / device.size.height) < 0.01 * device.size.width / device.size.height;
@@ -424,7 +444,7 @@ static int renderChrome(NSString *dir, double screenWidth, double screenHeight, 
     for (int i = 0; i < 8; i++) if (pieces[i]) CGPDFDocumentRelease(pieces[i]);
   }
   if (composite) CGPDFDocumentRelease(composite);
-  drawButtons(context, dir, inputs, device, YES);
+  drawButtons(context, dir, inputs, device, YES, turns);
 
   CGImageRef image = CGBitmapContextCreateImage(context);
   CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:output], CFSTR("public.png"), 1, NULL);
@@ -443,7 +463,9 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
     if (argc == 5 && !strcmp(argv[1], "--render-pdf")) return renderPdf(@(argv[2]), atof(argv[3]), @(argv[4]));
-    if (argc == 7 && !strcmp(argv[1], "--render-chrome")) return renderChrome(@(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]), @(argv[6]));
+    if ((argc == 7 || argc == 8) && !strcmp(argv[1], "--render-chrome")) {
+      return renderChrome(@(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]), @(argv[6]), argc == 8 ? atoi(argv[7]) : 0);
+    }
     NSString *udid = nil;
     BOOL listDeviceTypes = NO;
     NSString *developerDir = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"] ?: @"/Applications/Xcode.app/Contents/Developer";

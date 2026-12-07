@@ -1,5 +1,5 @@
 import { clockwiseDegrees, fromPanelRect, isLandscape, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
-import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FoldPosition, FramePayload } from '../shared/types.js';
+import { foldPositionAt, type AxNode, type BackendCapabilities, type DeviceFrame, type DeviceInfo, type EnvStatus, type FoldScreen, type FoldState, type FramePayload } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -10,7 +10,8 @@ import type {
 import type { NativeHelperPaths } from './native-helpers.js';
 import { renderDeviceFrame } from './device-frames.js';
 import { isUnloadedApp, SimAxError, startSimAx, type DeviceTypeScreen, type SimAxSession, type SimAxTree } from './sim-ax.js';
-import { foldPositionOf, startSimInput, type FoldDisplay, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
+import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
+import { chromeFolder, maskFile, readScreens, type SimScreen } from './devicectl.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
@@ -39,9 +40,9 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
-  /** A foldable's display in use, as the in-simulator helper reports it; its size replaces the cover screen's. */
-  private foldDisplays = new Map<string, FoldDisplay>();
-  /** A foldable's hinge angle as the in-simulator helper last reported it; it tells half open from open. */
+  /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
+  private foldScreens = new Map<string, { cover: SimScreen; inner: SimScreen; lit: FoldScreen }>();
+  /** A foldable's hinge angle: the one last asked for, or else as the in-simulator helper reads it. */
   private foldHinges = new Map<string, number>();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
   private booting = new Set<string>();
@@ -203,7 +204,7 @@ export class BackendManager {
 
   /** The application element covers the whole screen; one not anchored at the origin is not used. */
   private recordScreen(udid: string, root: AxNode): void {
-    if (this.foldDisplay(udid) === 'inner') return;  // an open foldable's tree root still has the cover screen's size
+    if (this.foldScreen(udid) === 'inner') return;  // an open foldable's tree root still has the cover screen's size
     const { x, y, width, height } = root.frame;
     if (x !== 0 || y !== 0 || width <= 0 || height <= 0) return;
     const measured = { width: Math.min(width, height), height: Math.max(width, height) };
@@ -222,66 +223,113 @@ export class BackendManager {
     this.frameCacheDir = dir;
   }
 
-  /** The device's frame drawn from Xcode's artwork for its model, or null without the helper or the artwork. */
-  async deviceFrame(udid: string): Promise<DeviceFrame | null> {
+  /**
+   * The device's frame drawn from Xcode's artwork, or null without the helper or the artwork: the model's frame, or
+   * for `inner`, the frame of a foldable's inner screen (drawn around its panel, which the system turns a quarter).
+   */
+  async deviceFrame(udid: string, screen: FoldScreen = 'cover'): Promise<DeviceFrame | null> {
     const device = this.devicesCache.find((d) => d.udid === udid);
     const type = device?.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
     if (this.demoMode || !type || !this.nativeHelpers.simAx || !this.frameCacheDir) return null;
-    return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
+    if (screen === 'cover') return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
+    const inner = this.foldScreens.get(udid)?.inner;
+    if (!inner) return null;
+    const inPoints = (pixels: number) => Math.round(pixels / inner.scale);
+    return renderDeviceFrame(
+      this.nativeHelpers.simAx,
+      {
+        screenPoints: { width: inPoints(inner.pixels.width), height: inPoints(inner.pixels.height), scale: inner.scale },
+        family: type.family,
+        chromePath: chromeFolder(inner.chromeIdentifier),
+        screenMaskPath: maskFile(inner.maskIdentifier, type.screenMaskPath),
+        quarterTurns: inner.quarterTurns,
+      },
+      this.frameCacheDir,
+    );
+  }
+
+  /** Reads a booted simulator's screens with devicectl (overridden in tests). */
+  protected readScreens(udid: string): Promise<SimScreen[] | null> {
+    return readScreens(udid, this.env.developerDir);
   }
 
   /**
-   * Records a foldable's display in use (from its in-simulator helper); returns true when it changed. While it is
-   * open the device's screen is the inner one.
+   * Reads which of a foldable's screens is lit and records it; resolves to true when the screen in use changed.
+   * The lit screen is in use. While both or neither are lit (switching, or asleep) the hinge decides near its ends,
+   * and in between the screen in use stays as it was. Other devices (one screen) change nothing.
    */
-  setFoldDisplay(udid: string, display: FoldDisplay): boolean {
-    const changed = this.foldDisplays.get(udid)?.name !== display.name;
-    this.foldDisplays.set(udid, display);
+  async refreshFoldScreens(udid: string): Promise<boolean> {
+    const screens = await this.readScreens(udid);
+    const cover = screens?.find((s) => s.primary);
+    const inner = screens?.find((s) => !s.primary);
+    if (!cover || !inner) return false;
+    const before = this.foldScreens.get(udid)?.lit;
+    const hinge = this.foldHinges.get(udid);
+    const lit: FoldScreen =
+      cover.lit !== inner.lit
+        ? inner.lit
+          ? 'inner'
+          : 'cover'
+        : hinge !== undefined && hinge <= 10
+          ? 'cover'
+          : hinge !== undefined && hinge >= 120
+            ? 'inner'
+            : (before ?? 'cover');
+    this.foldScreens.set(udid, { cover, inner, lit });
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) {
-      if (changed && display.name === 'cover') {
+      if (before !== lit && lit === 'cover') {
         // Back to the cover screen: the model's own screen, as when listed.
         const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
         if (type) device.screenPoints = { ...type.screenPoints };
       }
       this.applyFold(device);
     }
-    return changed;
+    return before !== lit;
   }
 
-  /** Records a foldable's hinge angle; returns true when its position (closed, half open or open) changed. */
+  /** Records a foldable's hinge angle; returns true when it moved by a degree or more. */
   setFoldHinge(udid: string, degrees: number): boolean {
-    const before = this.foldPosition(udid);
+    const before = this.foldHinges.get(udid);
     this.foldHinges.set(udid, degrees);
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) this.applyFold(device);
-    return this.foldPosition(udid) !== before;
+    return before === undefined || Math.abs(before - degrees) >= 1;
   }
 
-  /** The display a foldable uses now (`cover` for any other device). */
-  foldDisplay(udid: string): 'cover' | 'inner' {
-    return this.foldDisplays.get(udid)?.name ?? 'cover';
+  /** How the system turns a foldable's inner screen, as a UIKit orientation (null before its screens are read). */
+  innerScreenTurn(udid: string): UIKitOrientation | null {
+    const turns = this.foldScreens.get(udid)?.inner.quarterTurns;
+    return turns === undefined ? null : ([1, 4, 2, 3] as const)[turns];
   }
 
-  /** A foldable's position, or null before its helper has reported the display in use (or for another device). */
-  foldPosition(udid: string): FoldPosition | null {
-    const display = this.foldDisplays.get(udid);
-    return display ? foldPositionOf(display.name, this.foldHinges.get(udid) ?? null) : null;
+  /** The screen a foldable uses now (`cover` for any other device). */
+  foldScreen(udid: string): FoldScreen {
+    return this.foldScreens.get(udid)?.lit ?? 'cover';
+  }
+
+  /** A foldable's position, hinge angle and lit screen, or null before its screens have been read (or for another device). */
+  foldState(udid: string): FoldState | null {
+    const screens = this.foldScreens.get(udid);
+    if (!screens) return null;
+    const hinge = this.foldHinges.get(udid) ?? (screens.lit === 'inner' ? 180 : 0);
+    return { position: foldPositionAt(hinge), hinge, screen: screens.lit };
   }
 
   private applyFold(device: DeviceInfo): void {
     if (device.state !== 'Booted') {
-      this.foldDisplays.delete(device.udid);
+      this.foldScreens.delete(device.udid);
       this.foldHinges.delete(device.udid);
       return;
     }
-    const display = this.foldDisplays.get(device.udid);
-    if (!display) return;
-    device.fold = foldPositionOf(display.name, this.foldHinges.get(device.udid) ?? null);
-    if (display.name === 'inner') {
-      const scale = device.screenPoints.scale || 1;
-      const width = Math.round(Math.min(display.width, display.height) / scale);
-      const height = Math.round(Math.max(display.width, display.height) / scale);
+    const state = this.foldState(device.udid);
+    const screens = this.foldScreens.get(device.udid);
+    if (!state || !screens) return;
+    device.fold = state;
+    if (state.screen === 'inner') {
+      const { pixels, scale } = screens.inner;
+      const width = Math.round(Math.min(pixels.width, pixels.height) / scale);
+      const height = Math.round(Math.max(pixels.width, pixels.height) / scale);
       device.screenPoints = { width, height, scale };
     }
   }
@@ -342,7 +390,7 @@ export class BackendManager {
     if (!device) return root;
     const orientation = this.liveOrientations.get(udid) ?? null;
     const turn = process === 'SpringBoard' && orientation !== null && orientation !== 1;
-    if (!turn && this.foldDisplay(udid) !== 'inner') return root;
+    if (!turn && this.foldScreen(udid) !== 'inner') return root;
     const short = Math.min(device.screenPoints.width, device.screenPoints.height);
     const long = Math.max(device.screenPoints.width, device.screenPoints.height);
     const panel = { width: short, height: long };
@@ -384,7 +432,7 @@ export class BackendManager {
     const reader = onScreen ? this.treeReaderFor(udid) : null;
     if (reader && onScreen) {
       try {
-        return await reader.screenshot(clockwiseDegrees(onScreen), undefined, this.foldDisplay(udid) === 'inner');
+        return await reader.screenshot(clockwiseDegrees(onScreen), undefined, this.foldScreen(udid) === 'inner');
       } catch {}  // simctl below
     }
     return this.activeBackend.screenshot(udid);
@@ -485,7 +533,7 @@ export class BackendManager {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldDisplay(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldScreen(this.activeUdid));
   }
 
   /**

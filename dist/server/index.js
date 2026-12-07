@@ -261,10 +261,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path6) {
-  if (!path6)
+function getElementAtPath(obj, path7) {
+  if (!path7)
     return obj;
-  return path6.reduce((acc, key) => acc?.[key], obj);
+  return path7.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -523,11 +523,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path6, issues) {
+function prefixIssues(path7, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path6);
+    iss.path.unshift(path7);
     return iss;
   });
 }
@@ -1060,16 +1060,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path6 = []) => {
+  const processError = (error63, path7 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path7, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
       } else {
-        const fullpath = [...path6, ...issue2.path];
+        const fullpath = [...path7, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -1108,17 +1108,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path6 = []) => {
+  const processError = (error63, path7 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path7, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
       } else {
-        const fullpath = [...path6, ...issue2.path];
+        const fullpath = [...path7, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -1157,8 +1157,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path6 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path6) {
+  const path7 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path7) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -19190,13 +19190,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path6 = ref.slice(1).split("/").filter(Boolean);
-  if (path6.length === 0) {
+  const path7 = ref.slice(1).split("/").filter(Boolean);
+  if (path7.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path6[0] === defsKey) {
-    const key = path6[1] === void 0 ? void 0 : decodeJSONPointerSegment(path6[1]);
+  if (path7[0] === defsKey) {
+    const key = path7[1] === void 0 ? void 0 : decodeJSONPointerSegment(path7[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -23683,8 +23683,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path6) {
-      let input2 = path6;
+    function removeDotSegments(path7) {
+      let input2 = path7;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -23758,11 +23758,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path6) {
-      if (path6 === "" || path6[0] === "/") {
-        return removeDotSegments(path6);
+    function removeDotSegmentsRelative(path7) {
+      if (path7 === "" || path7[0] === "/") {
+        return removeDotSegments(path7);
       }
-      const segments = path6.split("/");
+      const segments = path7.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -24125,8 +24125,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
+        const path7 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path7 && path7 !== "/" ? path7 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -27663,12 +27663,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs8, exportName) {
+    function addFormats(ajv, list, fs9, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs8[f2]);
+        ajv.addFormat(f2, fs9[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -31422,8 +31422,8 @@ var require_websocket_server = __commonJS({
 });
 
 // src/server/index.ts
-import fs7 from "node:fs";
-import path5 from "node:path";
+import fs8 from "node:fs";
+import path6 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
@@ -33092,6 +33092,11 @@ function fromPanelRect(rect, orientation, panel) {
   }
 }
 
+// src/shared/types.ts
+function foldPositionAt(hinge) {
+  return hinge <= 2 ? "closed" : hinge >= 178 ? "open" : "half_open";
+}
+
 // src/driver/device-frames.ts
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -33108,21 +33113,22 @@ function dataUrl(file2) {
 async function renderOnce(binary, type, cacheDir) {
   if (!type.chromePath) return null;
   const { width, height } = type.screenPoints;
-  const key = crypto.createHash("sha256").update(`${binary}|${type.chromePath}|${type.screenMaskPath ?? ""}|${width}x${height}`).digest("hex").slice(0, 16);
+  const turns = type.quarterTurns ?? 0;
+  const key = crypto.createHash("sha256").update(`${binary}|${type.chromePath}|${type.screenMaskPath ?? ""}|${width}x${height}|${turns}`).digest("hex").slice(0, 16);
   fs.mkdirSync(cacheDir, { recursive: true });
   const frameFile = path.join(cacheDir, `${key}.png`);
   const layoutFile = path.join(cacheDir, `${key}.json`);
-  const maskFile = path.join(cacheDir, `${key}-mask.png`);
+  const maskFile2 = path.join(cacheDir, `${key}-mask.png`);
   if (!fs.existsSync(frameFile) || !fs.existsSync(layoutFile)) {
     const scale = Math.min(MAX_SCALE, MAX_PIXELS / (height + 300));
-    const { stdout } = await execFileAsync(binary, ["--render-chrome", type.chromePath, String(width), String(height), scale.toFixed(3), frameFile], { timeout: 2e4 });
+    const { stdout } = await execFileAsync(binary, ["--render-chrome", type.chromePath, String(width), String(height), scale.toFixed(3), frameFile, String(turns)], { timeout: 2e4 });
     const layout2 = JSON.parse(stdout.trim().split("\n").pop() ?? "{}");
     if (typeof layout2.width !== "number" || typeof layout2.screenX !== "number") return null;
     fs.writeFileSync(layoutFile, JSON.stringify(layout2));
   }
-  if (type.screenMaskPath && !fs.existsSync(maskFile)) {
+  if (type.screenMaskPath && !fs.existsSync(maskFile2)) {
     const scale = Math.min(MAX_SCALE, MAX_PIXELS / height);
-    await execFileAsync(binary, ["--render-pdf", type.screenMaskPath, scale.toFixed(3), maskFile], { timeout: 2e4 }).catch(() => {
+    await execFileAsync(binary, ["--render-pdf", type.screenMaskPath, scale.toFixed(3), maskFile2], { timeout: 2e4 }).catch(() => {
     });
   }
   const layout = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
@@ -33134,11 +33140,11 @@ async function renderOnce(binary, type, cacheDir) {
     screenY: layout.screenY,
     screenWidth: layout.screenWidth,
     screenHeight: layout.screenHeight,
-    screenMask: fs.existsSync(maskFile) ? dataUrl(maskFile) : void 0
+    screenMask: fs.existsSync(maskFile2) ? dataUrl(maskFile2) : void 0
   };
 }
 function renderDeviceFrame(binary, type, cacheDir) {
-  const key = `${binary}|${type.chromePath}|${type.screenPoints.width}x${type.screenPoints.height}`;
+  const key = `${binary}|${type.chromePath}|${type.screenPoints.width}x${type.screenPoints.height}|${type.quarterTurns ?? 0}`;
   let frame = rendered.get(key);
   if (!frame) {
     frame = renderOnce(binary, type, cacheDir).catch(() => null);
@@ -33306,11 +33312,6 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
 
 // src/driver/sim-input.ts
 import { spawn as spawn2 } from "node:child_process";
-var FOLD_HINGE_DEGREES = { closed: 0, half_open: 130, open: 180 };
-function foldPositionOf(display, hinge) {
-  if (display === "cover") return "closed";
-  return hinge !== null && hinge <= (FOLD_HINGE_DEGREES.half_open + FOLD_HINGE_DEGREES.open) / 2 ? "half_open" : "open";
-}
 var SimInputStatusParser = class {
   constructor(onStatus) {
     this.onStatus = onStatus;
@@ -33325,11 +33326,6 @@ var SimInputStatusParser = class {
       const service = /^(touchscreen|keyboard|buttons|accessibility|fold) (yes|no)$/.exec(trimmed);
       if (service) {
         this.onStatus({ kind: service[1], ready: service[2] === "yes" });
-        continue;
-      }
-      const display = /^display (cover|inner) (\d+)x(\d+)$/.exec(trimmed);
-      if (display) {
-        this.onStatus({ kind: "display", display: { name: display[1], width: Number(display[2]), height: Number(display[3]) } });
         continue;
       }
       const hinge = /^hinge (\d+(?:\.\d+)?)$/.exec(trimmed);
@@ -33348,19 +33344,13 @@ function startSimInput(binary, udid, callbacks = {}) {
   const ready = { touchscreen: false, keyboard: false, buttons: false };
   let appAccessibility = null;
   let foldReady = false;
-  let foldDisplay = null;
+  let screenInUse = "cover";
   let hinge = null;
   let screen = null;
   let device = null;
   let ended = false;
   let stderrTail = "";
   const parser = new SimInputStatusParser((status) => {
-    if (status.kind === "display") {
-      const changed = foldDisplay?.name !== status.display.name;
-      foldDisplay = status.display;
-      if (changed && !ended) callbacks.onDisplay?.(status.display);
-      return;
-    }
     if (status.kind === "hinge") {
       hinge = status.degrees;
       if (!ended) callbacks.onHinge?.(status.degrees);
@@ -33415,9 +33405,6 @@ function startSimInput(binary, udid, callbacks = {}) {
     get foldReady() {
       return foldReady && !ended;
     },
-    get display() {
-      return ended ? null : foldDisplay;
-    },
     get hinge() {
       return ended ? null : hinge;
     },
@@ -33437,6 +33424,11 @@ function startSimInput(binary, udid, callbacks = {}) {
     orientDevice: (to) => write(`orient ${to}`),
     enableAppAccessibility: () => write("accessibility on"),
     setHinge: (degrees, ms) => write(`hinge ${Math.round(Math.max(0, Math.min(180, degrees)))}${ms !== void 0 ? ` ${Math.round(ms)}` : ""}`),
+    useScreen: (screen2) => {
+      if (screen2 === screenInUse) return;
+      screenInUse = screen2;
+      write(`screen ${screen2}`);
+    },
     stop() {
       if (ended) return;
       ended = true;
@@ -33450,6 +33442,58 @@ function startSimInput(binary, udid, callbacks = {}) {
       }
     }
   };
+}
+
+// src/driver/devicectl.ts
+import { execFile as execFile3 } from "node:child_process";
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile3);
+var TURNS = { rot0: 0, rot90: 1, rot180: 2, rot270: 3 };
+function parseScreens(json2) {
+  const displays = json2?.result?.displays;
+  if (!Array.isArray(displays)) return [];
+  const screens = [];
+  for (const d2 of displays) {
+    if (!d2 || typeof d2 !== "object" || !d2.type || typeof d2.type !== "object" || !("integrated" in d2.type)) continue;
+    const [width, height] = Array.isArray(d2.nativeSize) ? d2.nativeSize.map(Number) : [0, 0];
+    const scale = Number(d2.pointScale);
+    if (!(width > 0) || !(height > 0) || !(scale > 0) || typeof d2.name !== "string") continue;
+    screens.push({
+      name: d2.name,
+      primary: d2.primary === true,
+      lit: d2.backlightState === "activeOn",
+      quarterTurns: TURNS[String(d2.currentOrientation)] ?? 0,
+      pixels: { width, height },
+      scale,
+      chromeIdentifier: typeof d2.chromeIdentifier === "string" ? d2.chromeIdentifier : void 0,
+      maskIdentifier: typeof d2.framebufferMaskIdentifier === "string" ? d2.framebufferMaskIdentifier : void 0
+    });
+  }
+  return screens.sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+async function readScreens(udid, developerDir) {
+  try {
+    const { stdout } = await execFileAsync3("xcrun", ["devicectl", "device", "info", "displays", "--device", udid, "-q", "-j", "-"], {
+      timeout: 1e4,
+      maxBuffer: 1024 * 1024,
+      env: developerDir ? { ...process.env, DEVELOPER_DIR: developerDir } : process.env
+    });
+    return parseScreens(JSON.parse(stdout));
+  } catch {
+    return null;
+  }
+}
+function chromeFolder(identifier) {
+  if (!identifier) return void 0;
+  const dir = `/Library/Developer/DeviceKit/Chrome/${identifier.split(".").pop()}.devicechrome/Contents/Resources`;
+  return fs2.existsSync(path2.join(dir, "chrome.json")) ? dir : void 0;
+}
+function maskFile(identifier, mainScreenMask) {
+  if (!identifier || !mainScreenMask) return void 0;
+  const file2 = path2.join(path2.dirname(mainScreenMask), `${identifier}.pdf`);
+  return fs2.existsSync(file2) ? file2 : void 0;
 }
 
 // src/driver/sim-stream.ts
@@ -33936,12 +33980,12 @@ function textToKeyStrokes(text) {
 }
 
 // src/driver/simctl-backend.ts
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
-import { execFile as execFile3, spawn as spawn5 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
-var execFileAsync3 = promisify3(execFile3);
+import path3 from "node:path";
+import { execFile as execFile4, spawn as spawn5 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+var execFileAsync4 = promisify4(execFile4);
 function inferScreenPoints(deviceTypeIdentifier, fallbackName = "") {
   const key = (deviceTypeIdentifier || fallbackName).toLowerCase().replace(/^com\.apple\.coresimulator\.simdevicetype\./, "").replace(/[-_]/g, " ");
   if (key.includes("ipad")) {
@@ -34062,7 +34106,7 @@ var SimctlBackend = class {
   appearances = /* @__PURE__ */ new Map();
   shotSeq = 0;
   async runSimctl(args, timeout = 2e4) {
-    const { stdout } = await execFileAsync3("xcrun", ["simctl", ...args], {
+    const { stdout } = await execFileAsync4("xcrun", ["simctl", ...args], {
       timeout,
       maxBuffer: 25 * 1024 * 1024,
       encoding: "utf8"
@@ -34076,13 +34120,13 @@ var SimctlBackend = class {
    */
   async captureScreenshotFile(udid, type, timeout = 1e4) {
     const ext = type === "jpeg" ? "jpg" : "png";
-    const tmpFile = path2.join(os.tmpdir(), `agy-sim-shot-${process.pid}-${++this.shotSeq}.${ext}`);
+    const tmpFile = path3.join(os.tmpdir(), `agy-sim-shot-${process.pid}-${++this.shotSeq}.${ext}`);
     try {
       await this.runSimctl(["io", udid, "screenshot", `--type=${type}`, tmpFile], timeout);
-      return fs2.readFileSync(tmpFile);
+      return fs3.readFileSync(tmpFile);
     } finally {
       try {
-        fs2.unlinkSync(tmpFile);
+        fs3.unlinkSync(tmpFile);
       } catch {
       }
     }
@@ -34612,7 +34656,7 @@ var AxeBackend = class extends SimctlBackend {
 };
 
 // src/driver/env-check.ts
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import { execFileSync } from "node:child_process";
 function parseSimctlRuntimes(jsonText) {
   try {
@@ -34767,7 +34811,7 @@ function tryExec(bin, args, timeout = 3500) {
   const res = tryExecWithStderr(bin, args, timeout);
   return res.ok ? res.stdout : null;
 }
-function findXcodeApp(selectedDeveloperDir, exists = fs3.existsSync, readdir = fs3.readdirSync) {
+function findXcodeApp(selectedDeveloperDir, exists = fs4.existsSync, readdir = fs4.readdirSync) {
   if (selectedDeveloperDir) {
     const m2 = selectedDeveloperDir.match(/^(\/.*?\.app)\/Contents\/Developer\/?$/);
     if (m2 && exists(m2[1])) return m2[1];
@@ -34789,7 +34833,7 @@ function findAxeBinary() {
   const fromPath = tryExec("which", ["axe"], 1500);
   if (fromPath) return fromPath;
   for (const p2 of ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"]) {
-    if (fs3.existsSync(p2)) return p2;
+    if (fs4.existsSync(p2)) return p2;
   }
   return null;
 }
@@ -35235,9 +35279,9 @@ var BackendManager = class {
   activeUdid = null;
   devicesCache = [];
   logHandle = null;
-  /** A foldable's display in use, as the in-simulator helper reports it; its size replaces the cover screen's. */
-  foldDisplays = /* @__PURE__ */ new Map();
-  /** A foldable's hinge angle as the in-simulator helper last reported it; it tells half open from open. */
+  /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
+  foldScreens = /* @__PURE__ */ new Map();
+  /** A foldable's hinge angle: the one last asked for, or else as the in-simulator helper reads it. */
   foldHinges = /* @__PURE__ */ new Map();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
   booting = /* @__PURE__ */ new Set();
@@ -35389,7 +35433,7 @@ var BackendManager = class {
   }
   /** The application element covers the whole screen; one not anchored at the origin is not used. */
   recordScreen(udid, root) {
-    if (this.foldDisplay(udid) === "inner") return;
+    if (this.foldScreen(udid) === "inner") return;
     const { x, y, width, height } = root.frame;
     if (x !== 0 || y !== 0 || width <= 0 || height <= 0) return;
     const measured = { width: Math.min(width, height), height: Math.max(width, height) };
@@ -35405,60 +35449,96 @@ var BackendManager = class {
   setFrameCacheDir(dir) {
     this.frameCacheDir = dir;
   }
-  /** The device's frame drawn from Xcode's artwork for its model, or null without the helper or the artwork. */
-  async deviceFrame(udid) {
+  /**
+   * The device's frame drawn from Xcode's artwork, or null without the helper or the artwork: the model's frame, or
+   * for `inner`, the frame of a foldable's inner screen (drawn around its panel, which the system turns a quarter).
+   */
+  async deviceFrame(udid, screen = "cover") {
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     const type = device?.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : void 0;
     if (this.demoMode || !type || !this.nativeHelpers.simAx || !this.frameCacheDir) return null;
-    return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
+    if (screen === "cover") return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
+    const inner = this.foldScreens.get(udid)?.inner;
+    if (!inner) return null;
+    const inPoints = (pixels) => Math.round(pixels / inner.scale);
+    return renderDeviceFrame(
+      this.nativeHelpers.simAx,
+      {
+        screenPoints: { width: inPoints(inner.pixels.width), height: inPoints(inner.pixels.height), scale: inner.scale },
+        family: type.family,
+        chromePath: chromeFolder(inner.chromeIdentifier),
+        screenMaskPath: maskFile(inner.maskIdentifier, type.screenMaskPath),
+        quarterTurns: inner.quarterTurns
+      },
+      this.frameCacheDir
+    );
+  }
+  /** Reads a booted simulator's screens with devicectl (overridden in tests). */
+  readScreens(udid) {
+    return readScreens(udid, this.env.developerDir);
   }
   /**
-   * Records a foldable's display in use (from its in-simulator helper); returns true when it changed. While it is
-   * open the device's screen is the inner one.
+   * Reads which of a foldable's screens is lit and records it; resolves to true when the screen in use changed.
+   * The lit screen is in use. While both or neither are lit (switching, or asleep) the hinge decides near its ends,
+   * and in between the screen in use stays as it was. Other devices (one screen) change nothing.
    */
-  setFoldDisplay(udid, display) {
-    const changed = this.foldDisplays.get(udid)?.name !== display.name;
-    this.foldDisplays.set(udid, display);
+  async refreshFoldScreens(udid) {
+    const screens = await this.readScreens(udid);
+    const cover = screens?.find((s) => s.primary);
+    const inner = screens?.find((s) => !s.primary);
+    if (!cover || !inner) return false;
+    const before = this.foldScreens.get(udid)?.lit;
+    const hinge = this.foldHinges.get(udid);
+    const lit = cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : hinge !== void 0 && hinge <= 10 ? "cover" : hinge !== void 0 && hinge >= 120 ? "inner" : before ?? "cover";
+    this.foldScreens.set(udid, { cover, inner, lit });
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) {
-      if (changed && display.name === "cover") {
+      if (before !== lit && lit === "cover") {
         const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : void 0;
         if (type) device.screenPoints = { ...type.screenPoints };
       }
       this.applyFold(device);
     }
-    return changed;
+    return before !== lit;
   }
-  /** Records a foldable's hinge angle; returns true when its position (closed, half open or open) changed. */
+  /** Records a foldable's hinge angle; returns true when it moved by a degree or more. */
   setFoldHinge(udid, degrees) {
-    const before = this.foldPosition(udid);
+    const before = this.foldHinges.get(udid);
     this.foldHinges.set(udid, degrees);
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) this.applyFold(device);
-    return this.foldPosition(udid) !== before;
+    return before === void 0 || Math.abs(before - degrees) >= 1;
   }
-  /** The display a foldable uses now (`cover` for any other device). */
-  foldDisplay(udid) {
-    return this.foldDisplays.get(udid)?.name ?? "cover";
+  /** How the system turns a foldable's inner screen, as a UIKit orientation (null before its screens are read). */
+  innerScreenTurn(udid) {
+    const turns = this.foldScreens.get(udid)?.inner.quarterTurns;
+    return turns === void 0 ? null : [1, 4, 2, 3][turns];
   }
-  /** A foldable's position, or null before its helper has reported the display in use (or for another device). */
-  foldPosition(udid) {
-    const display = this.foldDisplays.get(udid);
-    return display ? foldPositionOf(display.name, this.foldHinges.get(udid) ?? null) : null;
+  /** The screen a foldable uses now (`cover` for any other device). */
+  foldScreen(udid) {
+    return this.foldScreens.get(udid)?.lit ?? "cover";
+  }
+  /** A foldable's position, hinge angle and lit screen, or null before its screens have been read (or for another device). */
+  foldState(udid) {
+    const screens = this.foldScreens.get(udid);
+    if (!screens) return null;
+    const hinge = this.foldHinges.get(udid) ?? (screens.lit === "inner" ? 180 : 0);
+    return { position: foldPositionAt(hinge), hinge, screen: screens.lit };
   }
   applyFold(device) {
     if (device.state !== "Booted") {
-      this.foldDisplays.delete(device.udid);
+      this.foldScreens.delete(device.udid);
       this.foldHinges.delete(device.udid);
       return;
     }
-    const display = this.foldDisplays.get(device.udid);
-    if (!display) return;
-    device.fold = foldPositionOf(display.name, this.foldHinges.get(device.udid) ?? null);
-    if (display.name === "inner") {
-      const scale = device.screenPoints.scale || 1;
-      const width = Math.round(Math.min(display.width, display.height) / scale);
-      const height = Math.round(Math.max(display.width, display.height) / scale);
+    const state = this.foldState(device.udid);
+    const screens = this.foldScreens.get(device.udid);
+    if (!state || !screens) return;
+    device.fold = state;
+    if (state.screen === "inner") {
+      const { pixels, scale } = screens.inner;
+      const width = Math.round(Math.min(pixels.width, pixels.height) / scale);
+      const height = Math.round(Math.max(pixels.width, pixels.height) / scale);
       device.screenPoints = { width, height, scale };
     }
   }
@@ -35514,7 +35594,7 @@ var BackendManager = class {
     if (!device) return root;
     const orientation = this.liveOrientations.get(udid) ?? null;
     const turn = process3 === "SpringBoard" && orientation !== null && orientation !== 1;
-    if (!turn && this.foldDisplay(udid) !== "inner") return root;
+    if (!turn && this.foldScreen(udid) !== "inner") return root;
     const short = Math.min(device.screenPoints.width, device.screenPoints.height);
     const long = Math.max(device.screenPoints.width, device.screenPoints.height);
     const panel = { width: short, height: long };
@@ -35554,7 +35634,7 @@ var BackendManager = class {
     const reader = onScreen ? this.treeReaderFor(udid) : null;
     if (reader && onScreen) {
       try {
-        return await reader.screenshot(clockwiseDegrees(onScreen), void 0, this.foldDisplay(udid) === "inner");
+        return await reader.screenshot(clockwiseDegrees(onScreen), void 0, this.foldScreen(udid) === "inner");
       } catch {
       }
     }
@@ -35639,7 +35719,7 @@ var BackendManager = class {
     if (this.demoMode || this.env.state !== "ready" || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldDisplay(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldScreen(this.activeUdid));
   }
   /**
    * Starts the in-simulator input helper for the active simulator, or returns null when it is not available
@@ -35666,22 +35746,22 @@ var BackendManager = class {
 };
 
 // src/driver/native-helpers.ts
-import { execFile as execFile4 } from "node:child_process";
+import { execFile as execFile5 } from "node:child_process";
 import crypto2 from "node:crypto";
-import fs4 from "node:fs";
-import path3 from "node:path";
+import fs5 from "node:fs";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify as promisify4 } from "node:util";
-var execFileAsync4 = promisify4(execFile4);
+import { promisify as promisify5 } from "node:util";
+var execFileAsync5 = promisify5(execFile5);
 function pluginRoot() {
-  return path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  return path4.resolve(path4.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 function recipes(root) {
   const arch = process.arch === "x64" ? "x86_64" : "arm64";
-  const stream = path3.join(root, "native", "sim-stream", "sim-stream.m");
-  const input2 = path3.join(root, "native", "sim-input", "sim-input.m");
-  const entitlements = path3.join(root, "native", "sim-input", "entitlements.plist");
-  const ax = path3.join(root, "native", "sim-ax", "sim-ax.m");
+  const stream = path4.join(root, "native", "sim-stream", "sim-stream.m");
+  const input2 = path4.join(root, "native", "sim-input", "sim-input.m");
+  const entitlements = path4.join(root, "native", "sim-input", "entitlements.plist");
+  const ax = path4.join(root, "native", "sim-ax", "sim-ax.m");
   return [
     {
       name: "sim-stream",
@@ -35756,35 +35836,35 @@ function recipes(root) {
 }
 function recipeHash(recipe, root) {
   const hash2 = crypto2.createHash("sha256");
-  for (const file2 of recipe.sources) hash2.update(fs4.readFileSync(file2));
+  for (const file2 of recipe.sources) hash2.update(fs5.readFileSync(file2));
   hash2.update(JSON.stringify(recipe.compile("OUT").map((arg) => arg.split(root).join("ROOT"))));
   return hash2.digest("hex").slice(0, 16);
 }
 async function buildOne(recipe, root, binDir) {
   const folder = `${recipe.name}-${recipeHash(recipe, root)}`;
-  const finalPath = path3.join(binDir, folder, recipe.name);
-  if (fs4.existsSync(finalPath)) return { path: finalPath, folder };
-  const temp = path3.join(binDir, `.${folder}-${process.pid}-${Date.now()}`);
-  fs4.mkdirSync(temp, { recursive: true });
+  const finalPath = path4.join(binDir, folder, recipe.name);
+  if (fs5.existsSync(finalPath)) return { path: finalPath, folder };
+  const temp = path4.join(binDir, `.${folder}-${process.pid}-${Date.now()}`);
+  fs5.mkdirSync(temp, { recursive: true });
   try {
-    const output2 = path3.join(temp, recipe.name);
-    await execFileAsync4("xcrun", recipe.compile(output2), { timeout: 12e4 });
-    if (recipe.sign) await execFileAsync4("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
+    const output2 = path4.join(temp, recipe.name);
+    await execFileAsync5("xcrun", recipe.compile(output2), { timeout: 12e4 });
+    if (recipe.sign) await execFileAsync5("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
     try {
-      fs4.renameSync(temp, path3.join(binDir, folder));
+      fs5.renameSync(temp, path4.join(binDir, folder));
     } catch (err) {
-      if (!fs4.existsSync(finalPath)) throw err;
+      if (!fs5.existsSync(finalPath)) throw err;
     }
     return { path: finalPath, folder };
   } finally {
-    fs4.rmSync(temp, { recursive: true, force: true });
+    fs5.rmSync(temp, { recursive: true, force: true });
   }
 }
 async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
   const result = { simStream: null, simInput: null, simAx: null, errors: [] };
   if (process.platform !== "darwin") return result;
-  const binDir = path3.join(dataDir, "bin");
-  fs4.mkdirSync(binDir, { recursive: true });
+  const binDir = path4.join(dataDir, "bin");
+  fs5.mkdirSync(binDir, { recursive: true });
   const keep = /* @__PURE__ */ new Set();
   for (const recipe of recipes(root)) {
     try {
@@ -35797,19 +35877,19 @@ async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
       result.errors.push(`${recipe.name}: ${String(err?.stderr || err?.message || err).trim().slice(0, 2e3)}`);
     }
   }
-  for (const entry of fs4.readdirSync(binDir)) {
-    const full = path3.join(binDir, entry);
-    const leftover = entry.startsWith(".") && Date.now() - fs4.statSync(full).mtimeMs > 10 * 6e4;
-    if (!entry.startsWith(".") && !keep.has(entry) || leftover) fs4.rmSync(full, { recursive: true, force: true });
+  for (const entry of fs5.readdirSync(binDir)) {
+    const full = path4.join(binDir, entry);
+    const leftover = entry.startsWith(".") && Date.now() - fs5.statSync(full).mtimeMs > 10 * 6e4;
+    if (!entry.startsWith(".") && !keep.has(entry) || leftover) fs5.rmSync(full, { recursive: true, force: true });
   }
   return result;
 }
 
 // src/server/store.ts
 import crypto3 from "node:crypto";
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import os2 from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 var ARTIFACT_FILE_RE = /^(screenshots|annotations|logs)-([a-z0-9-]+)\.([a-z0-9]+)$/i;
 function extToMime(ext) {
   switch (ext.toLowerCase()) {
@@ -35838,12 +35918,12 @@ var PluginStore = class {
   maxArtifacts;
   saveSeq = 0;
   constructor(dataDir, maxArtifacts = 20) {
-    this.dataDir = dataDir || process.env.PLUGIN_DATA || path4.join(os2.tmpdir(), "antigravity-ios-simulator");
-    this.prefsPath = path4.join(this.dataDir, "prefs.json");
-    this.capturesDir = path4.join(this.dataDir, "captures");
+    this.dataDir = dataDir || process.env.PLUGIN_DATA || path5.join(os2.tmpdir(), "antigravity-ios-simulator");
+    this.prefsPath = path5.join(this.dataDir, "prefs.json");
+    this.capturesDir = path5.join(this.dataDir, "captures");
     this.maxArtifacts = maxArtifacts;
-    fs5.mkdirSync(this.capturesDir, { recursive: true });
-    this.capturesRealDir = fs5.realpathSync(this.capturesDir);
+    fs6.mkdirSync(this.capturesDir, { recursive: true });
+    this.capturesRealDir = fs6.realpathSync(this.capturesDir);
     this.enforceRetention();
   }
   /**
@@ -35854,7 +35934,7 @@ var PluginStore = class {
   scanRegularArtifacts() {
     let names;
     try {
-      names = fs5.readdirSync(this.capturesDir);
+      names = fs6.readdirSync(this.capturesDir);
     } catch {
       return [];
     }
@@ -35862,12 +35942,12 @@ var PluginStore = class {
     for (const name of names) {
       const m2 = name.match(ARTIFACT_FILE_RE);
       if (!m2) continue;
-      const filePath = path4.join(this.capturesDir, name);
+      const filePath = path5.join(this.capturesDir, name);
       try {
-        const st = fs5.lstatSync(filePath);
+        const st = fs6.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) continue;
-        const real = fs5.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path4.sep}`)) continue;
+        const real = fs6.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path5.sep}`)) continue;
         const kind = m2[1].toLowerCase();
         const id = m2[2];
         const ext = m2[3].toLowerCase();
@@ -35894,7 +35974,7 @@ var PluginStore = class {
     for (let i = 0; i < items.length && excess > 0; i++) {
       if (protectedFilePath && items[i].filePath === protectedFilePath) continue;
       try {
-        fs5.unlinkSync(items[i].filePath);
+        fs6.unlinkSync(items[i].filePath);
         excess--;
       } catch {
       }
@@ -35902,8 +35982,8 @@ var PluginStore = class {
   }
   loadPrefs() {
     try {
-      if (fs5.existsSync(this.prefsPath)) {
-        return JSON.parse(fs5.readFileSync(this.prefsPath, "utf8"));
+      if (fs6.existsSync(this.prefsPath)) {
+        return JSON.parse(fs6.readFileSync(this.prefsPath, "utf8"));
       }
     } catch {
     }
@@ -35912,8 +35992,8 @@ var PluginStore = class {
   savePrefs(patch) {
     const merged = { ...this.loadPrefs(), ...patch };
     try {
-      fs5.mkdirSync(this.dataDir, { recursive: true });
-      fs5.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
+      fs6.mkdirSync(this.dataDir, { recursive: true });
+      fs6.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
     } catch {
     }
     return merged;
@@ -35926,9 +36006,9 @@ var PluginStore = class {
     const randPart = crypto3.randomBytes(2).toString("hex");
     const id = `${tsPart}-${seqPart}-${randPart}`;
     const filename = `${kind}-${id}.${ext}`;
-    const filePath = path4.join(this.capturesDir, filename);
-    fs5.writeFileSync(filePath, data);
-    const realSaved = fs5.realpathSync(filePath);
+    const filePath = path5.join(this.capturesDir, filename);
+    fs6.writeFileSync(filePath, data);
+    const realSaved = fs6.realpathSync(filePath);
     this.enforceRetention(realSaved);
     return {
       id,
@@ -35945,31 +36025,31 @@ var PluginStore = class {
     const kind = m2[1].toLowerCase();
     const id = m2[2];
     const ext = m2[3].toLowerCase();
-    const filePath = path4.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
-    const noFollow = fs5.constants.O_NOFOLLOW ?? 0;
-    const nonBlock = fs5.constants.O_NONBLOCK ?? 0;
+    const filePath = path5.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
+    const noFollow = fs6.constants.O_NOFOLLOW ?? 0;
+    const nonBlock = fs6.constants.O_NONBLOCK ?? 0;
     if (noFollow === 0) {
       try {
-        const st = fs5.lstatSync(filePath);
+        const st = fs6.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) return null;
-        const real = fs5.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path4.sep}`)) return null;
+        const real = fs6.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path5.sep}`)) return null;
       } catch {
         return null;
       }
     }
     let fd = null;
     try {
-      fd = fs5.openSync(filePath, fs5.constants.O_RDONLY | noFollow | nonBlock);
-      const st = fs5.fstatSync(fd);
+      fd = fs6.openSync(filePath, fs6.constants.O_RDONLY | noFollow | nonBlock);
+      const st = fs6.fstatSync(fd);
       if (!st.isFile()) return null;
-      return { mimeType: extToMime(ext), data: fs5.readFileSync(fd) };
+      return { mimeType: extToMime(ext), data: fs6.readFileSync(fd) };
     } catch {
       return null;
     } finally {
       if (fd !== null) {
         try {
-          fs5.closeSync(fd);
+          fs6.closeSync(fd);
         } catch {
         }
       }
@@ -35981,7 +36061,7 @@ var PluginStore = class {
 };
 
 // src/server/tools.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 
 // node_modules/zod/v4/mini/parse.js
 init_core2();
@@ -37953,10 +38033,10 @@ function deepestHit(node2, x, y, ancestors) {
   if (children.length === 0 && parent && parent.frame.width > 0 && parent.frame.height > 0 && !frameContains(parent, x, y)) {
     return null;
   }
-  const path6 = [...ancestors, node2];
+  const path7 = [...ancestors, node2];
   let containerHit = null;
   for (let i = children.length - 1; i >= 0; i--) {
-    const hit = deepestHit(children[i], x, y, path6);
+    const hit = deepestHit(children[i], x, y, path7);
     if (!hit) continue;
     if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
     containerHit ??= hit;
@@ -38004,8 +38084,18 @@ function findAxNodeByQuery(root, query) {
 
 // src/server/tools.ts
 var FOLD_WORDS = { closed: "closed", half_open: "half open", open: "open" };
-function isFoldPosition(value) {
-  return value === "closed" || value === "half_open" || value === "open";
+function foldDegrees(state, angle) {
+  if (state === "closed") return 0;
+  if (state === "open") return 180;
+  if (state !== "half_open" && state !== void 0) return null;
+  if (angle === void 0 || angle === null || angle === "") return state === "half_open" ? 130 : null;
+  const degrees = Number(angle);
+  if (!Number.isFinite(degrees)) return null;
+  return state === "half_open" ? degrees > 0 && degrees < 180 ? degrees : null : degrees >= 0 && degrees <= 180 ? degrees : null;
+}
+function describeFold(name, fold) {
+  const angle = fold.position === "half_open" ? ` (hinge at ${Math.round(fold.hinge)} degrees)` : "";
+  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen lit.`;
 }
 var APP_URI = "ui://ios-simulator/app.html";
 var STATE_URI = "sim://state";
@@ -38091,7 +38181,10 @@ var MODEL_TOOLS = [
         x: { type: "number", description: "Logical X point (tap, or the center of a pinch)." },
         y: { type: "number", description: "Logical Y point (tap, or the center of a pinch)." },
         scale: { type: "number", description: "Pinch: final finger distance over the starting one (2 zooms in, 0.5 zooms out)." },
-        angle: { type: "number", description: "Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0." },
+        angle: {
+          type: "number",
+          description: 'Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0. Fold with state "half_open": the hinge angle, 1-179 degrees (default 130).'
+        },
         identifier: { type: "string", description: "Tap element matching accessibility identifier." },
         label: { type: "string", description: "Tap element matching accessibility label." },
         fromX: { type: "number" },
@@ -38117,7 +38210,7 @@ var MODEL_TOOLS = [
         state: {
           type: "string",
           enum: ["closed", "half_open", "open"],
-          description: 'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen; half_open (the hinge at 130 degrees) and open show the inner screen.'
+          description: 'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), where the inner screen is lit once it is past about 120.'
         },
         udid: { type: "string" }
       },
@@ -38152,8 +38245,8 @@ var APP_ONLY_TOOLS = [
   {
     name: "app_device_frame",
     title: "Get Device Frame",
-    description: "App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape.",
-    inputSchema: { type: "object", properties: { udid: { type: "string" } }, required: ["udid"] },
+    description: `App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape (screen "inner": a foldable's inner screen).`,
+    inputSchema: { type: "object", properties: { udid: { type: "string" }, screen: { type: "string", enum: ["cover", "inner"] } }, required: ["udid"] },
     _meta: { ui: { visibility: ["app"] } }
   },
   {
@@ -38398,7 +38491,7 @@ function createIosSimulatorMcpServer(deps) {
   server2.setRequestHandler(ReadResourceRequestSchema, async (req) => {
     const { uri } = req.params;
     if (uri === APP_URI) {
-      const html = fs6.readFileSync(htmlPath2, "utf8");
+      const html = fs7.readFileSync(htmlPath2, "utf8");
       return {
         contents: [
           {
@@ -38480,7 +38573,7 @@ function createIosSimulatorMcpServer(deps) {
         }
         const snapshot = await buildPublicSnapshot(action === "open");
         const dev = snapshot.activeDevice;
-        const summary = dev ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) \u2014 screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, folded ${dev.fold}` : ""}), backend=${snapshot.capabilities.label}.` : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} \u2014 ${snapshot.env.message}`;
+        const summary = dev ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) \u2014 screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === "half_open" ? ` at ${Math.round(dev.fold.hinge)} degrees` : ""}, ${dev.fold.screen} screen lit` : ""}), backend=${snapshot.capabilities.label}.` : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} \u2014 ${snapshot.env.message}`;
         return {
           content: [{ type: "text", text: summary }],
           structuredContent: snapshot
@@ -38683,13 +38776,13 @@ function createIosSimulatorMcpServer(deps) {
         return { content: [{ type: "text", text: `Pressed hardware button "${btn}".` }] };
       }
       if (action === "fold") {
-        const want = isFoldPosition(args.state) ? args.state : null;
-        if (!want) throw new Error('action="fold" needs state: "closed", "half_open" or "open".');
-        const result = await hub2.fold(udid, want);
+        const degrees = foldDegrees(args.state, args.angle);
+        if (degrees === null) throw new Error('action="fold" needs state: "closed", "open" or "half_open" (with angle 1-179, default 130).');
+        const result = await hub2.fold(udid, degrees);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager2.refreshDevices();
         hub2.broadcastJson({ type: "state_changed" });
-        if (result === want) await manager2.waitForSettledTree(udid);
+        await manager2.waitForSettledTree(udid);
         const device = manager2.getActiveDevice();
         const short = device ? Math.min(device.screenPoints.width, device.screenPoints.height) : 0;
         const long = device ? Math.max(device.screenPoints.width, device.screenPoints.height) : 0;
@@ -38698,7 +38791,7 @@ function createIosSimulatorMcpServer(deps) {
           content: [
             {
               type: "text",
-              text: result === want ? `Folded ${target.name} ${FOLD_WORDS[want]}.${size}` : `Asked to fold ${target.name} ${FOLD_WORDS[want]}, but it is ${FOLD_WORDS[result]}.`
+              text: `${describeFold(target.name, result)}${size}`
             }
           ]
         };
@@ -38748,7 +38841,7 @@ function createIosSimulatorMcpServer(deps) {
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
     if (name === "app_device_frame") {
-      const frame = await manager2.deviceFrame(String(args.udid));
+      const frame = await manager2.deviceFrame(String(args.udid), args.screen === "inner" ? "inner" : "cover");
       return { content: [{ type: "text", text: frame ? "ok" : "no-frame" }], structuredContent: { frame } };
     }
     if (name === "app_select_device") {
@@ -38904,10 +38997,11 @@ function createIosSimulatorMcpServer(deps) {
         if (onScreen === null) await backend.setOrientation(target.udid, next);
         manager2.coordinator.recordHumanStep({ kind: "rotate", summary: `Rotated to ${next}` });
       } else if (action === "fold") {
-        if (!isFoldPosition(payload.state)) throw new Error('A fold needs state: "closed", "half_open" or "open".');
-        const result = await hub2.fold(target.udid, payload.state);
+        const degrees = foldDegrees(payload.state, payload.angle);
+        if (degrees === null) throw new Error('A fold needs state: "closed", "open" or "half_open", or an angle.');
+        const result = await hub2.fold(target.udid, degrees, payload.quick === true);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        manager2.coordinator.recordHumanStep({ kind: "fold", summary: `Folded ${FOLD_WORDS[result]}` });
+        if (payload.quick !== true) manager2.coordinator.recordHumanStep({ kind: "fold", summary: describeFold("It", result) });
       } else if (action === "appearance") {
         const appearance = payload.appearance === "light" ? "light" : "dark";
         await backend.setAppearance(target.udid, appearance);
@@ -38990,6 +39084,11 @@ var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var HELPER_READY_MS = 2e3;
 var HELPER_READY_NO_FALLBACK_MS = 12e3;
 var KEY_GAP_MS = 8;
+var FOLD_SWEEP_MS = 500;
+var FOLD_WAIT_MS = 2500;
+var HINGE_SETTLE_MS = 3e3;
+var SCREEN_CHECK_MS = 3e3;
+var SCREEN_FAST_MS = 250;
 var ROTATE_WAIT_MS = 2500;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
@@ -39045,6 +39144,13 @@ var SimulatorWsHub = class {
   videoFailedUdid = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   simInput = null;
+  /** The hinge angle last asked for per simulator, and until when its own (trailing) readings are ignored. */
+  hingeAsked = /* @__PURE__ */ new Map();
+  /** Re-reads which of the active foldable's screens is lit while its helper runs (see watchScreens). */
+  screenWatch = null;
+  screenWatchUdid = null;
+  screenFastUntil = 0;
+  screenCheck = null;
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   lastOrientation = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
@@ -39522,6 +39628,7 @@ var SimulatorWsHub = class {
     const holdMs = button === "siri" ? 1e3 : 50;
     session.pressButton(button, holdMs);
     await sleep(holdMs + 30);
+    if (session.foldReady) this.watchScreens(udid, 3e3);
     return true;
   }
   /**
@@ -39577,27 +39684,98 @@ var SimulatorWsHub = class {
         if (screen) this.manager.setLiveOrientation(udid, screen);
         this.reportOrientation(udid, device2, screen);
       },
-      onDisplay: (display) => {
-        if (this.simInput !== session) return;
-        if (this.manager.setFoldDisplay(udid, display)) {
-          if (this.manager.getActiveUdid() === udid) this.restartVideo();
-          this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
-          this.broadcastJson({ type: "state_changed" });
-        }
-      },
       onHinge: (degrees) => {
         if (this.simInput !== session) return;
-        if (this.manager.setFoldHinge(udid, degrees)) this.broadcastJson({ type: "state_changed" });
+        const asked = this.hingeAsked.get(udid);
+        if (asked && Date.now() < asked.until) return;
+        this.noteHinge(udid, degrees);
+        this.watchScreens(udid, 2e3);
       }
     });
     this.simInput = session;
+    this.watchScreens(udid, 5e3);
+  }
+  /** Records a hinge angle and tells the panes: each move as a hinge message, a new position as a state change. */
+  noteHinge(udid, degrees) {
+    const before = this.manager.foldState(udid)?.position;
+    if (!this.manager.setFoldHinge(udid, degrees)) return;
+    this.broadcastJson({ type: "hinge", udid, degrees });
+    if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: "state_changed" });
   }
   /**
-   * Tells the panes how the device and the app on screen are turned. An open foldable is held the way its inner
-   * screen's content is turned (it reports no device orientation of its own), so the pane turns the whole device.
+   * Re-reads which of a foldable's screens is lit and makes touches go to it; when it changed, restarts the video on
+   * it and tells the panes. Concurrent callers share one read.
+   */
+  checkScreens(udid) {
+    if (this.screenCheck) return this.screenCheck;
+    this.screenCheck = (async () => {
+      try {
+        const changed = await this.manager.refreshFoldScreens(udid);
+        const session = this.simInput?.udid === udid ? this.simInput : null;
+        if (!session || this.manager.getActiveUdid() !== udid) return;
+        session.useScreen(this.manager.foldScreen(udid));
+        if (!changed) return;
+        this.restartVideo();
+        this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
+        this.broadcastJson({ type: "state_changed" });
+      } catch {
+      } finally {
+        this.screenCheck = null;
+      }
+    })();
+    return this.screenCheck;
+  }
+  /**
+   * While the helper runs for a foldable, re-reads its lit screen every few seconds (sleep, wake and other tools can
+   * switch it), and quickly for `fastMs` after something that may switch it.
+   */
+  watchScreens(udid, fastMs = 0) {
+    this.screenFastUntil = Math.max(this.screenFastUntil, Date.now() + fastMs);
+    if (this.screenWatch && this.screenWatchUdid === udid) return;
+    this.stopScreenWatch();
+    this.screenWatchUdid = udid;
+    let lastCheck = 0;
+    this.screenWatch = setInterval(() => {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return this.stopScreenWatch();
+      const now = Date.now();
+      if (!session.foldReady || now >= this.screenFastUntil && now - lastCheck < SCREEN_CHECK_MS) return;
+      lastCheck = now;
+      void this.checkScreens(udid);
+    }, SCREEN_FAST_MS);
+    this.screenWatch.unref?.();
+  }
+  stopScreenWatch() {
+    if (this.screenWatch) clearInterval(this.screenWatch);
+    this.screenWatch = null;
+    this.screenWatchUdid = null;
+  }
+  /** Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment) or `ms` pass. */
+  async waitForScreen(udid, wanted, ms) {
+    const deadline = Date.now() + ms;
+    let last = this.manager.foldScreen(udid);
+    let held = 0;
+    while (Date.now() < deadline) {
+      await sleep(SCREEN_FAST_MS);
+      await this.checkScreens(udid);
+      const now = this.manager.foldScreen(udid);
+      if (wanted) {
+        if (now === wanted) return;
+      } else if (now === last) {
+        if (++held >= 4) return;
+      } else {
+        last = now;
+        held = 0;
+      }
+    }
+  }
+  /**
+   * Tells the panes how the device and the app on screen are turned. While a foldable's inner screen is lit, the
+   * device is drawn the way the system turns that screen (a quarter on the iPhone Duo, so it is landscape with the
+   * hinge upright); it reports no device orientation of its own.
    */
   reportOrientation(udid, device, screen) {
-    const held = this.manager.foldDisplay(udid) === "inner" ? screen : device;
+    const held = this.manager.foldScreen(udid) === "inner" ? this.manager.innerScreenTurn(udid) ?? screen : device;
     this.lastOrientation = { udid, device: held, screen };
     this.broadcastJson({ type: "orientation", ...this.lastOrientation });
   }
@@ -39608,21 +39786,39 @@ var SimulatorWsHub = class {
     if (this.clients.size > 0) this.ensureFrameStream();
   }
   /**
-   * Folds the active foldable to `position` through the in-simulator helper and resolves, once the helper reports
-   * that position (or after 3 s), to the position it ends in; null when the simulator does not fold or the helper is
-   * not available.
+   * Folds the active foldable to `degrees` (0 closed, 180 open) through the in-simulator helper and resolves to its
+   * state once the screen to expect is lit (or after a few seconds); null when the simulator does not fold or the
+   * helper is not available. `quick` (a slider being dragged) only moves the hinge.
    */
-  async fold(udid, position) {
+  async fold(udid, degrees, quick = false) {
     const session = await this.helperFor(udid, "touchscreen");
     if (!session || !session.foldReady) return null;
-    session.setHinge(FOLD_HINGE_DEGREES[position], 500);
-    const deadline = Date.now() + 3e3;
-    while (Date.now() < deadline && this.manager.foldPosition(udid) !== position && this.simInput === session) await sleep(50);
-    return this.manager.foldPosition(udid) ?? "closed";
+    const target = Math.round(Math.max(0, Math.min(180, degrees)));
+    const move = (to, ms) => {
+      this.hingeAsked.set(udid, { degrees: target, until: Date.now() + ms + HINGE_SETTLE_MS });
+      session.setHinge(to, ms);
+    };
+    this.noteHinge(udid, target);
+    move(target, quick ? 120 : FOLD_SWEEP_MS);
+    if (quick) {
+      this.watchScreens(udid, 2e3);
+      return this.manager.foldState(udid);
+    }
+    const wanted = target >= 120 ? "inner" : target <= 10 ? "cover" : null;
+    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS);
+    if (wanted === "inner" && this.manager.foldScreen(udid) !== "inner" && this.simInput === session) {
+      move(Math.max(0, target - 90), 250);
+      await sleep(400);
+      move(target, 350);
+      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS);
+    }
+    this.watchScreens(udid, 3e3);
+    return this.manager.foldState(udid);
   }
   stopSimInput() {
     const session = this.simInput;
     this.simInput = null;
+    this.stopScreenWatch();
     session?.stop();
   }
   deviceKey() {
@@ -39776,12 +39972,12 @@ var SimulatorWsHub = class {
 };
 
 // src/server/index.ts
-var __dirname = path5.dirname(fileURLToPath2(import.meta.url));
-var htmlPath = path5.resolve(__dirname, "..", "ui", "app.html");
+var __dirname = path6.dirname(fileURLToPath2(import.meta.url));
+var htmlPath = path6.resolve(__dirname, "..", "ui", "app.html");
 var dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
 function readBuildInfo() {
   try {
-    const info = JSON.parse(fs7.readFileSync(path5.resolve(__dirname, "..", "build-info.json"), "utf8"));
+    const info = JSON.parse(fs8.readFileSync(path6.resolve(__dirname, "..", "build-info.json"), "utf8"));
     return typeof info.version === "string" && typeof info.buildId === "string" ? info : void 0;
   } catch {
     return void 0;
@@ -39792,7 +39988,7 @@ var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
 var hub = new SimulatorWsHub(manager);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
-manager.setFrameCacheDir(path5.join(store.dataDir, "frames"));
+manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));
 try {
   await hub.start();
 } catch (err) {

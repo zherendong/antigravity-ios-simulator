@@ -58,8 +58,8 @@ export interface DeviceInfo {
   appearance?: Appearance;
   /** iPhone or iPad (from the device type); the pane draws the matching frame. */
   family?: DeviceFamily;
-  /** A foldable's position, once the in-simulator helper has reported it. */
-  fold?: FoldPosition;
+  /** A foldable's hinge and the screen lit, once read (absent for other devices). */
+  fold?: FoldState;
 }
 
 export type DeviceFamily = 'iphone' | 'ipad';
@@ -86,8 +86,24 @@ export interface Rect {
   height: number;
 }
 
-/** A foldable's position: closed shows the cover screen; half open (the hinge at 130°) and open show the inner one. */
+/** A foldable's position by its hinge: closed at 0°, open at 180°, half open in between. */
 export type FoldPosition = 'closed' | 'half_open' | 'open';
+
+/** Which of a foldable's two screens is lit: the cover screen outside, or the inner screen across both halves. */
+export type FoldScreen = 'cover' | 'inner';
+
+export interface FoldState {
+  position: FoldPosition;
+  /** The hinge angle in degrees: 0 closed, 180 open. */
+  hinge: number;
+  /** The screen the system shows its interface on. Usually the inner one once open past about 120°, but SpringBoard also weighs how the hinge moved. */
+  screen: FoldScreen;
+}
+
+/** The position a hinge angle names. */
+export function foldPositionAt(hinge: number): FoldPosition {
+  return hinge <= 2 ? 'closed' : hinge >= 178 ? 'open' : 'half_open';
+}
 
 export interface AxNode {
   type: string;

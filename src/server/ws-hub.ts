@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { DeviceInfo, FoldPosition, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { DeviceInfo, FoldScreen, FoldState, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
 import { LEFT_SHIFT, resolveHidKey, splitUtf8, textToKeyStrokes } from '../driver/hid-keys.js';
-import { FOLD_HINGE_DEGREES, type SimInputSession } from '../driver/sim-input.js';
+import type { SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
 
@@ -92,6 +92,15 @@ const HELPER_READY_NO_FALLBACK_MS = 12_000;
 /** The helper delivers keys this far apart (see sim-input.m). */
 const KEY_GAP_MS = 8;
 
+/** A fold moves the hinge over this long, then waits up to FOLD_WAIT_MS for the screen it should light. */
+const FOLD_SWEEP_MS = 500;
+const FOLD_WAIT_MS = 2500;
+/** Hinge readings trail a move by up to a few seconds; until then the angle asked for stands. */
+const HINGE_SETTLE_MS = 3000;
+/** Which of a foldable's screens is lit is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
+const SCREEN_CHECK_MS = 3000;
+const SCREEN_FAST_MS = 250;
+
 /** How long rotate() waits for the app on screen to follow a device rotation (an app just launched can take seconds). */
 const ROTATE_WAIT_MS = 2500;
 
@@ -134,6 +143,13 @@ export class SimulatorWsHub {
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   private simInput: SimInputSession | null = null;
+  /** The hinge angle last asked for per simulator, and until when its own (trailing) readings are ignored. */
+  private hingeAsked = new Map<string, { degrees: number; until: number }>();
+  /** Re-reads which of the active foldable's screens is lit while its helper runs (see watchScreens). */
+  private screenWatch: NodeJS.Timeout | null = null;
+  private screenWatchUdid: string | null = null;
+  private screenFastUntil = 0;
+  private screenCheck: Promise<void> | null = null;
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null } | null = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
@@ -693,6 +709,7 @@ export class SimulatorWsHub {
     const holdMs = button === 'siri' ? 1000 : 50;  // Siri answers a held press, as on a device
     session.pressButton(button, holdMs);
     await sleep(holdMs + 30);
+    if (session.foldReady) this.watchScreens(udid, 3000);  // sleeping and waking light and darken a foldable's screens
     return true;
   }
 
@@ -752,28 +769,104 @@ export class SimulatorWsHub {
         if (screen) this.manager.setLiveOrientation(udid, screen);
         this.reportOrientation(udid, device, screen);
       },
-      onDisplay: (display) => {
-        if (this.simInput !== session) return;
-        if (this.manager.setFoldDisplay(udid, display)) {
-          if (this.manager.getActiveUdid() === udid) this.restartVideo();  // stream the display now in use
-          this.reportOrientation(udid, session!.deviceOrientation, session!.interfaceOrientation);
-          this.broadcastJson({ type: 'state_changed' });
-        }
-      },
       onHinge: (degrees) => {
         if (this.simInput !== session) return;
-        if (this.manager.setFoldHinge(udid, degrees)) this.broadcastJson({ type: 'state_changed' });
+        const asked = this.hingeAsked.get(udid);
+        if (asked && Date.now() < asked.until) return;  // this server's own move: its readings trail it
+        this.noteHinge(udid, degrees);
+        this.watchScreens(udid, 2000);  // a hinge moved by another tool may light the other screen
       },
     });
     this.simInput = session;
+    this.watchScreens(udid, 5000);  // the helper reports a hinge within a second or two of starting
+  }
+
+  /** Records a hinge angle and tells the panes: each move as a hinge message, a new position as a state change. */
+  private noteHinge(udid: string, degrees: number): void {
+    const before = this.manager.foldState(udid)?.position;
+    if (!this.manager.setFoldHinge(udid, degrees)) return;
+    this.broadcastJson({ type: 'hinge', udid, degrees });
+    if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: 'state_changed' });
   }
 
   /**
-   * Tells the panes how the device and the app on screen are turned. An open foldable is held the way its inner
-   * screen's content is turned (it reports no device orientation of its own), so the pane turns the whole device.
+   * Re-reads which of a foldable's screens is lit and makes touches go to it; when it changed, restarts the video on
+   * it and tells the panes. Concurrent callers share one read.
+   */
+  private checkScreens(udid: string): Promise<void> {
+    if (this.screenCheck) return this.screenCheck;
+    this.screenCheck = (async () => {
+      try {
+        const changed = await this.manager.refreshFoldScreens(udid);
+        const session = this.simInput?.udid === udid ? this.simInput : null;
+        if (!session || this.manager.getActiveUdid() !== udid) return;
+        session.useScreen(this.manager.foldScreen(udid));
+        if (!changed) return;
+        this.restartVideo();
+        this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
+        this.broadcastJson({ type: 'state_changed' });
+      } catch {
+      } finally {
+        this.screenCheck = null;
+      }
+    })();
+    return this.screenCheck;
+  }
+
+  /**
+   * While the helper runs for a foldable, re-reads its lit screen every few seconds (sleep, wake and other tools can
+   * switch it), and quickly for `fastMs` after something that may switch it.
+   */
+  private watchScreens(udid: string, fastMs = 0): void {
+    this.screenFastUntil = Math.max(this.screenFastUntil, Date.now() + fastMs);
+    if (this.screenWatch && this.screenWatchUdid === udid) return;
+    this.stopScreenWatch();
+    this.screenWatchUdid = udid;
+    let lastCheck = 0;
+    this.screenWatch = setInterval(() => {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return this.stopScreenWatch();
+      const now = Date.now();
+      if (!session.foldReady || (now >= this.screenFastUntil && now - lastCheck < SCREEN_CHECK_MS)) return;
+      lastCheck = now;
+      void this.checkScreens(udid);
+    }, SCREEN_FAST_MS);
+    this.screenWatch.unref?.();
+  }
+
+  private stopScreenWatch(): void {
+    if (this.screenWatch) clearInterval(this.screenWatch);
+    this.screenWatch = null;
+    this.screenWatchUdid = null;
+  }
+
+  /** Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment) or `ms` pass. */
+  private async waitForScreen(udid: string, wanted: FoldScreen | null, ms: number): Promise<void> {
+    const deadline = Date.now() + ms;
+    let last = this.manager.foldScreen(udid);
+    let held = 0;
+    while (Date.now() < deadline) {
+      await sleep(SCREEN_FAST_MS);
+      await this.checkScreens(udid);
+      const now = this.manager.foldScreen(udid);
+      if (wanted) {
+        if (now === wanted) return;
+      } else if (now === last) {
+        if (++held >= 4) return;
+      } else {
+        last = now;
+        held = 0;
+      }
+    }
+  }
+
+  /**
+   * Tells the panes how the device and the app on screen are turned. While a foldable's inner screen is lit, the
+   * device is drawn the way the system turns that screen (a quarter on the iPhone Duo, so it is landscape with the
+   * hinge upright); it reports no device orientation of its own.
    */
   private reportOrientation(udid: string, device: UIKitOrientation | null, screen: UIKitOrientation | null): void {
-    const held = this.manager.foldDisplay(udid) === 'inner' ? screen : device;
+    const held = this.manager.foldScreen(udid) === 'inner' ? (this.manager.innerScreenTurn(udid) ?? screen) : device;
     this.lastOrientation = { udid, device: held, screen };
     this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
   }
@@ -786,22 +879,43 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Folds the active foldable to `position` through the in-simulator helper and resolves, once the helper reports
-   * that position (or after 3 s), to the position it ends in; null when the simulator does not fold or the helper is
-   * not available.
+   * Folds the active foldable to `degrees` (0 closed, 180 open) through the in-simulator helper and resolves to its
+   * state once the screen to expect is lit (or after a few seconds); null when the simulator does not fold or the
+   * helper is not available. `quick` (a slider being dragged) only moves the hinge.
    */
-  async fold(udid: string, position: FoldPosition): Promise<FoldPosition | null> {
+  async fold(udid: string, degrees: number, quick = false): Promise<FoldState | null> {
     const session = await this.helperFor(udid, 'touchscreen');
     if (!session || !session.foldReady) return null;
-    session.setHinge(FOLD_HINGE_DEGREES[position], 500);
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && this.manager.foldPosition(udid) !== position && this.simInput === session) await sleep(50);
-    return this.manager.foldPosition(udid) ?? 'closed';
+    const target = Math.round(Math.max(0, Math.min(180, degrees)));
+    const move = (to: number, ms: number) => {
+      this.hingeAsked.set(udid, { degrees: target, until: Date.now() + ms + HINGE_SETTLE_MS });
+      session.setHinge(to, ms);
+    };
+    this.noteHinge(udid, target);
+    move(target, quick ? 120 : FOLD_SWEEP_MS);
+    if (quick) {
+      this.watchScreens(udid, 2000);
+      return this.manager.foldState(udid);
+    }
+    // SpringBoard lights the inner screen once the hinge opens past about 120 degrees and the cover once it nearly
+    // closes; in between it keeps the screen it has.
+    const wanted: FoldScreen | null = target >= 120 ? 'inner' : target <= 10 ? 'cover' : null;
+    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS);
+    if (wanted === 'inner' && this.manager.foldScreen(udid) !== 'inner' && this.simInput === session) {
+      // It also weighs how the hinge moved (opening in small steps can leave the cover lit): close it partway and open again.
+      move(Math.max(0, target - 90), 250);
+      await sleep(400);
+      move(target, 350);
+      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS);
+    }
+    this.watchScreens(udid, 3000);
+    return this.manager.foldState(udid);
   }
 
   private stopSimInput(): void {
     const session = this.simInput;
     this.simInput = null;
+    this.stopScreenWatch();
     session?.stop();
   }
 

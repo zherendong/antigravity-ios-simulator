@@ -3,7 +3,8 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { AxNode, DeviceFrame, DeviceInfo, FoldPosition, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import type { AxNode, DeviceFrame, DeviceInfo, FoldPosition, FoldScreen, FoldState, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import { FoldView, tiltDegrees, unfoldPoint } from './fold-view.js';
 import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
@@ -120,6 +121,9 @@ function screenOrientation(): UIKitOrientation {
 
 /** The orientation to draw the device in. */
 function deviceOrientationNow(): UIKitOrientation {
+  // A foldable the pane is switching screens on: held as the screen it draws now (the inner screen turned a
+  // quarter, the cover upright), so the device never turns while it folds.
+  if (pendingScreen) return shownScreen === 'inner' ? 4 : 1;
   if (requestedDevice && performance.now() < requestedDevice.until) return requestedDevice.orientation;
   if (reportedDevice) return reportedDevice;
   const screen = screenOrientation();
@@ -244,6 +248,7 @@ function clearLastFrame() {
 function drawLastFrame() {
   const panel = lastFramePanelSize();
   if (!lastFrame || !panel) return;
+  if (pendingScreen) return;  // frames still come from the screen being left
   // The device may be turned, so the on-screen size comes from the box and zoom, not the rotated bounds.
   const dpr = window.devicePixelRatio || 1;
   const width = Math.min(panel.width, Math.round(currentScreenBox.width * currentScale * dpr));
@@ -255,6 +260,7 @@ function drawLastFrame() {
   screenCtx.imageSmoothingEnabled = true;
   screenCtx.imageSmoothingQuality = 'high';
   drawTurned(screenCtx, lastFrame.source, lastFrame.turn, width, height);
+  if (foldShown()) foldView.copyFrom(screenCanvas);
 }
 
 /** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
@@ -485,6 +491,8 @@ function startTransport() {
             void refreshState(false);
           } else if (msg.type === 'orientation' && msg.udid === snapshot?.activeUdid) {
             applyOrientationReport(msg.device, msg.screen);
+          } else if (msg.type === 'hinge' && msg.udid === snapshot?.activeUdid && typeof msg.degrees === 'number') {
+            if (!hingeDragging && !pendingScreen) animateHinge(msg.degrees);  // the pane's own switch draws its fold
           } else if (msg.type === 'video_config' && msg.udid && msg.codec && msg.description) {
             configureVideo(wsGen, msg);
           }
@@ -787,8 +795,12 @@ function applySnapshot(next: PrivateAppSnapshot) {
       setUiMode('live');
     }
   }
+  if (deviceChanged) {
+    innerFrame = null;
+    pendingScreen = null;
+  }
+  syncFold();
   updateScreenBoxSize();
-  updateFoldControls();
   applyZoom();
   updateDeviceRotation();  // the server's portrait/landscape counts when the helper has not reported
 }
@@ -797,17 +809,19 @@ function applySnapshot(next: PrivateAppSnapshot) {
 // the CSS frame stands in until it arrives, and when Xcode has no artwork for the model. ---
 const deviceFrames = new Map<string, Promise<DeviceFrame | null>>();
 let deviceFrame: DeviceFrame | null = null;
+/** A foldable's inner screen has its own frame artwork. */
+let innerFrame: DeviceFrame | null = null;
 let deviceFrameUdid: string | null = null;
 /** The frame around the screen box in CSS pixels, when a device frame is shown. */
 let framePadding: { left: number; top: number; right: number; bottom: number } | null = null;
 
-function loadDeviceFrame(dev: DeviceInfo) {
-  deviceFrameUdid = dev.udid;
-  const key = dev.deviceTypeIdentifier ?? dev.udid;
+function loadDeviceFrame(dev: DeviceInfo, screen: FoldScreen = 'cover') {
+  if (screen === 'cover') deviceFrameUdid = dev.udid;
+  const key = `${dev.deviceTypeIdentifier ?? dev.udid}|${screen}`;
   let pending = deviceFrames.get(key);
   if (!pending) {
     pending = app
-      .callServerTool({ name: 'app_device_frame', arguments: { udid: dev.udid } })
+      .callServerTool({ name: 'app_device_frame', arguments: { udid: dev.udid, screen } })
       .then((res: any) => (res?.structuredContent?.frame as DeviceFrame | null) ?? null)
       .catch(() => null);
     deviceFrames.set(key, pending);
@@ -815,11 +829,12 @@ function loadDeviceFrame(dev: DeviceInfo) {
   void pending.then((frame) => {
     if (!frame) {
       deviceFrames.delete(key);  // the helpers may not be ready yet: ask again with the next state update
-      if (deviceFrameUdid === dev.udid) deviceFrameUdid = null;
+      if (screen === 'cover' && deviceFrameUdid === dev.udid) deviceFrameUdid = null;
     }
     if (snapshot?.activeUdid !== dev.udid) return;
-    deviceFrame = frame;
-    layoutDeviceFrame();
+    if (screen === 'cover') deviceFrame = frame;
+    else innerFrame = frame;
+    updateScreenBoxSize();
     applyZoom();
   });
 }
@@ -827,9 +842,8 @@ function loadDeviceFrame(dev: DeviceInfo) {
 function layoutDeviceFrame() {
   const bezel = $('bezel');
   const box = $('screen-box');
-  // Xcode's artwork shows a foldable closed; on its inner screen it gets the drawn frame.
-  const fold = snapshot?.activeDevice?.fold;
-  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid && (!fold || fold === 'closed') ? deviceFrame : null;
+  // A foldable's inner screen has its own artwork, drawn around its panel like the cover's.
+  const frame = !showBezel || snapshot?.activeUdid !== deviceFrameUdid ? null : shownScreen === 'inner' ? innerFrame : deviceFrame;
   bezel.classList.toggle('chrome', Boolean(frame));
   if (!frame) {
     framePadding = null;
@@ -837,6 +851,7 @@ function layoutDeviceFrame() {
     bezel.style.backgroundImage = '';
     box.style.maskImage = '';
     box.style.webkitMaskImage = '';
+    layoutFoldView(null);
     return;
   }
   const k = currentScreenBox.width / frame.screenWidth;  // CSS pixels per point; the box keeps the panel's portrait layout
@@ -851,28 +866,254 @@ function layoutDeviceFrame() {
   const mask = frame.screenMask ? `url("${frame.screenMask}")` : '';
   box.style.maskImage = mask;
   box.style.webkitMaskImage = mask;
+  layoutFoldView(frame);
 }
+
+// --- Foldables: a hinge with a cover screen outside and an inner screen across both halves. The pane draws the
+// screen the server reports as lit; while its own fold request is under way it shows the screen to expect at once.
+// Half open, the device is drawn folded at the hinge angle (see fold-view.ts). ---
+const foldView = new FoldView($('bezel'));
+let shownScreen: FoldScreen = 'cover';
+/** The screen the pane switched to ahead of the server, until the server reports it (or gives up on it). */
+let pendingScreen: { screen: FoldScreen; until: number } | null = null;
+/** The hinge angle drawn now, moving toward the one reported or asked for. */
+let shownHinge = 180;
+let hingeAnimation: { from: number; to: number; start: number; ms: number; then?: () => void } | null = null;
+let hingeFrame: number | null = null;
+let hingeDragging = false;
+let lastHingeSent = 0;
+/** How long the pane's own drawing of a fold takes; the hinge itself moves in about half a second. */
+const FOLD_DRAW_MS = 450;
+/** A screen the pane switched to ahead of the server stands this long at most. */
+const PENDING_SCREEN_MS = 6000;
+/** Below this angle a half-open foldable is drawn nearly closed when its inner screen first appears. */
+const UNFOLD_FROM = 40;
 
 const FOLD_BUTTONS = [
-  ['pill-fold-closed', 'closed', 'Closing…'],
-  ['pill-fold-half', 'half_open', 'Opening halfway…'],
-  ['pill-fold-open', 'open', 'Opening…'],
+  ['pill-fold-closed', 'closed'],
+  ['pill-fold-half', 'half_open'],
+  ['pill-fold-open', 'open'],
 ] as const;
 
-/** A foldable's position buttons (shown once its helper has reported it), the current position highlighted. */
-function updateFoldControls() {
-  const fold = snapshot?.activeDevice?.state === 'Booted' ? snapshot.activeDevice.fold : undefined;
-  for (const [id, state] of FOLD_BUTTONS) {
-    $(id).style.display = fold ? 'inline-flex' : 'none';
-    $(id).classList.toggle('active', fold === state);
-  }
+function activeFold(): FoldState | undefined {
+  return snapshot?.activeDevice?.state === 'Booted' ? snapshot.activeDevice.fold : undefined;
 }
 
-async function foldDevice(state: FoldPosition) {
-  if (snapshot?.activeDevice?.fold === state) return;
-  showToast(FOLD_BUTTONS.find(([, position]) => position === state)?.[2] ?? 'Folding…');
-  await runControl('fold', { state });
+/** The device is drawn folded: its inner screen, half open, while the pane shows the live screen. */
+function foldShown(): boolean {
+  return Boolean(activeFold()) && shownScreen === 'inner' && shownHinge < 179.5 && uiMode === 'live';
+}
+
+/** Follows the server's report: the screen lit and the hinge angle. */
+function syncFold() {
+  const fold = activeFold();
+  if (!fold) {
+    pendingScreen = null;
+    hingeAnimation = null;
+    setShownScreen('cover');
+    shownHinge = 180;
+    updateFoldView();
+    updateFoldControls();
+    return;
+  }
+  if (pendingScreen && (fold.screen === pendingScreen.screen || performance.now() > pendingScreen.until)) {
+    pendingScreen = null;
+    drawLastFrame();
+  }
+  if (!pendingScreen && fold.screen === 'cover' && shownScreen === 'inner') {
+    // Closed from elsewhere (the agent, another tool): fold the inner screen shut, then show the cover.
+    pendingScreen = { screen: 'cover', until: performance.now() + PENDING_SCREEN_MS };
+    animateHinge(UNFOLD_FROM, () => {
+      setShownScreen('cover');
+      pendingScreen = null;
+    }, FOLD_DRAW_MS * 0.6);
+  } else if (!pendingScreen) {
+    setShownScreen(fold.screen);
+  }
+  if (!hingeDragging && !hingeAnimation && !pendingScreen) animateHinge(fold.hinge);
+  updateFoldControls();
+}
+
+/**
+ * Draws the device with `screen`. A change of screen turns the device at once (the inner screen is shown turned
+ * a quarter) and unfolds it from nearly closed; the picture waits for the new screen's frames.
+ */
+function setShownScreen(screen: FoldScreen) {
+  if (screen === shownScreen) return;
+  shownScreen = screen;
+  const bezel = $('bezel');
+  bezel.classList.add('instant');
+  window.setTimeout(() => bezel.classList.remove('instant'), 80);
+  if (screen === 'inner') shownHinge = Math.min(shownHinge, UNFOLD_FROM);
+  // The last picture belongs to the other screen; the box takes the new screen's size until its frames arrive.
+  clearLastFrame();
+  displayedFrameSize = null;
+  updateScreenBoxSize();
+  updateDeviceRotation();
+  applyZoom();
+  updateFoldView();
+}
+
+/** Moves the drawn hinge to `to` degrees (easing out), then runs `then`. */
+function animateHinge(to: number, then?: () => void, ms = FOLD_DRAW_MS) {
+  if (Math.abs(to - shownHinge) < 0.5 && !then) {
+    shownHinge = to;
+    updateFoldView();
+    return;
+  }
+  hingeAnimation = { from: shownHinge, to, start: performance.now(), ms, then };
+  if (hingeFrame === null) scheduleHingeStep();
+}
+
+/** The next animation frame, or a timer where the browser holds frames back (a pane in the background). */
+function scheduleHingeStep() {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    stepHinge(performance.now());
+  };
+  hingeFrame = window.requestAnimationFrame(run);
+  window.setTimeout(run, 50);
+}
+
+function stepHinge(now: number) {
+  hingeFrame = null;
+  const anim = hingeAnimation;
+  if (!anim) return;
+  const t = Math.min(1, (now - anim.start) / anim.ms);
+  const eased = 1 - Math.pow(1 - t, 3);
+  shownHinge = anim.from + (anim.to - anim.from) * eased;
+  updateFoldView();
+  if (t < 1) {
+    scheduleHingeStep();
+    return;
+  }
+  hingeAnimation = null;
+  anim.then?.();
+  const fold = activeFold();
+  if (fold && !hingeDragging && !pendingScreen && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
+}
+
+function updateFoldView() {
+  const shown = foldShown();
+  $('bezel').classList.toggle('folded', shown);
+  foldView.show(shown);
+  if (!shown) return;
+  foldView.setHinge(shownHinge);
+  foldView.copyFrom(screenCanvas);
+}
+
+/** Lays the fold view over the bezel as it is drawn now: its size, frame and screen box. */
+function layoutFoldView(frame: DeviceFrame | null) {
+  const bezel = $('bezel');
+  const padding = framePadding ?? (showBezel ? { left: 12, top: 12, right: 12, bottom: 12 } : { left: 0, top: 0, right: 0, bottom: 0 });
+  foldView.layout({
+    width: bezel.offsetWidth,
+    height: bezel.offsetHeight,
+    screen: { left: padding.left, top: padding.top, width: currentScreenBox.width, height: currentScreenBox.height },
+    frameImage: frame?.image,
+    screenMask: frame?.screenMask,
+    frameless: !showBezel,
+  });
+  updateFoldView();
+}
+
+/** The position buttons and, half open, the hinge slider (shown once the server has read the foldable). */
+function updateFoldControls() {
+  const fold = activeFold();
+  for (const [id, position] of FOLD_BUTTONS) {
+    $(id).style.display = fold ? 'inline-flex' : 'none';
+    $(id).classList.toggle('active', fold?.position === position);
+  }
+  const halfOpen = fold?.position === 'half_open';
+  $('hinge-slider').classList.toggle('visible', halfOpen);
+  if (halfOpen && !hingeDragging) setSliderValue(fold.hinge);
+}
+
+function setSliderValue(degrees: number) {
+  const range = $<HTMLInputElement>('hinge-range');
+  range.value = String(Math.round(degrees));
+  $('hinge-value').textContent = `${Math.round(degrees)}°`;
+}
+
+/** Folds to `degrees`, drawing the fold right away; the server's report then confirms or corrects it. */
+async function foldTo(degrees: number) {
+  const fold = activeFold();
+  if (!fold) return;
+  // SpringBoard lights the inner screen once the hinge opens past about 120 degrees, the cover once it nearly closes.
+  const expected: FoldScreen = degrees >= 120 ? 'inner' : degrees <= 10 ? 'cover' : shownScreen;
+  if (expected !== shownScreen) {
+    pendingScreen = { screen: expected, until: performance.now() + PENDING_SCREEN_MS };
+    if (expected === 'cover') {
+      // Fold the inner screen nearly shut first, then show the cover.
+      animateHinge(UNFOLD_FROM, () => setShownScreen('cover'), FOLD_DRAW_MS * 0.6);
+    } else {
+      setShownScreen('inner');
+      animateHinge(degrees);
+    }
+  } else {
+    animateHinge(degrees);
+  }
+  lastHingeSent = performance.now();
+  await runControl('fold', { angle: degrees });
+  // The server has waited for the screen to light: what it reports now stands.
+  if (pendingScreen && !hingeAnimation) pendingScreen = null;
   void refreshState(false).catch(() => {});
+}
+
+function foldDevice(position: FoldPosition) {
+  const fold = activeFold();
+  if (!fold) return;
+  const degrees = position === 'closed' ? 0 : position === 'open' ? 180 : Number($<HTMLInputElement>('hinge-range').value) || 130;
+  if (fold.position === position && Math.abs(fold.hinge - degrees) < 1) return;
+  if (position === 'half_open') {
+    setSliderValue(degrees);
+    $('hinge-slider').classList.add('visible');
+  }
+  void foldTo(degrees);
+}
+
+$('hinge-range').addEventListener('input', () => {
+  const degrees = Number($<HTMLInputElement>('hinge-range').value);
+  hingeDragging = true;
+  $('hinge-value').textContent = `${degrees}°`;
+  animateHinge(degrees, undefined, 80);
+  // While dragging, move the hinge as the slider goes (quick moves, at most every 120 ms).
+  if (performance.now() - lastHingeSent > 120) {
+    lastHingeSent = performance.now();
+    void runControl('fold', { angle: degrees, quick: true });
+  }
+});
+$('hinge-range').addEventListener('change', () => {
+  hingeDragging = false;
+  void foldTo(Number($<HTMLInputElement>('hinge-range').value));
+});
+
+/**
+ * Where a pointer on the folded device would be on the flat one, in client pixels: undo the bezel's zoom and turn,
+ * unfold the point about the hinge, and zoom and turn it back.
+ */
+function flatClientPoint(clientX: number, clientY: number): { x: number; y: number } {
+  const hinge = foldView.hingeCenter();
+  if (!foldShown() || !hinge) return { x: clientX, y: clientY };
+  const bezel = $('bezel');
+  const bounds = bezel.getBoundingClientRect();  // the bezel turns and zooms about its center
+  const cx = bounds.left + bounds.width / 2;
+  const cy = bounds.top + bounds.height / 2;
+  const a = (-deviceAngle * Math.PI) / 180;
+  const dx = (clientX - cx) / currentScale;
+  const dy = (clientY - cy) / currentScale;
+  // In the bezel's own pixels, from the middle of the hinge.
+  const ox = hinge.x - bezel.offsetWidth / 2;
+  const oy = hinge.y - bezel.offsetHeight / 2;
+  const lx = dx * Math.cos(a) - dy * Math.sin(a) - ox;
+  const ly = dx * Math.sin(a) + dy * Math.cos(a) - oy;
+  const flat = unfoldPoint(lx, ly, tiltDegrees(shownHinge), foldView.perspective());
+  const b = (deviceAngle * Math.PI) / 180;
+  const fx = (flat.x + ox) * currentScale;
+  const fy = (flat.y + oy) * currentScale;
+  return { x: cx + fx * Math.cos(b) - fy * Math.sin(b), y: cy + fx * Math.sin(b) + fy * Math.cos(b) };
 }
 
 function updateScreenBoxSize() {
@@ -890,7 +1131,12 @@ function updateScreenBoxSize() {
   const activeUdid = snap.activeUdid;
   let refW = 393;
   let refH = 852;
-  if (
+  // A foldable switching screens: the screen to come, from its frame artwork, until its frames arrive.
+  const coming = pendingScreen ? (pendingScreen.screen === 'inner' ? innerFrame : deviceFrame) : null;
+  if (coming) {
+    refW = coming.screenWidth;
+    refH = coming.screenHeight;
+  } else if (
     displayedFrameSize &&
     displayedFrameUdid === activeUdid &&
     displayedFrameSize.width > 0 &&
@@ -916,6 +1162,7 @@ function updateScreenBoxSize() {
   screenBox.style.height = `${boxH}px`;
   currentScreenBox = { width: boxW, height: boxH };
   if (snap.activeDevice && !snap.demoMode && deviceFrameUdid !== snap.activeDevice.udid) loadDeviceFrame(snap.activeDevice);
+  if (snap.activeDevice?.fold && !snap.demoMode && !innerFrame) loadDeviceFrame(snap.activeDevice, 'inner');
   layoutDeviceFrame();
   layoutOverlay();
 }
@@ -955,7 +1202,9 @@ function applyZoom() {
     const baseH = (sideways ? currentScreenBox.width + padX : currentScreenBox.height + padY);
     const availW = Math.max(200, stage.clientWidth - 32);
     const availH = Math.max(260, stage.clientHeight - 96);
-    currentScale = Math.min(1.15, Math.max(0.45, Math.min(availW / baseW, availH / baseH)));
+    // A foldable's inner screen leaves room for its halves, which perspective draws larger at their outer edges.
+    const room = shownScreen === 'inner' ? 0.9 : 1;
+    currentScale = Math.min(1.15, Math.max(0.45, room * Math.min(availW / baseW, availH / baseH)));
   } else {
     currentScale = zoomFactor;
   }
@@ -1147,6 +1396,7 @@ function getLogicalPoint(e: PointerEvent): LogicalPoint | null {
  * the device is turned by deviceAngle and the app within it by minus its own clockwise angle.
  */
 function clientToScreenPoint(clientX: number, clientY: number): LogicalPoint {
+  ({ x: clientX, y: clientY } = flatClientPoint(clientX, clientY));
   const bounds = $('screen-box').getBoundingClientRect();  // its center is the rotation center
   const screen = screenOrientation();
   const quarter = isLandscape(screen);
@@ -1199,6 +1449,7 @@ screenCanvas.addEventListener('pointerdown', beginPointer);
 $('bezel').addEventListener('pointerdown', (e) => {
   if (e.target === $('bezel')) beginPointer(e);  // the frame itself, not the screen or the setup page
 });
+foldView.root.addEventListener('pointerdown', beginPointer);  // the folded device stands in for both
 
 screenCanvas.addEventListener('pointermove', (e) => {
   const touch = liveTouch;
@@ -1359,6 +1610,7 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
   }
 
   uiMode = next;
+  updateFoldView();  // Inspect and Annotate work on the flat screen
   resetInspectState();
   annotateStrokes = [];
   clearOverlay();
@@ -2012,7 +2264,7 @@ $('cap-badge').addEventListener('click', () => {
 $('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
 $('pill-rotate-left').addEventListener('click', () => rotateDevice('left'));
 $('pill-rotate-right').addEventListener('click', () => rotateDevice('right'));
-for (const [id, state] of FOLD_BUTTONS) $(id).addEventListener('click', () => void foldDevice(state));
+for (const [id, position] of FOLD_BUTTONS) $(id).addEventListener('click', () => foldDevice(position));
 $('pill-shot').addEventListener('click', () => void attachScreenshotOrAnnotation('screenshots', false));
 $('pill-inspect').addEventListener('click', () => setUiMode(uiMode === 'inspect' ? 'live' : 'inspect'));
 $('pill-annotate').addEventListener('click', () => setUiMode(uiMode === 'annotate' ? 'live' : 'annotate'));

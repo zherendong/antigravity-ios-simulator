@@ -25,6 +25,14 @@ const { BackendManager } = await import('../src/driver/manager.js');
 const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
 type SimAxSession = import('../src/driver/sim-ax.js').SimAxSession;
 type SimAxTree = import('../src/driver/sim-ax.js').SimAxTree;
+const { parseScreens } = await import('../src/driver/devicectl.js');
+type SimScreen = import('../src/driver/devicectl.js').SimScreen;
+
+/** The iPhone Duo's screens as devicectl reads them, with the given one lit (none: asleep). */
+function duoScreens(lit: 'cover' | 'inner' | null): SimScreen[] {
+  const json = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'devicectl-displays-duo.json'), 'utf8'));
+  return parseScreens(json).map((screen) => ({ ...screen, lit: lit === (screen.primary ? 'cover' : 'inner') }));
+}
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-sim-ax.mjs');
 const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
@@ -152,9 +160,14 @@ describe('startSimAx', () => {
 class TestManager extends BackendManager {
   reads = 0;
   shots: number[] = [];
+  /** What devicectl would read: a foldable's screens, or null. */
+  screens: SimScreen[] | null = null;
   constructor(private readonly replies: Array<AxNode | SimAxTree | Error>) {
     super(false);
     this.setNativeHelpers({ simStream: null, simInput: '/bin/sim-input', simAx: '/bin/sim-ax' });
+  }
+  protected override readScreens(): Promise<SimScreen[] | null> {
+    return Promise.resolve(this.screens);
   }
   protected override startTreeReader(udid: string): SimAxSession {
     return {
@@ -305,17 +318,24 @@ describe('BackendManager element tree', () => {
     const manager = new TestManager([loaded]);
     manager.setDeviceTypes(new Map([[duo, { screenPoints: { width: 466, height: 678, scale: 3 }, family: 'iphone' as const }]]));
     await manager.refreshDevices();
-    expect(manager.setFoldDisplay(UDID, { name: 'inner', width: 2007, height: 2853 })).toBe(true);
-    expect(manager.getActiveDevice()).toMatchObject({ fold: 'open', screenPoints: { width: 669, height: 951, scale: 3 } });
-    expect(manager.foldDisplay(UDID)).toBe('inner');
+    manager.screens = duoScreens('inner');
+    expect(await manager.refreshFoldScreens(UDID)).toBe(true);
+    expect(manager.getActiveDevice()).toMatchObject({ fold: { position: 'open', screen: 'inner' }, screenPoints: { width: 669, height: 951, scale: 3 } });
+    expect(manager.foldScreen(UDID)).toBe('inner');
+    expect(manager.innerScreenTurn(UDID)).toBe(4);  // the system shows the inner screen turned a quarter
     const [listed] = await manager.refreshDevices();  // kept across a device list refresh
-    expect(listed).toMatchObject({ fold: 'open', screenPoints: { width: 669, height: 951 } });
+    expect(listed).toMatchObject({ fold: { screen: 'inner' }, screenPoints: { width: 669, height: 951 } });
     expect(manager.setFoldHinge(UDID, 130)).toBe(true);
-    expect(manager.getActiveDevice()).toMatchObject({ fold: 'half_open', screenPoints: { width: 669, height: 951 } });
-    expect(manager.setFoldHinge(UDID, 131)).toBe(false);
-    expect(manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 })).toBe(true);
-    expect(manager.getActiveDevice()).toMatchObject({ fold: 'closed', screenPoints: { width: 466, height: 678, scale: 3 } });
-    expect(manager.foldPosition(UDID)).toBe('closed');
+    expect(manager.getActiveDevice()?.fold).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
+    expect(manager.setFoldHinge(UDID, 130.4)).toBe(false);
+    // Asleep, neither screen is lit: in between its ends the hinge leaves the screen in use as it was.
+    manager.screens = duoScreens(null);
+    expect(await manager.refreshFoldScreens(UDID)).toBe(false);
+    manager.setFoldHinge(UDID, 0);
+    expect(await manager.refreshFoldScreens(UDID)).toBe(true);  // shut while asleep: the cover's turn
+    manager.screens = duoScreens('cover');
+    expect(await manager.refreshFoldScreens(UDID)).toBe(false);
+    expect(manager.getActiveDevice()).toMatchObject({ fold: { position: 'closed', screen: 'cover' }, screenPoints: { width: 466, height: 678, scale: 3 } });
   });
 
   it("puts an open foldable's element frames in the upright screen, from the home screen and from apps", async () => {
@@ -332,7 +352,8 @@ describe('BackendManager element tree', () => {
     const app = node('Application', { x: 0, y: 0, width: 669, height: 951 }, [row], 'Settings');
     const manager = new TestManager([homeScreen, app, homeScreen]);
     await manager.refreshDevices();
-    manager.setFoldDisplay(UDID, { name: 'inner', width: 2007, height: 2853 });
+    manager.screens = duoScreens('inner');
+    await manager.refreshFoldScreens(UDID);
     manager.setLiveOrientation(UDID, 4);
     const home = await manager.describeUi(UDID);
     expect(home.frame).toEqual({ x: 0, y: 0, width: 951, height: 669 });
@@ -340,7 +361,8 @@ describe('BackendManager element tree', () => {
     const settings = await manager.describeUi(UDID);
     expect(settings.frame).toEqual({ x: 0, y: 0, width: 951, height: 669 });
     expect(settings.children?.[0].frame).toEqual(row.frame);
-    manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 });
+    manager.screens = duoScreens('cover');
+    await manager.refreshFoldScreens(UDID);
     manager.setLiveOrientation(UDID, 1);
     expect(await manager.describeUi(UDID)).toBe(homeScreen.root);
   });
