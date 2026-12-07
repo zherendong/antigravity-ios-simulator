@@ -6,8 +6,9 @@ import type {
   VideoStreamCallbacks,
   VideoStreamHandle,
 } from './backend.js';
-import { findSimInputBinary, startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
-import { findSimStreamBinary, startSimStream } from './sim-stream.js';
+import type { NativeHelperPaths } from './native-helpers.js';
+import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
+import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
 import { InteractionCoordinator } from './lease.js';
@@ -23,6 +24,8 @@ export class BackendManager {
   private logHandle: LogStreamHandle | null = null;
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
   private liveOrientations = new Map<string, Orientation>();
+  /** The native helpers once compiled (null until then, or for one that failed to build). */
+  private nativeHelpers: NativeHelperPaths = { simStream: null, simInput: null };
   readonly coordinator = new InteractionCoordinator();
 
   constructor(initialDemoMode = process.env.SIM_MOCK === '1') {
@@ -162,24 +165,28 @@ export class BackendManager {
     return this.activeBackend.startFrameStream(this.activeUdid, onFrame, onError);
   }
 
+  setNativeHelpers(paths: NativeHelperPaths): void {
+    this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput };
+  }
+
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
-   * (demo mode, environment not ready, non-macOS, or the helper was not built).
+   * (demo mode, environment not ready, non-macOS, or the helper is not built yet).
    */
   startVideoStream(callbacks: VideoStreamCallbacks): VideoStreamHandle | null {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
-    const binary = findSimStreamBinary();
+    const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
     return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks);
   }
 
   /**
    * Starts the in-simulator input helper for the active simulator, or returns null when it is not available
-   * (demo mode, environment not ready, non-macOS, or the helper was not built).
+   * (demo mode, environment not ready, non-macOS, or the helper is not built yet).
    */
   startSimInput(callbacks: SimInputCallbacks = {}): SimInputSession | null {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
-    const binary = findSimInputBinary();
+    const binary = this.nativeHelpers.simInput;
     if (!binary) return null;
     return startSimInput(binary, this.activeUdid, callbacks);
   }
@@ -187,5 +194,12 @@ export class BackendManager {
   dispose(): void {
     this.stopLogStream();
     this.activeBackend.dispose();
+  }
+
+  /** Stops everything and waits for the driver's child processes (AXe) to exit. */
+  async shutdown(): Promise<void> {
+    this.stopLogStream();
+    if (this.activeBackend.disposeAndWait) await this.activeBackend.disposeAndWait();
+    else this.activeBackend.dispose();
   }
 }

@@ -1,7 +1,4 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isUIKitOrientation, type UIKitOrientation } from '../shared/orientation.js';
 
 /** A running `native/sim-input` inside one simulator (see the protocol comment in sim-input.m). */
@@ -34,13 +31,6 @@ export interface SimInputCallbacks {
 export type SimInputStatus =
   | { kind: 'touchscreen' | 'buttons'; ready: boolean }
   | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
-
-/** The helper is built next to the bundled server: dist/server/index.js -> dist/bin/sim-input. */
-export function findSimInputBinary(): string | null {
-  if (process.platform !== 'darwin') return null;
-  const candidate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sim-input');
-  return fs.existsSync(candidate) ? candidate : null;
-}
 
 /** Reads the helper's status lines ("touchscreen yes", "buttons no", "device 3", "orientation 3", ...), which may arrive split across chunks. */
 export class SimInputStatusParser {

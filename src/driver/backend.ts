@@ -85,5 +85,7 @@ export interface SimulatorBackend {
   ): Promise<LogEntry[]>;
   startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle;
 
+  /** Like dispose, resolving once child processes have exited (used before the server process exits). */
+  disposeAndWait?(): Promise<void>;
   dispose(): void;
 }

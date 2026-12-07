@@ -132,6 +132,7 @@
       flex-shrink: 0;
     }
     .axe-banner.visible { display: flex; }
+    .update-banner { background: rgba(37, 99, 235, 0.08); border-bottom-color: rgba(37, 99, 235, 0.22); }
     .axe-banner-left {
       display: flex;
       align-items: center;
@@ -524,6 +525,16 @@
       <div class="axe-banner-actions">
         <button id="axe-banner-recheck" class="chip-btn">Re-check</button>
         <button id="axe-banner-dismiss" class="icon-btn" title="Dismiss">✕</button>
+      </div>
+    </div>
+
+    <!-- Shown when the plugin's server was updated while this pane stayed open -->
+    <div id="update-banner" class="axe-banner update-banner">
+      <div class="axe-banner-left">
+        <span class="axe-banner-text">The plugin was updated. Reopen this tab to load the new interface.</span>
+      </div>
+      <div class="axe-banner-actions">
+        <button id="update-banner-dismiss" class="icon-btn" title="Dismiss">✕</button>
       </div>
     </div>
 

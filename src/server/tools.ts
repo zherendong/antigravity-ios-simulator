@@ -31,6 +31,8 @@ export interface ServerDeps {
   store: PluginStore;
   hub: SimulatorWsHub;
   htmlPath: string;
+  /** From dist/build-info.json; 'dev' when running from sources. */
+  build?: { version: string; buildId: string };
 }
 
 const MODEL_TOOLS = [
@@ -300,10 +302,12 @@ const APP_ONLY_TOOLS = [
 
 export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
   const { manager, store, hub, htmlPath } = deps;
+  const build = deps.build ?? { version: '0.0.0', buildId: 'dev' };
 
   const server = new Server(
-    { name: 'antigravity-ios-simulator', version: '0.1.0' },
-    { capabilities: { tools: {}, resources: {} } },
+    { name: 'antigravity-ios-simulator', version: build.version },
+    // listChanged: after the launcher swaps in an updated server it tells the host to re-read tools and resources.
+    { capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } },
   );
 
   function clientSupportsMcpApps(): boolean {
@@ -340,6 +344,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       activeUdid: manager.getActiveUdid(),
       activeDevice: manager.getActiveDevice(),
       prefs: store.loadPrefs(),
+      version: build.version,
+      buildId: build.buildId,
     };
   }
 

@@ -1,7 +1,9 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { BackendManager } from '../driver/manager.js';
+import { prepareNativeHelpers } from '../driver/native-helpers.js';
 import { PluginStore } from './store.js';
 import { createIosSimulatorMcpServer } from './tools.js';
 import { SimulatorWsHub } from './ws-hub.js';
@@ -9,6 +11,15 @@ import { SimulatorWsHub } from './ws-hub.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const htmlPath = path.resolve(__dirname, '..', 'ui', 'app.html');
 const dataDirArg = process.argv.find((a) => a.startsWith('--data-dir='))?.slice('--data-dir='.length);
+
+function readBuildInfo(): { version: string; buildId: string } | undefined {
+  try {
+    const info = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'build-info.json'), 'utf8'));
+    return typeof info.version === 'string' && typeof info.buildId === 'string' ? info : undefined;
+  } catch {
+    return undefined;  // running from sources
+  }
+}
 
 const store = new PluginStore(dataDirArg);
 const prefs = store.loadPrefs();
@@ -27,17 +38,29 @@ const server = createIosSimulatorMcpServer({
   store,
   hub,
   htmlPath,
+  build: readBuildInfo(),
 });
 
-function shutdown() {
-  hub.close();
-  manager.dispose();
+// Compile the native helpers (first start of a plugin version only); until then video and input use their
+// fallbacks, then the streams restart on the native helpers.
+void prepareNativeHelpers(store.dataDir).then((helpers) => {
+  for (const error of helpers.errors) console.error(`[antigravity-ios-simulator] Native helper unavailable: ${error}`);
+  manager.setNativeHelpers(helpers);
+  if (helpers.simStream || helpers.simInput) hub.restartStream();
+});
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  hub.close();  // stops the native helpers and closes pane connections
+  await manager.shutdown();  // waits for `axe serve` to exit, so a replacement server never overlaps it
   process.exit(0);
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-process.stdin.on('end', shutdown);
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());
+process.stdin.on('end', () => void shutdown());
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

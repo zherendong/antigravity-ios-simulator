@@ -1,5 +1,7 @@
 node_modules/
-dist/
+# dist/ is committed: Antigravity runs the plugin as checked in, without a build step.
+dist/bin/
+dist/**/*.map
 coverage/
 .DS_Store
 *.log

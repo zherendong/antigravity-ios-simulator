@@ -15,6 +15,14 @@ import {
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+declare const __BUILD_ID__: string;
+/** The build this pane came from (set by scripts/build.mjs); compared with the server's to spot an update. */
+const PANE_BUILD_ID = typeof __BUILD_ID__ === 'string' ? __BUILD_ID__ : 'dev';
+let updateBannerDismissed = false;
+/** After the WebSocket drops (for example the launcher swapped in an updated server), try to reconnect. */
+let reconnectTimer: number | null = null;
+let reconnectDelayMs = 1000;
+
 const screenCanvas = $<HTMLCanvasElement>('screen');
 const screenCtx = screenCanvas.getContext('2d')!;
 const overlayCanvas = $<HTMLCanvasElement>('overlay');
@@ -412,6 +420,24 @@ function startFallbackPoll() {
   }, 100);
 }
 
+/**
+ * Asks the server for its current state (a restarted server has a new WebSocket address and token) and
+ * reconnects, backing off up to 30 s while it is unreachable. Frames keep coming over MCP meanwhile.
+ */
+function scheduleReconnect() {
+  if (reconnectTimer !== null) return;
+  reconnectTimer = window.setTimeout(async () => {
+    reconnectTimer = null;
+    if (ws || document.hidden) return;
+    await refreshState(false).catch(() => {});
+    if (!ws) startTransport();
+    if (!ws) {
+      reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+      scheduleReconnect();
+    }
+  }, reconnectDelayMs);
+}
+
 function startTransport() {
   stopTransport();
   if (!snapshot || document.hidden) return;
@@ -433,6 +459,7 @@ function startTransport() {
     ws = sock;
 
     sock.onopen = () => {
+      reconnectDelayMs = 1000;
       if (ws === sock) {
         $('fps-badge').style.display = 'inline-block';
       }
@@ -492,6 +519,7 @@ function startTransport() {
       try { sock.close(); } catch {}
       if (!wsIntentionalClose && !document.hidden) {
         startFallbackPoll();
+        scheduleReconnect();
       }
     };
 
@@ -697,6 +725,8 @@ function applySnapshot(next: PrivateAppSnapshot) {
   $('btn-exit-demo').style.display = next.demoMode ? 'inline-flex' : 'none';
   $('menu-demo-btn').textContent = next.demoMode ? 'Exit Demo Mode' : 'Switch to Demo Mode';
 
+  const paneIsStale = PANE_BUILD_ID !== 'dev' && Boolean(next.buildId) && next.buildId !== 'dev' && next.buildId !== PANE_BUILD_ID;
+  $('update-banner').classList.toggle('visible', paneIsStale && !updateBannerDismissed);
   const showAxeBanner = !next.demoMode && next.env.state === 'ready' && !next.env.axeInstalled && !axeBannerDismissed;
   $('axe-banner').classList.toggle('visible', showAxeBanner);
   if (next.env.commands.installAxe) {
@@ -1743,6 +1773,10 @@ $('axe-banner-recheck').addEventListener('click', async () => {
   } else {
     showToast('AXe not detected on PATH yet');
   }
+});
+$('update-banner-dismiss').addEventListener('click', () => {
+  updateBannerDismissed = true;
+  $('update-banner').classList.remove('visible');
 });
 $('axe-banner-dismiss').addEventListener('click', () => {
   axeBannerDismissed = true;

@@ -379,4 +379,9 @@ export class AxeBackend extends SimctlBackend {
     this.pool.dispose();
     super.dispose();
   }
+
+  async disposeAndWait(): Promise<void> {
+    super.dispose();
+    await this.pool.disposeAndWait();
+  }
 }

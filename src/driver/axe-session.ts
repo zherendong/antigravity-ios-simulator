@@ -267,6 +267,17 @@ export class AxeDeviceSession {
     }
   }
 
+  /** Closes the session and resolves once its `axe serve` has exited (killed after 1 s at the latest). */
+  closeAndWait(): Promise<void> {
+    this.close();
+    const exiting = this.exitingChild;
+    if (!exiting) return Promise.resolve();
+    return new Promise((resolve) => {
+      exiting.on('exit', () => resolve());
+      setTimeout(resolve, 1200);
+    });
+  }
+
   /** Explicit session close: kills child AND rejects/clears all pending & queued commands. */
   close(): void {
     this.resetChild();
@@ -300,5 +311,10 @@ export class AxeSessionPool {
 
   dispose(): void {
     for (const session of this.sessions.values()) session.close();
+  }
+
+  /** Closes every session and waits for their `axe serve` processes to exit, so a next server starts clean. */
+  async disposeAndWait(): Promise<void> {
+    await Promise.all([...this.sessions.values()].map((session) => session.closeAndWait()));
   }
 }

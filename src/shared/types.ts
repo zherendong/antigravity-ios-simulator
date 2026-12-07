@@ -148,6 +148,9 @@ export interface PublicAppSnapshot {
   activeUdid: string | null;
   activeDevice: DeviceInfo | null;
   prefs: PluginPrefs;
+  /** Plugin version and the id of the build the server runs (a pane compares it with its own). */
+  version: string;
+  buildId: string;
 }
 
 /** App-only snapshot returned exclusively via visibility:["app"] tools. */

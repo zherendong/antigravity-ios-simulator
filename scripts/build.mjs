@@ -1,4 +1,11 @@
-import { spawnSync } from 'node:child_process';
+// Builds the files the plugin runs from, all under dist/ (committed, because Antigravity installs plugins
+// without a build step and runs them from a read-only folder):
+//   dist/server/index.js            the MCP server with every dependency bundled (no node_modules needed)
+//   dist/ui/app.html                the single-file pane
+//   dist/build-info.json            version and build id; the launcher swaps servers when the build id changes
+//   dist/THIRD_PARTY_LICENSES.txt   licenses of the bundled packages
+// The native helpers are compiled on the user's Mac on first use (src/driver/native-helpers.ts).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,21 +13,32 @@ import esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
+const dist = path.join(root, 'dist');
+const BUILD_ID_PLACEHOLDER = '__IOS_SIMULATOR_BUILD_ID__';
 
-// 1. Build MCP Server (Node ESM)
-await esbuild.build({
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'plugin.json'), 'utf8'));
+if (pkg.version !== manifest.version) {
+  throw new Error(`package.json version ${pkg.version} and plugin.json version ${manifest.version} differ; bump both together.`);
+}
+
+// 1. MCP server: one ESM file. CommonJS dependencies (ws) need `require`, which ESM lacks.
+const server = await esbuild.build({
   entryPoints: [path.join(root, 'src', 'server', 'index.ts')],
   bundle: true,
   platform: 'node',
   format: 'esm',
   target: ['node20'],
-  outfile: path.join(root, 'dist', 'server', 'index.js'),
-  packages: 'external',
-  sourcemap: true,
+  write: false,
+  metafile: true,
+  legalComments: 'none',
+  external: ['bufferutil', 'utf-8-validate'],  // optional native speedups of ws, loaded only if installed
+  banner: { js: "import { createRequire as __createRequire } from 'node:module';\nconst require = __createRequire(import.meta.url);" },
 });
+const serverJs = server.outputFiles[0].text;
 
-// 2. Build single-file MCP App UI HTML
-const uiResult = await esbuild.build({
+// 2. Pane: a single HTML file with the script inlined
+const ui = await esbuild.build({
   entryPoints: [path.join(root, 'src', 'ui', 'main.ts')],
   bundle: true,
   platform: 'browser',
@@ -28,72 +46,45 @@ const uiResult = await esbuild.build({
   target: ['chrome120'],
   write: false,
   minify: true,
+  metafile: true,
+  legalComments: 'none',
+  define: { __BUILD_ID__: JSON.stringify(BUILD_ID_PLACEHOLDER) },
 });
-
 const template = fs.readFileSync(path.join(root, 'src', 'ui', 'template.html'), 'utf8');
-const html = template.replace('/*__INLINE_SCRIPT__*/', () => uiResult.outputFiles[0].text);
+const htmlWithPlaceholder = template.replace('/*__INLINE_SCRIPT__*/', () => ui.outputFiles[0].text);
 
-fs.mkdirSync(path.join(root, 'dist', 'ui'), { recursive: true });
-const outHtml = path.join(root, 'dist', 'ui', 'app.html');
-fs.writeFileSync(outHtml, html, 'utf8');
+// 3. Build id from the content itself, so the same sources always give the same dist/
+const buildId = crypto.createHash('sha256').update(serverJs).update(htmlWithPlaceholder).digest('hex').slice(0, 12);
+const html = htmlWithPlaceholder.split(BUILD_ID_PLACEHOLDER).join(buildId);
 
-console.log(`Built server -> dist/server/index.js`);
-console.log(`Built UI     -> dist/ui/app.html (${(Buffer.byteLength(html) / 1024).toFixed(1)} KB)`);
-
-// 3. Build the native H.264 screen stream helper (macOS only; the server falls back to AXe/simctl images without it)
-if (process.platform === 'darwin') {
-  const helperOut = path.join(root, 'dist', 'bin', 'sim-stream');
-  fs.mkdirSync(path.dirname(helperOut), { recursive: true });
-  const res = spawnSync(
-    'xcrun',
-    [
-      'clang',
-      '-fobjc-arc',
-      '-O2',
-      '-mmacosx-version-min=12.0',
-      '-framework', 'Foundation',
-      '-framework', 'IOSurface',
-      '-framework', 'VideoToolbox',
-      '-framework', 'CoreMedia',
-      '-framework', 'CoreVideo',
-      '-o', helperOut,
-      path.join(root, 'native', 'sim-stream', 'sim-stream.m'),
-    ],
-    { encoding: 'utf8' },
-  );
-  if (res.status === 0) {
-    console.log('Built helper -> dist/bin/sim-stream');
-  } else {
-    console.warn(
-      `Skipped dist/bin/sim-stream (clang failed); live view will use AXe/simctl image frames.\n${res.stderr || res.error?.message || ''}`,
-    );
-  }
-
-  // 4. Build the in-simulator touch helper: an iOS Simulator executable whose entitlements live in its
-  //    __TEXT,__entitlements section (the server falls back to AXe input without it)
-  const inputOut = path.join(root, 'dist', 'bin', 'sim-input');
-  const arch = process.arch === 'x64' ? 'x86_64' : 'arm64';
-  const inputSrc = path.join(root, 'native', 'sim-input');
-  const built = spawnSync(
-    'xcrun',
-    [
-      '--sdk', 'iphonesimulator', 'clang',
-      '-target', `${arch}-apple-ios17.0-simulator`,
-      '-fobjc-arc',
-      '-O2',
-      '-framework', 'Foundation',
-      `-Wl,-sectcreate,__TEXT,__entitlements,${path.join(inputSrc, 'entitlements.plist')}`,
-      '-o', inputOut,
-      path.join(inputSrc, 'sim-input.m'),
-    ],
-    { encoding: 'utf8' },
-  );
-  const signed = built.status === 0 ? spawnSync('codesign', ['-s', '-', '-f', inputOut], { encoding: 'utf8' }) : null;
-  if (built.status === 0 && signed?.status === 0) {
-    console.log('Built helper -> dist/bin/sim-input');
-  } else {
-    console.warn(
-      `Skipped dist/bin/sim-input (simulator build failed); touches will go through AXe.\n${built.stderr || signed?.stderr || built.error?.message || ''}`,
-    );
-  }
+// 4. Licenses of every bundled package
+const packages = new Map();
+for (const input of [...Object.keys(server.metafile.inputs), ...Object.keys(ui.metafile.inputs)]) {
+  const m = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
+  if (m) packages.set(m[1], path.join(root, input.slice(0, m.index + m[0].length)));
 }
+const licenseText = [...packages.entries()]
+  .sort(([a], [b]) => a.localeCompare(b))
+  .map(([name, dir]) => {
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    const file = fs.readdirSync(dir).find((f) => /^(licen[cs]e|copying)(\.|$)/i.test(f));
+    const text = file ? fs.readFileSync(path.join(dir, file), 'utf8').trim() : `License: ${meta.license ?? 'unknown'}`;
+    return `${name}@${meta.version} (${meta.license ?? 'unknown'})\n\n${text}`;
+  })
+  .join(`\n\n${'-'.repeat(72)}\n\n`);
+
+fs.rmSync(path.join(dist, 'server'), { recursive: true, force: true });
+fs.rmSync(path.join(dist, 'ui'), { recursive: true, force: true });
+fs.mkdirSync(path.join(dist, 'server'), { recursive: true });
+fs.mkdirSync(path.join(dist, 'ui'), { recursive: true });
+fs.writeFileSync(path.join(dist, 'server', 'index.js'), serverJs);
+fs.writeFileSync(path.join(dist, 'ui', 'app.html'), html);
+fs.writeFileSync(path.join(dist, 'build-info.json'), `${JSON.stringify({ version: pkg.version, buildId }, null, 2)}\n`);
+fs.writeFileSync(
+  path.join(dist, 'THIRD_PARTY_LICENSES.txt'),
+  `Third-party packages bundled into dist/server/index.js and dist/ui/app.html.\n\n${licenseText}\n`,
+);
+
+console.log(`Built server -> dist/server/index.js (${(Buffer.byteLength(serverJs) / 1024).toFixed(0)} KB)`);
+console.log(`Built UI     -> dist/ui/app.html (${(Buffer.byteLength(html) / 1024).toFixed(1)} KB)`);
+console.log(`Build ${pkg.version} ${buildId}, ${packages.size} bundled packages`);

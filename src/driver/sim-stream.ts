@@ -1,7 +1,4 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { VideoChunk, VideoConfig } from '../shared/types.js';
 import type { VideoStreamCallbacks, VideoStreamHandle } from './backend.js';
 
@@ -53,13 +50,6 @@ export class SimStreamParser {
       this.buffer = offset >= this.buffer.length ? Buffer.alloc(0) : Buffer.from(this.buffer.subarray(offset));
     }
   }
-}
-
-/** The helper is built next to the bundled server: dist/server/index.js -> dist/bin/sim-stream. */
-export function findSimStreamBinary(): string | null {
-  if (process.platform !== 'darwin') return null;
-  const candidate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sim-stream');
-  return fs.existsSync(candidate) ? candidate : null;
 }
 
 /** Spawns the helper for one simulator; it exits on its own when its stdin closes. */
