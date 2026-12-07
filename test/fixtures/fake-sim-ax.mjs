@@ -20,7 +20,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const [command, id] = line.trim().split(' ');
   if (command !== 'tree' || mode === 'silent') return;
   if (mode === 'error') {
-    send({ id: Number(id), ok: false, error: 'No app is in front' });
+    send({ id: Number(id), ok: false, error: 'No app is in front', retry: true });
     return;
   }
   send({

@@ -20,7 +20,7 @@ const readyEnv: EnvStatus = {
 const env = vi.hoisted(() => ({ current: null as EnvStatus | null }));
 vi.mock('../src/driver/env-check.js', () => ({ probeEnvironment: () => env.current }));
 
-const { isUnloadedApp, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
+const { isUnloadedApp, SimAxError, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
 const { BackendManager } = await import('../src/driver/manager.js');
 const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
 type SimAxSession = import('../src/driver/sim-ax.js').SimAxSession;
@@ -72,7 +72,9 @@ describe('startSimAx', () => {
   it('rejects with the helper error', async () => {
     process.env.FAKE_SIM_AX_MODE = 'error';
     session = startSimAx(FAKE, UDID, null);
-    await expect(session.readTree()).rejects.toThrow('No app is in front');
+    const failure = await session.readTree().catch((err) => err);
+    expect(failure).toBeInstanceOf(SimAxError);
+    expect(failure).toMatchObject({ message: 'No app is in front', retry: true });
     expect(session.ended).toBe(false);
   });
 
@@ -137,6 +139,20 @@ describe('BackendManager element tree', () => {
     manager.setAppAccessibilityWaker(async () => true);
     expect(await manager.describeUi(UDID)).toBe(loaded);
     expect(manager.reads).toBe(3);
+  });
+
+  it('keeps trying while no app is in front yet, as right after a boot', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([new SimAxError('No app is in front', true), loaded]);
+    expect(await manager.describeUi(UDID)).toBe(loaded);
+    expect(manager.reads).toBe(2);
+  });
+
+  it('does not retry a failure that will not pass', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([new SimAxError('Simulator not found', false), loaded]);
+    await expect(manager.describeUi(UDID)).rejects.toThrow('Simulator not found');
+    expect(manager.reads).toBe(1);
   });
 
   it('explains an app without elements when nothing else can read the tree', async () => {

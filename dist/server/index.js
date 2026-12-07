@@ -33055,6 +33055,12 @@ var StdioServerTransport = class {
 
 // src/driver/sim-ax.ts
 import { spawn } from "node:child_process";
+var SimAxError = class extends Error {
+  constructor(message, retry) {
+    super(message);
+    this.retry = retry;
+  }
+};
 var SIM_AX_TIMEOUT_MS = 15e3;
 function isUnloadedApp(tree) {
   return (tree.children?.length ?? 0) === 0 && tree.frame.width === 0 && tree.frame.height === 0;
@@ -33113,7 +33119,7 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
     pending.delete(message.id);
     clearTimeout(request.timer);
     if (message.ok && message.tree) request.resolve(toAxNode(message.tree));
-    else request.reject(new Error(String(message.error ?? "sim-ax could not read the element tree")));
+    else request.reject(new SimAxError(String(message.error ?? "sim-ax could not read the element tree"), message.retry === true));
   };
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -33872,6 +33878,11 @@ function recentFrom(rings, includeSystem) {
   const olderAppLines = rings.app.filter((e) => !inAll.has(e) && (rings.all.length === 0 || e.ts < rings.all[0].ts));
   return [...olderAppLines, ...rings.all];
 }
+function helperUnavailable(what) {
+  return new Error(
+    `${what} is not available right now: the plugin's helper for this simulator is not ready (a simulator that has just booted takes a few more seconds; try again), and AXe, the fallback, is not installed (brew install cameroncooke/axe/axe).`
+  );
+}
 var SimctlBackend = class {
   capabilities = {
     kind: "simctl",
@@ -33993,9 +34004,7 @@ var SimctlBackend = class {
     await this.runSimctl(["location", udid, "set", `${lat},${lon}`], 1e4);
   }
   async setOrientation(_udid, _orientation) {
-    throw new Error(
-      "Programmatic device rotation requires AXe (`brew install cameroncooke/axe/axe`) or Demo Mode."
-    );
+    throw helperUnavailable("Rotation");
   }
   async screenshot(udid) {
     const data = await this.captureScreenshotFile(udid, "png", 1e4);
@@ -34039,22 +34048,22 @@ var SimctlBackend = class {
     return { stop };
   }
   async tap(_udid, _x, _y) {
-    throw new Error("Direct touch injection requires AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Touch input");
   }
   async swipe(_udid, _fromX, _fromY, _toX, _toY, _durationMs) {
-    throw new Error("Swipe injection requires AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Swipe input");
   }
   async typeText(_udid, _text) {
-    throw new Error("Keyboard injection requires AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Typing");
   }
   async pressKey(_udid, _key) {
-    throw new Error("Key injection requires AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Key input");
   }
   async pressButton(_udid, _button) {
-    throw new Error("Hardware buttons require AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Hardware buttons");
   }
   async describeUi(_udid) {
-    throw new Error("Accessibility tree inspection requires AXe. Install it via: brew install cameroncooke/axe/axe");
+    throw helperUnavailable("Reading the element tree");
   }
   async getRecentLogs(udid, options = {}) {
     const limit = options.limit ?? 100;
@@ -34267,10 +34276,15 @@ var AxeBackend = class extends SimctlBackend {
   measuredScreens = /* @__PURE__ */ new Map();
   lastMeasureAttempt = /* @__PURE__ */ new Map();
   touchScreens = /* @__PURE__ */ new Map();
+  /**
+   * Whether listing devices measures each booted simulator's screen with AXe. Off when the plugin's own element-tree
+   * helper measures instead, so AXe is not started on simulators it is not otherwise used for.
+   */
+  measureScreensOnList = true;
   async listDevices() {
     const devices = await super.listDevices();
     for (const d2 of devices) {
-      if (d2.state !== "Booted" || this.measuredScreens.has(d2.udid)) continue;
+      if (!this.measureScreensOnList || d2.state !== "Booted" || this.measuredScreens.has(d2.udid)) continue;
       if (Date.now() - (this.lastMeasureAttempt.get(d2.udid) ?? 0) < 6e4) continue;
       this.lastMeasureAttempt.set(d2.udid, Date.now());
       try {
@@ -35051,7 +35065,7 @@ var MockBackend = class {
 };
 
 // src/driver/manager.ts
-var APP_ACCESSIBILITY_WAIT_MS = 3e3;
+var TREE_RETRY_MS = 5e3;
 var BackendManager = class {
   env;
   demoMode;
@@ -35079,7 +35093,9 @@ var BackendManager = class {
       return new MockBackend();
     }
     if (this.env.state === "ready" && this.env.axeInstalled && this.env.axePath) {
-      return new AxeBackend(this.env.axePath);
+      const axe = new AxeBackend(this.env.axePath);
+      axe.measureScreensOnList = !this.nativeHelpers.simAx;
+      return axe;
     }
     return new SimctlBackend();
   }
@@ -35202,11 +35218,16 @@ var BackendManager = class {
     if (!reader) return this.activeBackend.describeUi(udid);
     try {
       const settingOn = this.appAccessibilityWaker ? await this.appAccessibilityWaker(udid).catch(() => false) : false;
-      let tree = await reader.readTree();
-      const deadline = Date.now() + APP_ACCESSIBILITY_WAIT_MS;
-      while (settingOn && isUnloadedApp(tree) && Date.now() < deadline) {
+      const deadline = Date.now() + TREE_RETRY_MS;
+      let tree;
+      for (; ; ) {
+        try {
+          tree = await reader.readTree();
+          if (!settingOn || !isUnloadedApp(tree) || Date.now() >= deadline) break;
+        } catch (err) {
+          if (!(err instanceof SimAxError && err.retry) || Date.now() >= deadline) throw err;
+        }
         await new Promise((resolve) => setTimeout(resolve, 250));
-        tree = await reader.readTree();
       }
       if (!isUnloadedApp(tree)) return tree;
       if (!driverCanRead) {
@@ -35289,6 +35310,7 @@ var BackendManager = class {
   setNativeHelpers(paths) {
     this.stopTreeReaders();
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
+    if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
   }
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
@@ -38566,8 +38588,9 @@ function sendDirect(route, phase, x, y, gesture = true) {
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var HELPER_READY_MS = 2e3;
+var HELPER_READY_NO_FALLBACK_MS = 12e3;
 var KEY_GAP_MS = 8;
-var ROTATE_WAIT_MS = 1e3;
+var ROTATE_WAIT_MS = 2500;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
 var MAX_QUEUED_MOVES = 2;
@@ -38962,7 +38985,8 @@ var SimulatorWsHub = class {
   async helperFor(udid, need) {
     if (this.manager.getActiveUdid() !== udid) return null;
     this.ensureSimInput();
-    const deadline = Date.now() + HELPER_READY_MS;
+    const driverCanSend = this.manager.getBackend().capabilities.interactiveInput;
+    const deadline = Date.now() + (driverCanSend ? HELPER_READY_MS : HELPER_READY_NO_FALLBACK_MS);
     for (; ; ) {
       const session = this.simInput?.udid === udid ? this.simInput : null;
       if (!session) return null;

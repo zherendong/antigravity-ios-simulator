@@ -7,7 +7,7 @@ import type {
   VideoStreamHandle,
 } from './backend.js';
 import type { NativeHelperPaths } from './native-helpers.js';
-import { isUnloadedApp, startSimAx, type SimAxSession } from './sim-ax.js';
+import { isUnloadedApp, SimAxError, startSimAx, type SimAxSession } from './sim-ax.js';
 import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
@@ -16,8 +16,11 @@ import { InteractionCoordinator } from './lease.js';
 import { MockBackend } from './mock-backend.js';
 import { SimctlBackend } from './simctl-backend.js';
 
-/** How long an app that has just been asked to load its accessibility support gets to do it. */
-const APP_ACCESSIBILITY_WAIT_MS = 3000;
+/**
+ * How long a read keeps trying while the app in front is loading its accessibility support, or while no app is in
+ * front yet (right after a boot).
+ */
+const TREE_RETRY_MS = 5000;
 
 /**
  * Turns on the simulator's app accessibility setting (through the in-simulator helper); resolves to whether it is
@@ -54,7 +57,9 @@ export class BackendManager {
       return new MockBackend();
     }
     if (this.env.state === 'ready' && this.env.axeInstalled && this.env.axePath) {
-      return new AxeBackend(this.env.axePath);
+      const axe = new AxeBackend(this.env.axePath);
+      axe.measureScreensOnList = !this.nativeHelpers.simAx;
+      return axe;
     }
     return new SimctlBackend();
   }
@@ -187,11 +192,17 @@ export class BackendManager {
     if (!reader) return this.activeBackend.describeUi(udid);
     try {
       const settingOn = this.appAccessibilityWaker ? await this.appAccessibilityWaker(udid).catch(() => false) : false;
-      let tree = await reader.readTree();
-      const deadline = Date.now() + APP_ACCESSIBILITY_WAIT_MS;
-      while (settingOn && isUnloadedApp(tree) && Date.now() < deadline) {
+      const deadline = Date.now() + TREE_RETRY_MS;
+      let tree: AxNode;
+      for (;;) {
+        try {
+          tree = await reader.readTree();
+          // An app that is not loaded only loads once the setting is on; waiting helps only then.
+          if (!settingOn || !isUnloadedApp(tree) || Date.now() >= deadline) break;
+        } catch (err) {
+          if (!(err instanceof SimAxError && err.retry) || Date.now() >= deadline) throw err;
+        }
         await new Promise((resolve) => setTimeout(resolve, 250));
-        tree = await reader.readTree();
       }
       if (!isUnloadedApp(tree)) return tree;
       if (!driverCanRead) {
@@ -290,6 +301,7 @@ export class BackendManager {
   setNativeHelpers(paths: NativeHelperPaths): void {
     this.stopTreeReaders();
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
+    if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
   }
 
   /**

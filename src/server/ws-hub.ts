@@ -77,11 +77,16 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** How long input waits for a just-started helper's input session before using the driver instead. */
 const HELPER_READY_MS = 2000;
+/**
+ * The wait when the driver cannot send input (AXe is not installed): input services appear several seconds after
+ * a simulator boots, and the driver would only fail.
+ */
+const HELPER_READY_NO_FALLBACK_MS = 12_000;
 /** The helper delivers keys this far apart (see sim-input.m). */
 const KEY_GAP_MS = 8;
 
-/** How long rotate() waits for the app on screen to follow a device rotation. */
-const ROTATE_WAIT_MS = 1000;
+/** How long rotate() waits for the app on screen to follow a device rotation (an app just launched can take seconds). */
+const ROTATE_WAIT_MS = 2500;
 
 interface TouchGesture {
   udid: string;
@@ -532,7 +537,8 @@ export class SimulatorWsHub {
   private async helperFor(udid: string, need: 'touchscreen' | 'keyboard' | 'buttons'): Promise<SimInputSession | null> {
     if (this.manager.getActiveUdid() !== udid) return null;
     this.ensureSimInput();
-    const deadline = Date.now() + HELPER_READY_MS;
+    const driverCanSend = this.manager.getBackend().capabilities.interactiveInput;
+    const deadline = Date.now() + (driverCanSend ? HELPER_READY_MS : HELPER_READY_NO_FALLBACK_MS);
     for (;;) {
       const session = this.simInput?.udid === udid ? this.simInput : null;
       if (!session) return null;

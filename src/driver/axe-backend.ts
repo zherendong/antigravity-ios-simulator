@@ -151,6 +151,12 @@ export class AxeBackend extends SimctlBackend {
   private readonly lastMeasureAttempt = new Map<string, number>();
   private readonly touchScreens = new Map<string, { id: number; uuid: string }>();
 
+  /**
+   * Whether listing devices measures each booted simulator's screen with AXe. Off when the plugin's own element-tree
+   * helper measures instead, so AXe is not started on simulators it is not otherwise used for.
+   */
+  measureScreensOnList = true;
+
   constructor(private readonly axeBin: string) {
     super();
     this.pool = sessionPoolFor(axeBin);
@@ -163,7 +169,7 @@ export class AxeBackend extends SimctlBackend {
     // command timeout is used on purpose: a shorter one could expire while `axe serve` is still starting and
     // restart the session.
     for (const d of devices) {
-      if (d.state !== 'Booted' || this.measuredScreens.has(d.udid)) continue;
+      if (!this.measureScreensOnList || d.state !== 'Booted' || this.measuredScreens.has(d.udid)) continue;
       if (Date.now() - (this.lastMeasureAttempt.get(d.udid) ?? 0) < 60_000) continue;
       this.lastMeasureAttempt.set(d.udid, Date.now());
       try {

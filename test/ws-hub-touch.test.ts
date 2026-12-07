@@ -13,7 +13,7 @@ function makeHub(backend: Record<string, any>) {
     getActiveDevice: () => ({ udid: UDID, state: 'Shutdown' }), // no frame stream in these tests
     getDevicesCache: () => [],
     getCapabilities: () => ({ kind: 'axe', label: 'test' }),
-    getBackend: () => ({ capabilities: { kind: 'axe', label: 'test' }, ...backend }),
+    getBackend: () => ({ capabilities: { kind: 'axe', label: 'test', interactiveInput: true }, ...backend }),
     coordinator: { recordHumanStep: (s: any) => steps.push(s) },
     ensureLogStream() {},
     stopLogStream() {},

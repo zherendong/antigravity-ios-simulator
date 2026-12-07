@@ -18,7 +18,9 @@
 // stdout: one JSON object per line.
 //   First {"ready":true}, or {"ready":false,"error":"..."} followed by exit code 1.
 //   Then one reply per request: {"id":N,"ok":true,"tree":NODE,"truncated":BOOL,"ms":N}
-//                            or {"id":N,"ok":false,"error":"..."}
+//                            or {"id":N,"ok":false,"error":"...","retry":BOOL}
+//   retry marks a failure that usually passes within seconds (no app in front yet, as right after a boot, or the
+//   simulator not answering in time).
 //   NODE is {"type","label","identifier","value","enabled","frame":{"x","y","width","height"},"children":[NODE]};
 //   type is the macOS role without its "AX" prefix (Button, StaticText, Application, ...), and absent text
 //   fields are left out.
@@ -169,7 +171,7 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth) 
   if (!app) {
     NSString *reason = requestTimedOut ? @"The simulator did not answer the accessibility request in time."
                                        : @"No app is in front on the simulator's screen yet (it may still be starting).";
-    return @{@"id": requestId, @"ok": @NO, @"error": reason};
+    return @{@"id": requestId, @"ok": @NO, @"error": reason, @"retry": @YES};
   }
   MSG(void, id, SEL, id)(app, NSSelectorFromString(@"setBridgeDelegateToken:"), bridgeToken);
   id root = MSG(id, id, SEL, id)(translator, NSSelectorFromString(@"macPlatformElementFromTranslation:"), app);
@@ -178,7 +180,7 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth) 
   BOOL truncated = NO;
   NSDictionary *tree = describe(root, 0, maxDepth, &count, &truncated);
   if (requestTimedOut && count <= 1) {
-    return @{@"id": requestId, @"ok": @NO, @"error": @"The simulator did not answer the accessibility request in time."};
+    return @{@"id": requestId, @"ok": @NO, @"error": @"The simulator did not answer the accessibility request in time.", @"retry": @YES};
   }
   return @{@"id": requestId, @"ok": @YES, @"tree": tree, @"truncated": @(truncated),
            @"ms": @((int)lround(-[start timeIntervalSinceNow] * 1000))};

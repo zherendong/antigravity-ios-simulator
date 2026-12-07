@@ -15,6 +15,13 @@ export interface SimAxCallbacks {
   onExit?: (reason: string) => void;
 }
 
+/** A failure the helper reported; `retry` marks one that usually passes within seconds (no app in front yet). */
+export class SimAxError extends Error {
+  constructor(message: string, readonly retry: boolean) {
+    super(message);
+  }
+}
+
 /** The first tree starts the translator, which takes a second or two; later ones take tens of milliseconds. */
 export const SIM_AX_TIMEOUT_MS = 15_000;
 
@@ -98,7 +105,7 @@ export function startSimAx(
     pending.delete(message.id);
     clearTimeout(request.timer);
     if (message.ok && message.tree) request.resolve(toAxNode(message.tree));
-    else request.reject(new Error(String(message.error ?? 'sim-ax could not read the element tree')));
+    else request.reject(new SimAxError(String(message.error ?? 'sim-ax could not read the element tree'), message.retry === true));
   };
 
   child.stdout.setEncoding('utf8');

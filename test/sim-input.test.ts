@@ -84,7 +84,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     getDevicesCache: () => [],
     getCapabilities: () => ({ kind: 'axe', label: 'test' }),
     getBackend: () => ({
-      capabilities: { kind: 'axe', label: 'test' },
+      capabilities: { kind: 'axe', label: 'test', interactiveInput: true },
       tap: async (_u: string, x: number, y: number) => void backendCalls.push(`tap ${x},${y}`),
       swipe: async () => void backendCalls.push('swipe'),
       pressButton: async (_u: string, button: string) => void backendCalls.push(`button ${button}`),

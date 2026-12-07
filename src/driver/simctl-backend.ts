@@ -152,6 +152,16 @@ function recentFrom(rings: LogRings, includeSystem: boolean): LogEntry[] {
   return [...olderAppLines, ...rings.all];
 }
 
+/**
+ * simctl cannot send input or read the element tree; the plugin's native helpers do, with AXe as their fallback.
+ * Reaching this driver means neither could.
+ */
+function helperUnavailable(what: string): Error {
+  return new Error(
+    `${what} is not available right now: the plugin's helper for this simulator is not ready (a simulator that has just booted takes a few more seconds; try again), and AXe, the fallback, is not installed (brew install cameroncooke/axe/axe).`,
+  );
+}
+
 export class SimctlBackend implements SimulatorBackend {
   readonly capabilities: BackendCapabilities = {
     kind: 'simctl',
@@ -287,9 +297,7 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   async setOrientation(_udid: string, _orientation: Orientation): Promise<void> {
-    throw new Error(
-      'Programmatic device rotation requires AXe (`brew install cameroncooke/axe/axe`) or Demo Mode.',
-    );
+    throw helperUnavailable('Rotation');
   }
 
   async screenshot(udid: string): Promise<FramePayload> {
@@ -343,7 +351,7 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   async tap(_udid: string, _x: number, _y: number): Promise<void> {
-    throw new Error('Direct touch injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Touch input');
   }
 
   async swipe(
@@ -354,23 +362,23 @@ export class SimctlBackend implements SimulatorBackend {
     _toY: number,
     _durationMs?: number,
   ): Promise<void> {
-    throw new Error('Swipe injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Swipe input');
   }
 
   async typeText(_udid: string, _text: string): Promise<void> {
-    throw new Error('Keyboard injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Typing');
   }
 
   async pressKey(_udid: string, _key: string): Promise<void> {
-    throw new Error('Key injection requires AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Key input');
   }
 
   async pressButton(_udid: string, _button: HardwareButton): Promise<void> {
-    throw new Error('Hardware buttons require AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Hardware buttons');
   }
 
   async describeUi(_udid: string): Promise<AxNode> {
-    throw new Error('Accessibility tree inspection requires AXe. Install it via: brew install cameroncooke/axe/axe');
+    throw helperUnavailable('Reading the element tree');
   }
 
   async getRecentLogs(

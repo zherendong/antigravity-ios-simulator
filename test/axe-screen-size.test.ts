@@ -67,6 +67,16 @@ describe('AxeBackend screen size measurement', () => {
     expect(dev.screenPoints).toEqual({ width: 402, height: 874, scale: 3 });
   });
 
+  it('leaves measuring to the native element-tree helper when it is available', async () => {
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([{ ...booted }]);
+    const { backend, send } = backendWithRoot({ x: 0, y: 0, width: 466, height: 678 });
+    backend.measureScreensOnList = false;
+
+    const [dev] = await backend.listDevices();
+    expect(send).not.toHaveBeenCalled();
+    expect(dev.screenPoints).toEqual({ width: 393, height: 852, scale: 3 });
+  });
+
   it('does not measure simulators that are not booted', async () => {
     vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([{ ...booted, state: 'Shutdown' }]);
     const { backend, send } = backendWithRoot({ x: 0, y: 0, width: 466, height: 678 });
