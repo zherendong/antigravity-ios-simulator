@@ -6,12 +6,17 @@
 // callbacks: each new frame is encoded right away, at most --fps times per second (the simulator draws
 // up to 120 Hz), so a still screen costs nothing and motion is not re-sampled on a fixed clock.
 //
+// The framebuffer keeps the panel's portrait layout when the interface rotates, with the picture drawn
+// sideways. Each frame is turned upright using the screen's reported interface orientation (the value
+// `simctl io screenshot` also goes by), so a landscape interface streams as landscape video.
+//
 // Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>]
 //
 // stdout: binary messages, each [1-byte type][4-byte big-endian payload length][payload]
 //   type 1  video config  UTF-8 JSON {"codec","width","height","description"}; description is the
 //                         base64 AVCDecoderConfigurationRecord (avcC). Sent before the first keyframe
-//                         and again whenever the encoder's parameters change (e.g. the screen resized).
+//                         and again whenever the encoder's parameters change (the screen resized or
+//                         the interface rotated).
 //   type 2  video frame   [1-byte flags, bit 0 = keyframe][8-byte big-endian timestamp in microseconds]
 //                         [one H.264 access unit in AVCC form: 4-byte length-prefixed NAL units]
 // stdin:  newline-separated commands. "keyframe" makes the next frame a keyframe and sends it even
@@ -170,6 +175,57 @@ static BOOL ensureSession(int32_t width, int32_t height) {
   return YES;  // the first frame of a new session is a keyframe
 }
 
+// --- upright frames ---------------------------------------------------------------------------
+
+// How to turn the framebuffer so the interface reads upright, from the screen's uiOrientation
+// (measured on Xcode 27: 4 has the picture's top along the framebuffer's right edge).
+static CFStringRef uprightRotation(id screen) {
+  id properties = call0(screen, @"screenProperties");
+  SEL selector = NSSelectorFromString(@"uiOrientation");
+  long long orientation = [properties respondsToSelector:selector] ? MSG(long long, id, SEL)(properties, selector) : 1;
+  switch (orientation) {
+    case 2: return kVTRotation_180;
+    case 3: return kVTRotation_CW90;
+    case 4: return kVTRotation_CCW90;
+    default: return NULL;
+  }
+}
+
+static VTPixelRotationSessionRef rotator;
+static CFStringRef rotatorAngle;
+static CVPixelBufferPoolRef uprightPool;  // full-size upright frames, for when the encoder also scales
+static size_t uprightPoolWidth, uprightPoolHeight;
+static OSType uprightPoolFormat;
+
+static BOOL rotate(CVPixelBufferRef source, CVPixelBufferRef destination, CFStringRef angle) {
+  if (!rotator && VTPixelRotationSessionCreate(NULL, &rotator) != noErr) return NO;
+  if (angle != rotatorAngle) {
+    VTSessionSetProperty(rotator, kVTPixelRotationPropertyKey_Rotation, angle);
+    rotatorAngle = angle;
+  }
+  return VTPixelRotationSessionRotateImage(rotator, source, destination) == noErr;
+}
+
+static CVPixelBufferRef createUprightBuffer(size_t width, size_t height, OSType format) {
+  if (!uprightPool || width != uprightPoolWidth || height != uprightPoolHeight || format != uprightPoolFormat) {
+    if (uprightPool) CVPixelBufferPoolRelease(uprightPool);
+    uprightPool = NULL;
+    NSDictionary *attributes = @{
+      (id)kCVPixelBufferWidthKey : @(width),
+      (id)kCVPixelBufferHeightKey : @(height),
+      (id)kCVPixelBufferPixelFormatTypeKey : @(format),
+      (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+    };
+    CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attributes, &uprightPool);
+    uprightPoolWidth = width;
+    uprightPoolHeight = height;
+    uprightPoolFormat = format;
+  }
+  CVPixelBufferRef buffer = NULL;
+  if (uprightPool) CVPixelBufferPoolCreatePixelBuffer(NULL, uprightPool, &buffer);
+  return buffer;
+}
+
 // --- main -------------------------------------------------------------------------------------
 
 static id findMainScreen(id device) {
@@ -236,8 +292,12 @@ int main(int argc, char **argv) {
       @autoreleasepool {
         IOSurfaceRef surface = (__bridge IOSurfaceRef)call0(screen, @"framebufferSurface");
         if (!surface) return;
-        int32_t width = ((int32_t)(IOSurfaceGetWidth(surface) * scale) + 1) & ~1;
-        int32_t height = ((int32_t)(IOSurfaceGetHeight(surface) * scale) + 1) & ~1;
+        CFStringRef angle = uprightRotation(screen);
+        BOOL quarterTurn = angle == kVTRotation_CW90 || angle == kVTRotation_CCW90;
+        size_t uprightWidth = quarterTurn ? IOSurfaceGetHeight(surface) : IOSurfaceGetWidth(surface);
+        size_t uprightHeight = quarterTurn ? IOSurfaceGetWidth(surface) : IOSurfaceGetHeight(surface);
+        int32_t width = ((int32_t)(uprightWidth * scale) + 1) & ~1;
+        int32_t height = ((int32_t)(uprightHeight * scale) + 1) & ~1;
         if (ensureSession(width, height)) forceKey = YES;
         if (!announced) {
           fprintf(stderr, "ready %dx%d\n", width, height);
@@ -246,8 +306,24 @@ int main(int argc, char **argv) {
         CVPixelBufferRef source = NULL, copy = NULL;
         if (CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &source) != kCVReturnSuccess) return;
         CVPixelBufferPoolCreatePixelBuffer(NULL, VTCompressionSessionGetPixelBufferPool(session), &copy);
-        // Copy (and scale) first so the encoder never reads a framebuffer the simulator is redrawing.
-        if (copy && VTPixelTransferSessionTransferImage(transfer, source, copy) == noErr) {
+        // Copy (turn, scale) first so the encoder never reads a framebuffer the simulator is redrawing. The
+        // rotation session does not scale or convert pixel formats, so it writes the encoder's buffer directly
+        // only when sizes match; otherwise it goes through a full-size upright buffer in the framebuffer's format.
+        BOOL copied = NO;
+        if (copy && !angle) {
+          copied = VTPixelTransferSessionTransferImage(transfer, source, copy) == noErr;
+        } else if (copy) {
+          BOOL sameShape = (size_t)width == uprightWidth && (size_t)height == uprightHeight &&
+                           CVPixelBufferGetPixelFormatType(copy) == CVPixelBufferGetPixelFormatType(source);
+          if (sameShape) {
+            copied = rotate(source, copy, angle);
+          } else {
+            CVPixelBufferRef upright = createUprightBuffer(uprightWidth, uprightHeight, CVPixelBufferGetPixelFormatType(source));
+            copied = upright && rotate(source, upright, angle) && VTPixelTransferSessionTransferImage(transfer, upright, copy) == noErr;
+            if (upright) CVPixelBufferRelease(upright);
+          }
+        }
+        if (copied) {
           NSDictionary *options = forceKey ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
           forceKey = NO;
           CMTime pts = CMTimeMake((int64_t)(hostSeconds() * 1e6), 1000000);

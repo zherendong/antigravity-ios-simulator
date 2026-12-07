@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { FramePayload, HardwareButton, LogEntry, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
-import type { SimInputSession } from '../driver/sim-input.js';
+import { isLandscape, toPanelPoint, type InterfaceOrientation, type SimInputSession } from '../driver/sim-input.js';
 import type { BackendManager } from '../driver/manager.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
@@ -34,10 +34,29 @@ interface ClientState {
  * newest positions, then the lift, so drags follow the pointer and long presses work. The split exists because
  * a live finger-down through AXe costs ~300 ms while its moves cost ~17-45 ms.
  */
+/**
+ * A gesture delivered by the in-simulator helper. Points arrive in the upright screen the pane shows (landscape
+ * when the app on screen is); the orientation is fixed when the finger goes down so one gesture never jumps.
+ */
+interface DirectTouchRoute {
+  session: SimInputSession;
+  width: number;
+  height: number;
+  orientation: InterfaceOrientation | null;
+}
+
+function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number): void {
+  const p = toPanelPoint(x / route.width, y / route.height, route.orientation);
+  route.session[phase](p.x, p.y);
+}
+
+/** How long rotate() waits for the app on screen to follow a device rotation. */
+const ROTATE_WAIT_MS = 1000;
+
 interface TouchGesture {
   udid: string;
   /** Delivered straight through the in-simulator helper (no AXe), with positions normalized to the screen. */
-  direct: { session: SimInputSession; width: number; height: number } | null;
+  direct: DirectTouchRoute | null;
   startX: number;
   startY: number;
   lastX: number;
@@ -71,6 +90,8 @@ export class SimulatorWsHub {
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   private simInput: SimInputSession | null = null;
+  /** The orientation each simulator was last turned to here; the screen differs when its app does not rotate. */
+  private deviceOrientations = new Map<string, Orientation>();
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
    * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
   private deviceWatch: NodeJS.Timeout | null = null;
@@ -160,6 +181,9 @@ export class SimulatorWsHub {
   restartStream(): void {
     this.stopFrameStream();
     this.stopSimInput();
+    for (const device of this.manager.getDevicesCache()) {
+      if (device.state !== 'Booted') this.deviceOrientations.delete(device.udid);  // a reboot starts in portrait
+    }
     this.videoFailedUdid = null;
     this.lastDeviceKey = this.deviceKey();
     this.manager.stopLogStream();
@@ -284,10 +308,12 @@ export class SimulatorWsHub {
       };
       const device = this.manager.getActiveDevice();
       if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
-        const width = Math.min(device.screenPoints.width, device.screenPoints.height);
-        const height = Math.max(device.screenPoints.width, device.screenPoints.height);
-        gesture.direct = { session: this.simInput, width, height };
-        this.simInput.down(x / width, y / height);
+        const orientation = this.simInput.interfaceOrientation;
+        const short = Math.min(device.screenPoints.width, device.screenPoints.height);
+        const long = Math.max(device.screenPoints.width, device.screenPoints.height);
+        const landscape = isLandscape(orientation);
+        gesture.direct = { session: this.simInput, orientation, width: landscape ? long : short, height: landscape ? short : long };
+        sendDirect(gesture.direct, 'down', x, y);
       } else if (this.manager.getBackend().touchDown) {
         gesture.holdTimer = setTimeout(() => this.goLive(gesture), LIVE_AFTER_MS);
       }
@@ -301,7 +327,7 @@ export class SimulatorWsHub {
     gesture.lastY = y;
     if (msg.phase === 'move') {
       if (gesture.direct) {
-        gesture.direct.session.move(x / gesture.direct.width, y / gesture.direct.height);
+        sendDirect(gesture.direct, 'move', x, y);
         return;
       }
       if (!gesture.contact) return;  // not live yet: the live finger catches up when it starts
@@ -358,7 +384,7 @@ export class SimulatorWsHub {
     );
     try {
       if (gesture.direct) {
-        gesture.direct.session.up(lastX / gesture.direct.width, lastY / gesture.direct.height);
+        sendDirect(gesture.direct, 'up', lastX, lastY);
         ws?.send(JSON.stringify({ type: 'ack', seq, ok: true }));
         return;
       }
@@ -461,15 +487,49 @@ export class SimulatorWsHub {
     }
   }
 
-  /** Keeps the in-simulator touch helper running for the active booted simulator while panes are connected. */
+  /**
+   * Rotates the active simulator through the in-simulator helper, starting it if no pane has. Resolves to the
+   * orientation of the app on screen once it follows (it stays put if the app does not support the new
+   * orientation), or to null when the helper is not available and the caller should use the driver.
+   */
+  async rotate(udid: string, to: Orientation): Promise<Orientation | null> {
+    if (this.manager.getActiveUdid() !== udid) return null;
+    this.ensureSimInput();
+    const session = this.simInput?.udid === udid ? this.simInput : null;
+    if (!session) return null;
+    session.rotate(to);
+    this.deviceOrientations.set(udid, to);
+    const onScreen = () => (session.interfaceOrientation === null ? null : isLandscape(session.interfaceOrientation) ? 'landscape' : 'portrait');
+    const deadline = Date.now() + ROTATE_WAIT_MS;
+    while (Date.now() < deadline && onScreen() !== to && this.simInput === session) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return onScreen() ?? to;
+  }
+
+  /** Which way rotate() last turned this simulator, or null if it has not since the simulator booted. */
+  deviceOrientation(udid: string): Orientation | null {
+    return this.deviceOrientations.get(udid) ?? null;
+  }
+
+  /** Keeps the in-simulator input helper running for the active booted simulator while panes are connected. */
   private ensureSimInput(): void {
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== 'Booted') return;
     if (this.simInput?.udid === device.udid) return;
     this.stopSimInput();
+    const udid = device.udid;
     let session: SimInputSession | null = null;
-    session = this.manager.startSimInput(() => {
-      if (this.simInput === session) this.simInput = null;  // gestures fall back to AXe
+    session = this.manager.startSimInput({
+      onExit: () => {
+        if (this.simInput === session) this.simInput = null;  // input falls back to AXe
+      },
+      onOrientation: (orientation) => {
+        if (this.simInput !== session) return;
+        if (this.manager.setLiveOrientation(udid, isLandscape(orientation) ? 'landscape' : 'portrait')) {
+          this.broadcastJson({ type: 'state_changed' });
+        }
+      },
     });
     this.simInput = session;
   }

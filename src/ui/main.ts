@@ -1402,6 +1402,7 @@ async function runControl(action: string, payload?: Record<string, unknown>) {
     if (res?.structuredContent && res.structuredContent.env) {
       applySnapshot(res.structuredContent as PrivateAppSnapshot);
     }
+    if (typeof res?.structuredContent?.notice === 'string') showToast(res.structuredContent.notice);
     return res?.structuredContent ?? null;
   } catch (err: any) {
     showToast(String(err?.message || err));

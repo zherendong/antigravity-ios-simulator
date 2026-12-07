@@ -1,4 +1,4 @@
-// sim-input: delivers touches to a booted iOS Simulator from inside it.
+// sim-input: delivers touches, the Home button and rotation to a booted iOS Simulator from inside it.
 //
 // Built for the iOS Simulator and started with `xcrun simctl spawn <udid> <path>/sim-input`. Simulator programs
 // carry their entitlements in a __TEXT,__entitlements section; this one embeds the HID client entitlements
@@ -12,10 +12,19 @@
 // The Home button works the same way: a consumer-page Menu key (page 0x0C, usage 0x40) pressed and released,
 // attributed to the simulator's "CoreDevice mainScreenButtons" service.
 //
+// Rotation sets the simulated device orientation with BackBoardServices'
+// BKSHIDServicesSetDeviceOrientationForAutomation (allowed by the com.apple.backboardd.setDeviceOrientation
+// entitlement), the call CoreSimulator's own orientation control server makes. The app on screen then rotates
+// if it supports that orientation. The interface orientation is watched with FrontBoardServices'
+// FBSOrientationObserver. Touch coordinates stay in the panel's portrait layout whatever the orientation.
+//
 // stdin:  one command per line: "down x y", "move x y", "up x y", with x and y normalized to 0..1 in the main
-//         display's portrait coordinates, or "button home". The program exits when stdin closes.
+//         display's portrait coordinates; "button home"; or "orient N" with N a UIDeviceOrientation
+//         (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits when stdin closes.
 // stdout: "touchscreen yes|no" and "buttons yes|no" at start and whenever they change (re-checked every
-//         second), so the caller knows whether to send input here or use another input path.
+//         second), so the caller knows whether to send input here or use another input path; and
+//         "orientation N" with N the UIInterfaceOrientation of the app on screen (1 portrait, 2 upside down,
+//         3 landscape right, 4 landscape left) at start and whenever it changes.
 
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
@@ -56,6 +65,15 @@ static NSString *mainDisplay;
 static uint64_t touchscreen;  // sender ID of the main display's CoreDevice touchscreen, 0 if none
 static uint64_t buttons;      // sender ID of the CoreDevice mainScreenButtons service, 0 if none
 static int reportedTouchscreen = -1, reportedButtons = -1;
+static void (*SetDeviceOrientation)(int);  // NULL if BackBoardServices lacks it
+static id orientationObserver;             // FBSOrientationObserver, nil if unavailable
+static long long reportedOrientation = -1;
+
+static void reportOrientation(long long orientation) {
+  if (orientation < 1 || orientation > 4 || orientation == reportedOrientation) return;
+  reportedOrientation = orientation;
+  printf("orientation %lld\n", orientation);
+}
 
 static void refreshServices(void) {
   uint64_t foundTouchscreen = 0, foundButtons = 0;
@@ -154,9 +172,29 @@ int main(int argc, char **argv) {
     }
     [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) { refreshServices(); }];
 
+    void *backboard = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+    SetDeviceOrientation = backboard ? dlsym(backboard, "BKSHIDServicesSetDeviceOrientationForAutomation") : NULL;
+    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
+    Class observerClass = NSClassFromString(@"FBSOrientationObserver");
+    if (observerClass) {
+      orientationObserver = [[observerClass alloc] init];
+      MSG(void, id, SEL, id)(orientationObserver, NSSelectorFromString(@"setHandler:"), ^(id update) {
+        long long orientation = MSG(long long, id, SEL)(update, NSSelectorFromString(@"orientation"));
+        dispatch_async(dispatch_get_main_queue(), ^{ reportOrientation(orientation); });
+      });
+      reportOrientation(MSG(long long, id, SEL)(orientationObserver, NSSelectorFromString(@"activeInterfaceOrientation")));
+    }
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
       char line[128];
       while (fgets(line, sizeof line, stdin)) {
+        int orientation;
+        if (sscanf(line, "orient %d", &orientation) == 1) {
+          if (SetDeviceOrientation && orientation >= 1 && orientation <= 4) {
+            dispatch_async(dispatch_get_main_queue(), ^{ SetDeviceOrientation(orientation); });
+          }
+          continue;
+        }
         if (strncmp(line, "button home", 11) == 0) {
           dispatch_async(dispatch_get_main_queue(), ^{ pressButton(0x0C, 0x40); });  // consumer page, Menu
           continue;

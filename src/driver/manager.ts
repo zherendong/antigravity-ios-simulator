@@ -1,4 +1,4 @@
-import type { DeviceInfo, EnvStatus, FramePayload } from '../shared/types.js';
+import type { DeviceInfo, EnvStatus, FramePayload, Orientation } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -6,7 +6,7 @@ import type {
   VideoStreamCallbacks,
   VideoStreamHandle,
 } from './backend.js';
-import { findSimInputBinary, startSimInput, type SimInputSession } from './sim-input.js';
+import { findSimInputBinary, startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { findSimStreamBinary, startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
@@ -21,6 +21,8 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
+  /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
+  private liveOrientations = new Map<string, Orientation>();
   readonly coordinator = new InteractionCoordinator();
 
   constructor(initialDemoMode = process.env.SIM_MOCK === '1') {
@@ -86,6 +88,11 @@ export class BackendManager {
     } catch {
       this.devicesCache = [];
     }
+    for (const device of this.devicesCache) {
+      if (device.state !== 'Booted') this.liveOrientations.delete(device.udid);
+      const live = this.liveOrientations.get(device.udid);
+      if (live) device.orientation = live;
+    }
     if (this.activeUdid && !this.devicesCache.some((d) => d.udid === this.activeUdid)) {
       this.activeUdid = null;
     }
@@ -103,6 +110,15 @@ export class BackendManager {
     try {
       await this.activeBackend.measureScreen(udid);
     } catch {}
+  }
+
+  /** Records the orientation of the app on screen; returns true when the reported orientation changed. */
+  setLiveOrientation(udid: string, orientation: Orientation): boolean {
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    const changed = (this.liveOrientations.get(udid) ?? device?.orientation) !== orientation;
+    this.liveOrientations.set(udid, orientation);
+    if (device) device.orientation = orientation;
+    return changed;
   }
 
   getActiveUdid(): string | null {
@@ -158,14 +174,14 @@ export class BackendManager {
   }
 
   /**
-   * Starts the in-simulator touch helper for the active simulator, or returns null when it is not available
+   * Starts the in-simulator input helper for the active simulator, or returns null when it is not available
    * (demo mode, environment not ready, non-macOS, or the helper was not built).
    */
-  startSimInput(onExit?: (reason: string) => void): SimInputSession | null {
+  startSimInput(callbacks: SimInputCallbacks = {}): SimInputSession | null {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
     const binary = findSimInputBinary();
     if (!binary) return null;
-    return startSimInput(binary, this.activeUdid, onExit);
+    return startSimInput(binary, this.activeUdid, callbacks);
   }
 
   dispose(): void {

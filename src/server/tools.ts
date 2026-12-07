@@ -750,15 +750,20 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const next: Orientation =
           args.orientation === 'landscape' || args.orientation === 'portrait'
             ? args.orientation
-            : target.orientation === 'landscape'
+            : (hub.deviceOrientation(udid) ?? target.orientation) === 'landscape'
               ? 'portrait'
               : 'landscape';
-        await backend.setOrientation(udid, next);
+        const onScreen = await hub.rotate(udid, next);
+        if (onScreen === null) await backend.setOrientation(udid, next);
         await manager.refreshDevices();
         if (udid === manager.getActiveUdid()) {
           hub.broadcastJson({ type: 'state_changed' });
         }
-        return { content: [{ type: 'text', text: `Rotated simulator to ${next}.` }] };
+        const text =
+          onScreen === null || onScreen === next
+            ? `Rotated simulator to ${next}.`
+            : `Rotated the device to ${next}; the app on screen does not support ${next} and stays in ${onScreen}.`;
+        return { content: [{ type: 'text', text }] };
       }
 
       throw new Error(`Unsupported sim_interact action: ${action}`);
@@ -953,9 +958,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const target = await resolveTargetDevice(activeUdid);
       const backend = manager.getBackend();
 
+      let notice: string | undefined;
       if (action === 'rotate') {
-        const next: Orientation = target.orientation === 'landscape' ? 'portrait' : 'landscape';
-        await backend.setOrientation(target.udid, next);
+        const current = hub.deviceOrientation(target.udid) ?? target.orientation;
+        const next: Orientation = current === 'landscape' ? 'portrait' : 'landscape';
+        const onScreen = await hub.rotate(target.udid, next);
+        if (onScreen === null) await backend.setOrientation(target.udid, next);
+        if (onScreen !== null && onScreen !== next) notice = `The device is now in ${next}, but this screen does not rotate`;
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
@@ -977,7 +986,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         hub.restartStream();
         hub.broadcastJson({ type: 'state_changed' });
       }
-      return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
+      return { content: [{ type: 'text', text: notice ?? 'ok' }], structuredContent: notice ? { ...snapshot, notice } : snapshot };
     }
 
     if (name === 'app_logs') {
