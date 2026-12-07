@@ -7,24 +7,26 @@ const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
 describe('SimInputStatusParser', () => {
-  it('reports touchscreen availability from split lines and ignores anything else', () => {
-    const seen: boolean[] = [];
-    const parser = new SimInputStatusParser((v) => seen.push(v));
+  it('reports which services are available from split lines and ignores anything else', () => {
+    const seen: string[] = [];
+    const parser = new SimInputStatusParser((service, ready) => seen.push(`${service} ${ready}`));
     parser.push('touchscreen y');
-    parser.push('es\nnoise\ntouchscreen no\n');
-    expect(seen).toEqual([true, false]);
+    parser.push('es\nnoise\nbuttons yes\ntouchscreen no\n');
+    expect(seen).toEqual(['touchscreen true', 'buttons true', 'touchscreen false']);
   });
 });
 
-function setup(ready: boolean) {
+function setup(ready: boolean, buttonsReady = ready) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
   const session = {
     udid: UDID,
     touchscreenReady: ready,
+    buttonsReady,
     down: (x: number, y: number) => void helperCalls.push(`down ${x.toFixed(3)},${y.toFixed(3)}`),
     move: (x: number, y: number) => void helperCalls.push(`move ${x.toFixed(3)},${y.toFixed(3)}`),
     up: (x: number, y: number) => void helperCalls.push(`up ${x.toFixed(3)},${y.toFixed(3)}`),
+    pressHome: () => void helperCalls.push('home'),
     stop: () => void helperCalls.push('stop'),
   };
   const manager = {
@@ -34,6 +36,7 @@ function setup(ready: boolean) {
       capabilities: { kind: 'axe', label: 'test' },
       tap: async (_u: string, x: number, y: number) => void backendCalls.push(`tap ${x},${y}`),
       swipe: async () => void backendCalls.push('swipe'),
+      pressButton: async (_u: string, button: string) => void backendCalls.push(`button ${button}`),
     }),
     coordinator: { recordHumanStep() {} },
     ensureLogStream() {},
@@ -53,6 +56,8 @@ async function connect(hub: SimulatorWsHub) {
 }
 const touch = (ws: WebSocket, phase: string, x: number, y: number) =>
   ws.send(JSON.stringify({ type: 'touch', phase, x, y, expectedUdid: UDID, seq: 1 }));
+const press = (ws: WebSocket, button: string) =>
+  ws.send(JSON.stringify({ type: 'button', button, expectedUdid: UDID, seq: 2 }));
 
 describe('SimulatorWsHub with the in-simulator touch helper', () => {
   let hub: SimulatorWsHub | null = null;
@@ -85,6 +90,31 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     await tick();
     expect(made.helperCalls).toEqual([]);
     expect(made.backendCalls).toEqual(['tap 101,100']);
+    ws.close();
+  });
+
+  it('presses Home through the helper and leaves other buttons to AXe', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    press(ws, 'home');
+    press(ws, 'lock');
+    await tick();
+    expect(made.helperCalls).toEqual(['home']);
+    expect(made.backendCalls).toEqual(['button lock']);
+    ws.close();
+  });
+
+  it('presses Home through AXe while the helper has no button service yet', async () => {
+    const made = setup(true, false);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    press(ws, 'home');
+    await tick();
+    expect(made.helperCalls).toEqual([]);
+    expect(made.backendCalls).toEqual(['button home']);
     ws.close();
   });
 

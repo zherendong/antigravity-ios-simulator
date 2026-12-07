@@ -8,10 +8,13 @@ export interface SimInputSession {
   readonly udid: string;
   /** The simulator has a touchscreen this helper can deliver touches to (otherwise use another input path). */
   readonly touchscreenReady: boolean;
+  /** The simulator has the hardware-button service this helper presses Home through. */
+  readonly buttonsReady: boolean;
   /** x and y are normalized to 0..1 in the main display's portrait coordinates. */
   down(x: number, y: number): void;
   move(x: number, y: number): void;
   up(x: number, y: number): void;
+  pressHome(): void;
   stop(): void;
 }
 
@@ -22,19 +25,20 @@ export function findSimInputBinary(): string | null {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Reads the helper's status lines ("touchscreen yes" / "touchscreen no"), which may arrive split across chunks. */
+export type SimInputService = 'touchscreen' | 'buttons';
+
+/** Reads the helper's status lines ("touchscreen yes", "buttons no", ...), which may arrive split across chunks. */
 export class SimInputStatusParser {
   private pending = '';
-  constructor(private readonly onTouchscreen: (ready: boolean) => void) {}
+  constructor(private readonly onStatus: (service: SimInputService, ready: boolean) => void) {}
 
   push(chunk: string): void {
     this.pending += chunk;
     const lines = this.pending.split('\n');
     this.pending = lines.pop() ?? '';
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed === 'touchscreen yes') this.onTouchscreen(true);
-      else if (trimmed === 'touchscreen no') this.onTouchscreen(false);
+      const match = /^(touchscreen|buttons) (yes|no)$/.exec(line.trim());
+      if (match) this.onStatus(match[1] as SimInputService, match[2] === 'yes');
     }
   }
 }
@@ -42,11 +46,11 @@ export class SimInputStatusParser {
 /** Starts the helper inside the simulator with `xcrun simctl spawn`; it exits when its stdin closes. */
 export function startSimInput(binary: string, udid: string, onExit?: (reason: string) => void): SimInputSession {
   const child = spawn('xcrun', ['simctl', 'spawn', udid, binary], { stdio: ['pipe', 'pipe', 'pipe'] });
-  let ready = false;
+  const ready = { touchscreen: false, buttons: false };
   let ended = false;
   let stderrTail = '';
-  const parser = new SimInputStatusParser((value) => {
-    ready = value;
+  const parser = new SimInputStatusParser((service, value) => {
+    ready[service] = value;
   });
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => parser.push(chunk));
@@ -57,7 +61,6 @@ export function startSimInput(binary: string, udid: string, onExit?: (reason: st
   const finish = (reason: string) => {
     if (ended) return;
     ended = true;
-    ready = false;
     onExit?.(reason);
   };
   child.on('error', (err) => finish(`sim-input could not start: ${err.message}`));
@@ -65,22 +68,25 @@ export function startSimInput(binary: string, udid: string, onExit?: (reason: st
     finish(`sim-input stopped (code=${code ?? 'null'}, signal=${signal ?? 'none'})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`),
   );
 
-  const write = (command: string, x: number, y: number) => {
-    if (ended) return;
-    child.stdin.write(`${command} ${x.toFixed(5)} ${y.toFixed(5)}\n`);
+  const write = (line: string) => {
+    if (!ended) child.stdin.write(`${line}\n`);
   };
+  const point = (x: number, y: number) => `${x.toFixed(5)} ${y.toFixed(5)}`;
   return {
     udid,
     get touchscreenReady() {
-      return ready && !ended;
+      return ready.touchscreen && !ended;
     },
-    down: (x, y) => write('down', x, y),
-    move: (x, y) => write('move', x, y),
-    up: (x, y) => write('up', x, y),
+    get buttonsReady() {
+      return ready.buttons && !ended;
+    },
+    down: (x, y) => write(`down ${point(x, y)}`),
+    move: (x, y) => write(`move ${point(x, y)}`),
+    up: (x, y) => write(`up ${point(x, y)}`),
+    pressHome: () => write('button home'),
     stop() {
       if (ended) return;
       ended = true;
-      ready = false;
       try { child.stdin.end(); } catch {}
       try { child.kill('SIGTERM'); } catch {}
     },

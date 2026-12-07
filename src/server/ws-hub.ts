@@ -441,7 +441,11 @@ export class SimulatorWsHub {
           kind: 'button',
           summary: `Pressed ${button} button`,
         });
-        await backend.pressButton(udid, button);
+        if (button === 'home' && this.simInput?.udid === udid && this.simInput.buttonsReady) {
+          this.simInput.pressHome();
+        } else {
+          await backend.pressButton(udid, button);
+        }
       }
       ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: true, clientTs: msg.clientTs }));
     } catch (err: any) {

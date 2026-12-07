@@ -9,10 +9,13 @@
 // example AXe's input broker) has used it: the system delivers touches only from a touchscreen it trusts. Each
 // touch has the same structure dtuhidd sends: a finger collection event with one finger contact.
 //
+// The Home button works the same way: a consumer-page Menu key (page 0x0C, usage 0x40) pressed and released,
+// attributed to the simulator's "CoreDevice mainScreenButtons" service.
+//
 // stdin:  one command per line: "down x y", "move x y", "up x y", with x and y normalized to 0..1 in the main
-//         display's portrait coordinates. The program exits when stdin closes.
-// stdout: "touchscreen yes" or "touchscreen no" at start and whenever that changes (re-checked every second),
-//         so the caller knows whether to send touches here or use another input path.
+//         display's portrait coordinates, or "button home". The program exits when stdin closes.
+// stdout: "touchscreen yes|no" and "buttons yes|no" at start and whenever they change (re-checked every
+//         second), so the caller knows whether to send input here or use another input path.
 
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
@@ -38,6 +41,7 @@ enum {
   kCollectionIndex = 0x400002,
 };
 
+static IOHIDEventRef (*CreateKeyboard)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t);
 static IOHIDEventRef (*CreateFinger)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, double, double, double, double, double, Boolean, Boolean, uint32_t);
 static void (*AppendEvent)(IOHIDEventRef, IOHIDEventRef, uint32_t);
 static void (*SetInteger)(IOHIDEventRef, uint32_t, long);
@@ -50,23 +54,44 @@ static IOHIDEventSystemClientRef dispatcher;
 static id monitor;
 static NSString *mainDisplay;
 static uint64_t touchscreen;  // sender ID of the main display's CoreDevice touchscreen, 0 if none
-static int reported = -1;
+static uint64_t buttons;      // sender ID of the CoreDevice mainScreenButtons service, 0 if none
+static int reportedTouchscreen = -1, reportedButtons = -1;
 
-static void refreshTouchscreen(void) {
-  uint64_t found = 0;
-  NSString *wanted = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", mainDisplay];
+static void refreshServices(void) {
+  uint64_t foundTouchscreen = 0, foundButtons = 0;
+  NSString *wantedTouchscreen = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", mainDisplay];
   for (id service in MSG(id, id, SEL)(monitor, NSSelectorFromString(@"services"))) {
-    id product = MSG(id, id, SEL, id)(service, NSSelectorFromString(@"propertyForKey:"), @"Product");
-    if (![[product description] isEqualToString:wanted]) continue;
+    NSString *product = [MSG(id, id, SEL, id)(service, NSSelectorFromString(@"propertyForKey:"), @"Product") description];
     uint64_t sid = MSG(unsigned long long, id, SEL)(service, NSSelectorFromString(@"serviceID"));
-    if (sid > found) found = sid;  // the newest one if dtuhidd registered several
+    // The newest one if dtuhidd registered several.
+    if ([product isEqualToString:wantedTouchscreen] && sid > foundTouchscreen) foundTouchscreen = sid;
+    if ([product isEqualToString:@"CoreDevice mainScreenButtons"] && sid > foundButtons) foundButtons = sid;
   }
-  touchscreen = found;
-  int now = found ? 1 : 0;
-  if (now != reported) {
-    reported = now;
-    printf("touchscreen %s\n", now ? "yes" : "no");
+  touchscreen = foundTouchscreen;
+  buttons = foundButtons;
+  int nowTouchscreen = touchscreen ? 1 : 0, nowButtons = buttons ? 1 : 0;
+  if (nowTouchscreen != reportedTouchscreen) {
+    reportedTouchscreen = nowTouchscreen;
+    printf("touchscreen %s\n", nowTouchscreen ? "yes" : "no");
   }
+  if (nowButtons != reportedButtons) {
+    reportedButtons = nowButtons;
+    printf("buttons %s\n", nowButtons ? "yes" : "no");
+  }
+}
+
+static void dispatchKey(uint32_t page, uint32_t usage, BOOL down) {
+  IOHIDEventRef key = CreateKeyboard(kCFAllocatorDefault, mach_absolute_time(), page, usage, down, 0);
+  SetSenderID(key, buttons);
+  ClientDispatch(dispatcher, key);
+  CFRelease(key);
+}
+
+static void pressButton(uint32_t page, uint32_t usage) {
+  if (!buttons) refreshServices();
+  if (!buttons) return;
+  dispatchKey(page, usage, YES);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ dispatchKey(page, usage, NO); });
 }
 
 static void sendTouch(double x, double y, uint32_t mask, BOOL touching) {
@@ -96,13 +121,14 @@ int main(int argc, char **argv) {
     dlopen("/System/Library/PrivateFrameworks/HID.framework/HID", RTLD_NOW);
     dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
     CreateFinger = dlsym(iokit, "IOHIDEventCreateDigitizerFingerEvent");
+    CreateKeyboard = dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
     AppendEvent = dlsym(iokit, "IOHIDEventAppendEvent");
     SetInteger = dlsym(iokit, "IOHIDEventSetIntegerValue");
     SetFloat = dlsym(iokit, "IOHIDEventSetFloatValue");
     SetSenderID = dlsym(iokit, "IOHIDEventSetSenderID");
     ClientCreate = dlsym(iokit, "IOHIDEventSystemClientCreateWithType");
     ClientDispatch = dlsym(iokit, "IOHIDEventSystemClientDispatchEvent");
-    if (!CreateFinger || !AppendEvent || !SetInteger || !SetFloat || !SetSenderID || !ClientCreate || !ClientDispatch) {
+    if (!CreateFinger || !CreateKeyboard || !AppendEvent || !SetInteger || !SetFloat || !SetSenderID || !ClientCreate || !ClientDispatch) {
       fprintf(stderr, "sim-input: IOKit HID event functions are missing\n");
       return 1;
     }
@@ -113,21 +139,28 @@ int main(int argc, char **argv) {
       fprintf(stderr, "sim-input: could not open the HID event system or find the main display\n");
       return 1;
     }
-    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"), @{ @"PrimaryUsagePage" : @0x0D, @"PrimaryUsage" : @0x04 });
+    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"), @[
+      @{ @"PrimaryUsagePage" : @0x0D, @"PrimaryUsage" : @0x04 },  // touchscreens
+      @{ @"PrimaryUsagePage" : @0x0B, @"PrimaryUsage" : @0x01 },  // the hardware-button service
+    ]);
     MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setEventHandler:"), ^(id service, id event) {});
     MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setDispatchQueue:"), dispatch_get_main_queue());
     MSG(void, id, SEL)(monitor, NSSelectorFromString(@"activate"));
-    refreshTouchscreen();
+    refreshServices();
     dispatcher = ClientCreate(kCFAllocatorDefault, 0 /* admin */, NULL);
     if (!dispatcher) {
       fprintf(stderr, "sim-input: could not create the HID dispatch client\n");
       return 1;
     }
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) { refreshTouchscreen(); }];
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) { refreshServices(); }];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
       char line[128];
       while (fgets(line, sizeof line, stdin)) {
+        if (strncmp(line, "button home", 11) == 0) {
+          dispatch_async(dispatch_get_main_queue(), ^{ pressButton(0x0C, 0x40); });  // consumer page, Menu
+          continue;
+        }
         char command[8];
         double x, y;
         if (sscanf(line, "%7s %lf %lf", command, &x, &y) != 3) continue;
@@ -136,7 +169,7 @@ int main(int argc, char **argv) {
         int kind = !strcmp(command, "down") ? 1 : !strcmp(command, "move") ? 2 : !strcmp(command, "up") ? 3 : 0;
         dispatch_async(dispatch_get_main_queue(), ^{
           if (kind == 1) {
-            if (!touchscreen) refreshTouchscreen();
+            if (!touchscreen) refreshServices();
             sendTouch(x, y, kEventRange | kEventTouch, YES);
           } else if (kind == 2) {
             sendTouch(x, y, kEventPosition, YES);
