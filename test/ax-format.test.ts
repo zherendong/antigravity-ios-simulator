@@ -124,6 +124,40 @@ describe('ax-format', () => {
     expect(hitTestAxNode(zeroSizedTree, 50, 50)?.label).toBe('Root');
   });
 
+  it('reports a home screen icon, not the shadow image behind its name', () => {
+    // Shaped like SpringBoard's tree on an iPhone 18 Pro Max (Xcode 27): the name has a text image and a
+    // larger, unnamed shadow image centered on it that reaches outside the icon.
+    const homeScreen: AxNode = {
+      type: 'Application',
+      label: 'SpringBoard',
+      frame: { x: 0, y: 0, width: 440, height: 956 },
+      children: [
+        {
+          type: 'Button',
+          label: 'Health',
+          frame: { x: 33, y: 418, width: 72, height: 94.7 },
+          children: [
+            { type: 'Group', frame: { x: 35, y: 420, width: 68, height: 68 } },
+            {
+              type: 'Group',
+              frame: { x: 42, y: 491, width: 53.7, height: 19.7 },
+              children: [
+                { type: 'Image', frame: { x: 9.5, y: 456.4, width: 119.7, height: 87.7 } },
+                { type: 'Image', frame: { x: 42, y: 491, width: 53.7, height: 19.7 } },
+              ],
+            },
+          ],
+        },
+        { type: 'Image', frame: { x: 200, y: 700, width: 40, height: 40 } },
+      ],
+    };
+    expect(hitTestAxNode(homeScreen, 69, 470)?.label).toBe('Health');  // on the icon, where the shadow reaches
+    expect(hitTestAxNode(homeScreen, 69, 500)?.label).toBe('Health');  // on the name
+    expect(hitTestAxNode(homeScreen, 20, 470)?.label).toBe('SpringBoard');  // beside the icon, inside the shadow
+    // An unnamed image that is not part of a named control is still reported as itself.
+    expect(hitTestAxNode(homeScreen, 220, 720)?.type).toBe('Image');
+  });
+
   it('finds element center by identifier or label', () => {
     const byId = findAxNodeByQuery(sampleTree, { identifier: 'sign_in_btn' });
     expect(byId?.center).toEqual({ x: 197, y: 525 });

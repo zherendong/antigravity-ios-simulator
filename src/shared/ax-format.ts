@@ -148,27 +148,53 @@ export function formatAxTree(root: AxNode, options: FormatAxOptions = {}): Forma
 /**
  * Finds the deepest visible accessibility node whose frame contains (x, y) in logical points.
  */
-export function hitTestAxNode(root: AxNode, x: number, y: number): AxNode | null {
-  if (root.hidden) return null;
-  const { frame } = root;
-  const inside =
+function frameContains(node: AxNode, x: number, y: number): boolean {
+  const { frame } = node;
+  return (
     frame.width > 0 &&
     frame.height > 0 &&
     x >= frame.x &&
     x <= frame.x + frame.width &&
     y >= frame.y &&
-    y <= frame.y + frame.height;
+    y <= frame.y + frame.height
+  );
+}
 
-  const children = root.children ?? [];
+function isNamed(node: AxNode): boolean {
+  return Boolean(node.label?.trim() || node.identifier?.trim() || node.value?.trim());
+}
+
+/** The deepest visible semantic node at (x, y), with its ancestors (outermost first). */
+function deepestHit(node: AxNode, x: number, y: number, ancestors: AxNode[]): { node: AxNode; ancestors: AxNode[] } | null {
+  if (node.hidden) return null;
+  const parent = ancestors[ancestors.length - 1];
+  const children = node.children ?? [];
+  // A leaf drawn beyond its parent (the soft shadow image iOS puts behind each home screen icon name is
+  // larger than the name) only counts inside the parent.
+  if (children.length === 0 && parent && parent.frame.width > 0 && parent.frame.height > 0 && !frameContains(parent, x, y)) {
+    return null;
+  }
+  const path = [...ancestors, node];
   for (let i = children.length - 1; i >= 0; i--) {
-    const hit = hitTestAxNode(children[i], x, y);
+    const hit = deepestHit(children[i], x, y, path);
     if (hit) return hit;
   }
+  return frameContains(node, x, y) && hasSemanticContent(node) ? { node, ancestors } : null;
+}
 
-  if (inside && hasSemanticContent(root)) {
-    return root;
+/**
+ * The element at (x, y) as an inspector should report it: the deepest visible node with semantic content
+ * whose frame contains the point. A nameless part of a named control (the icon image or name text inside a
+ * labelled home screen button) reports the control, which is how VoiceOver presents it too.
+ */
+export function hitTestAxNode(root: AxNode, x: number, y: number): AxNode | null {
+  const hit = deepestHit(root, x, y, []);
+  if (!hit || isNamed(hit.node)) return hit?.node ?? null;
+  for (let i = hit.ancestors.length - 1; i >= 0; i--) {
+    const ancestor = hit.ancestors[i];
+    if (!CONTAINER_TYPES.has(ancestor.type) && isNamed(ancestor)) return ancestor;
   }
-  return null;
+  return hit.node;
 }
 
 export interface AxQuery {
