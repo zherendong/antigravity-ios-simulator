@@ -108,7 +108,7 @@ const MODEL_TOOLS = [
     name: 'sim_interact',
     title: 'Interact with Simulator',
     description:
-      'Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier.',
+      'Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
     inputSchema: {
       type: 'object',
       properties: {

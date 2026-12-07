@@ -763,6 +763,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
 
   const bezel = $('bezel');
   bezel.classList.toggle('frameless', !showBezel);
+  updateBezelTouchable();
 
   const needsSetup = !next.demoMode && next.env.state !== 'ready';
   const setupEl = $('setup-screen');
@@ -1023,7 +1024,12 @@ function clientToScreenPoint(clientX: number, clientY: number): LogicalPoint {
   return { x: Math.round(n.x * dims.width), y: Math.round(n.y * dims.height) };
 }
 
-screenCanvas.addEventListener('pointerdown', (e) => {
+/**
+ * A press on the screen, or on the bezel around it: there it starts at the nearest point of the screen's edge,
+ * like a finger sliding in from the frame, which is how the system edge gestures (home, app switcher,
+ * Notification Center, Control Center) begin.
+ */
+function beginPointer(e: PointerEvent) {
   if (uiMode !== 'live' || e.button !== 0) return;
   const activeUdid = snapshot?.activeUdid ?? null;
   if (!activeUdid || !displayedFrameUdid || displayedFrameUdid !== activeUdid) return;
@@ -1040,6 +1046,11 @@ screenCanvas.addEventListener('pointerdown', (e) => {
   if (serverSupportsTouch && sendTouch('down', pt, displayedFrameUdid)) {
     liveTouch = { udid: displayedFrameUdid, last: pt, latest: null, framePending: false };
   }
+}
+
+screenCanvas.addEventListener('pointerdown', beginPointer);
+$('bezel').addEventListener('pointerdown', (e) => {
+  if (e.target === $('bezel')) beginPointer(e);  // the frame itself, not the screen or the setup page
 });
 
 screenCanvas.addEventListener('pointermove', (e) => {
@@ -1172,6 +1183,12 @@ function formatInspectSummary(node: AxNode): string {
   return `${node.type}${tag ? ` ${tag}` : ''} (${Math.round(node.frame.x)},${Math.round(node.frame.y)})`;
 }
 
+/** The frame takes presses (as edge touches) only while the live screen does. */
+function updateBezelTouchable() {
+  const ready = Boolean(snapshot && (snapshot.demoMode || (snapshot.env.state === 'ready' && snapshot.activeDevice?.state === 'Booted')));
+  $('bezel').classList.toggle('touchable', uiMode === 'live' && ready && showBezel);
+}
+
 function setUiMode(next: 'live' | 'inspect' | 'annotate') {
   if (next !== 'live') {
     const ready =
@@ -1213,6 +1230,7 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
     $('mode-label').textContent = 'Annotate — draw on frozen frame';
     $('mode-primary').textContent = 'Attach Screenshot';
   }
+  updateBezelTouchable();
 }
 
 async function loadInspectTree(): Promise<void> {
@@ -1682,6 +1700,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
     } else if (act === 'toggle-bezel') {
       showBezel = !showBezel;
       $('bezel').classList.toggle('frameless', !showBezel);
+      updateBezelTouchable();
       applyZoom();
       await runControl('save_prefs', { showBezel });
     } else if (act === 'toggle-logs') {

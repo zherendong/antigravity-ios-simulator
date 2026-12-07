@@ -13,6 +13,10 @@
 // Keys are keyboard-page (0x07) events from the keyboard service; Home, Lock and Siri are consumer-page (0x0C)
 // keys (Menu 0x40, Power 0x30, Voice Command 0xCF) from the buttons service.
 //
+// A touch that starts at the screen's edge carries the FromEdgeTip digitizer flag on all its events, as a
+// device's touchscreen reports it: the system gestures (home, app switcher, Notification Center, Control
+// Center) answer only touches marked that way.
+//
 // Rotation sets the simulated device orientation with BackBoardServices'
 // BKSHIDServicesSetDeviceOrientationForAutomation (allowed by the com.apple.backboardd.setDeviceOrientation
 // entitlement), the call CoreSimulator's own orientation control server makes. The app on screen then rotates
@@ -21,8 +25,8 @@
 // so rotations made by other tools are reported too. Touch coordinates stay in the panel's portrait layout
 // whatever the orientation.
 //
-// stdin:  one command per line: "down x y", "move x y", "up x y", with x and y normalized to 0..1 in the main
-//         display's portrait coordinates; "key U D" with U a keyboard-page HID usage and D 1 for down or 0 for
+// stdin:  one command per line: "down x y [edge]", "move x y", "up x y", with x and y normalized to 0..1 in the
+//         main display's portrait coordinates and "edge" marking a touch that starts at the screen's edge; "key U D" with U a keyboard-page HID usage and D 1 for down or 0 for
 //         up (sent at least 8 ms apart, in order); "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
 //         Siri answers a press of about a second, as on a device); or "orient N" with N a
 //         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits
@@ -57,7 +61,10 @@ enum {
   kFieldMajorRadius = 0xB0014,
   kFieldMinorRadius = 0xB0015,
   kCollectionIndex = 0x400002,
+  kEventFromEdgeTip = 1 << 11,  // IOHIDDigitizerEventMask
 };
+
+static uint32_t touchFlags;  // extra digitizer flags for the touch in progress (kEventFromEdgeTip or 0)
 
 static IOHIDEventRef (*CreateKeyboard)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, Boolean, uint32_t);
 static IOHIDEventRef (*CreateFinger)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, double, double, double, double, double, Boolean, Boolean, uint32_t);
@@ -288,20 +295,23 @@ int main(int argc, char **argv) {
           if (buttonUsage) dispatch_async(dispatch_get_main_queue(), ^{ pressButton(buttonUsage, hold); });
           continue;
         }
-        char command[8];
+        char command[8], option[8] = "";
         double x, y;
-        if (sscanf(line, "%7s %lf %lf", command, &x, &y) != 3) continue;
+        if (sscanf(line, "%7s %lf %lf %7s", command, &x, &y, option) < 3) continue;
+        BOOL edge = strcmp(option, "edge") == 0;
         x = MAX(0, MIN(1, x));
         y = MAX(0, MIN(1, y));
         int kind = !strcmp(command, "down") ? 1 : !strcmp(command, "move") ? 2 : !strcmp(command, "up") ? 3 : 0;
         dispatch_async(dispatch_get_main_queue(), ^{
           if (kind == 1) {
             refreshServices();  // a session's services can go away; take the current ones for each gesture
-            sendTouch(x, y, kEventRange | kEventTouch, YES);
+            touchFlags = edge ? kEventFromEdgeTip : 0;
+            sendTouch(x, y, kEventRange | kEventTouch | touchFlags, YES);
           } else if (kind == 2) {
-            sendTouch(x, y, kEventPosition, YES);
+            sendTouch(x, y, kEventPosition | touchFlags, YES);
           } else if (kind == 3) {
-            sendTouch(x, y, kEventRange | kEventTouch, NO);
+            sendTouch(x, y, kEventRange | kEventTouch | touchFlags, NO);
+            touchFlags = 0;
           }
         });
       }

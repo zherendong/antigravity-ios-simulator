@@ -62,7 +62,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     interfaceOrientation,
     deviceOrientation: interfaceOrientation,
     orientDevice: (to: number) => void helperCalls.push(`orient ${to}`),
-    down: (x: number, y: number) => void helperCalls.push(`down ${x.toFixed(3)},${y.toFixed(3)}`),
+    down: (x: number, y: number, edge?: boolean) => void helperCalls.push(`down ${x.toFixed(3)},${y.toFixed(3)}${edge ? ' edge' : ''}`),
     move: (x: number, y: number) => void helperCalls.push(`move ${x.toFixed(3)},${y.toFixed(3)}`),
     up: (x: number, y: number) => void helperCalls.push(`up ${x.toFixed(3)},${y.toFixed(3)}`),
     keyboardReady,
@@ -148,6 +148,29 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls).toEqual([]);
     expect(made.backendCalls).toEqual(['tap 101,100']);
     ws.close();
+  });
+
+  it('marks a drag that starts at the screen edge, but not one in the middle', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    touch(ws, 'down', 220, 950);  // on the home indicator, 6 pt above the bottom of 956
+    touch(ws, 'up', 220, 600);
+    touch(ws, 'down', 220, 478);
+    touch(ws, 'up', 220, 300);
+    await tick();
+    expect(made.helperCalls.filter((c) => c.startsWith('down'))).toEqual(['down 0.500,0.994 edge', 'down 0.500,0.500']);
+    ws.close();
+  });
+
+  it('never marks the agent taps as edge gestures, but marks its swipes from the edge', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    expect(await hub.tapDirect(UDID, 220, 950)).toBe(true);
+    expect(await hub.swipeDirect(UDID, 220, 955, 220, 500, 50)).toBe(true);
+    expect(made.helperCalls.filter((c) => c.startsWith('down'))).toEqual(['down 0.500,0.994', 'down 0.500,0.999 edge']);
   });
 
   it('reads touches in the landscape screen the pane shows when the app on screen is landscape', async () => {

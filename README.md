@@ -6,7 +6,7 @@ An Antigravity plugin that puts a live, interactive iOS Simulator in the side pa
 
 ## What you get
 
-- **The simulator in the side pane**: hardware-encoded video at up to 120 fps, touch and drag with the mouse, the Home button, and rotation that turns the whole device.
+- **The simulator in the side pane**: hardware-encoded video at up to 120 fps, touch and drag with the mouse (including the system gestures from the screen's edges: drag up from the bottom to go home or open the app switcher), the hardware buttons, and rotation that turns the whole device.
 - **Inspect and annotate**: click any element to see its accessibility details, or draw on a frozen screenshot, and attach either to the chat.
 - **Console logs**: logs from the apps you install on the simulator, with iOS's own system logs one toggle away.
 - **Agent tools**: `sim_device`, `sim_inspect`, `sim_interact` and `sim_capture` let the agent boot simulators, read the screen's element tree, tap, type, rotate, and capture screenshots and logs.

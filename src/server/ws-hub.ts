@@ -55,9 +55,22 @@ function directRoute(session: SimInputSession, device: DeviceInfo): DirectTouchR
   return { session, orientation, width: landscape ? long : short, height: landscape ? short : long };
 }
 
-function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number): void {
+/**
+ * Gestures starting this close to the upright screen's edges are system edge gestures; the bottom band covers
+ * the home indicator, about 8 pt above the edge, and stays below tab bar buttons.
+ */
+const EDGE_PT = 10;
+const BOTTOM_EDGE_PT = 16;
+
+function startsAtEdge(route: DirectTouchRoute, x: number, y: number): boolean {
+  return x <= EDGE_PT || x >= route.width - EDGE_PT || y <= EDGE_PT || y >= route.height - BOTTOM_EDGE_PT;
+}
+
+/** `gesture`: a drag that may be a system edge gesture, unlike a tap, which a touchscreen never marks so. */
+function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number, gesture = true): void {
   const p = toPanelPoint(x / route.width, y / route.height, route.orientation);
-  route.session[phase](p.x, p.y);
+  if (phase === 'down') route.session.down(p.x, p.y, gesture && startsAtEdge(route, x, y));
+  else route.session[phase](p.x, p.y);
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -538,7 +551,7 @@ export class SimulatorWsHub {
     const device = this.manager.getActiveDevice();
     if (!session || !device) return false;
     const route = directRoute(session, device);
-    sendDirect(route, 'down', x, y);
+    sendDirect(route, 'down', x, y, false);
     await sleep(60);
     sendDirect(route, 'up', x, y);
     return true;

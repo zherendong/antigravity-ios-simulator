@@ -1,6 +1,6 @@
 {
   "name": "antigravity-ios-simulator",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Open-standard MCP App (SEP-1865) iOS Simulator workbench plugin for Antigravity IDE and compatible MCP Apps hosts.",
   "license": "MIT",
   "type": "module",

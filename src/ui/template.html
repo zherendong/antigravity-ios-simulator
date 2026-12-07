@@ -184,6 +184,8 @@
       transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
       transform-origin: center center;
     }
+    /* Pressing the frame starts a touch at the screen's edge (see beginPointer in main.ts). */
+    .bezel.touchable { cursor: var(--touch-cursor, pointer); }
     .bezel.frameless {
       padding: 0;
       border-radius: 12px;

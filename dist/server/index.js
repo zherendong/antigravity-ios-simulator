@@ -33157,7 +33157,7 @@ function startSimInput(binary, udid, callbacks = {}) {
     get deviceOrientation() {
       return device;
     },
-    down: (x, y) => write(`down ${point(x, y)}`),
+    down: (x, y, edge) => write(`down ${point(x, y)}${edge ? " edge" : ""}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
@@ -37457,7 +37457,7 @@ var MODEL_TOOLS = [
   {
     name: "sim_interact",
     title: "Interact with Simulator",
-    description: "Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier.",
+    description: "Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.",
     inputSchema: {
       type: "object",
       properties: {
@@ -38282,9 +38282,15 @@ function directRoute(session, device) {
   const landscape = isLandscape(orientation);
   return { session, orientation, width: landscape ? long : short, height: landscape ? short : long };
 }
-function sendDirect(route, phase, x, y) {
+var EDGE_PT = 10;
+var BOTTOM_EDGE_PT = 16;
+function startsAtEdge(route, x, y) {
+  return x <= EDGE_PT || x >= route.width - EDGE_PT || y <= EDGE_PT || y >= route.height - BOTTOM_EDGE_PT;
+}
+function sendDirect(route, phase, x, y, gesture = true) {
   const p2 = toPanelPoint(x / route.width, y / route.height, route.orientation);
-  route.session[phase](p2.x, p2.y);
+  if (phase === "down") route.session.down(p2.x, p2.y, gesture && startsAtEdge(route, x, y));
+  else route.session[phase](p2.x, p2.y);
 }
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var HELPER_READY_MS = 2e3;
@@ -38701,7 +38707,7 @@ var SimulatorWsHub = class {
     const device = this.manager.getActiveDevice();
     if (!session || !device) return false;
     const route = directRoute(session, device);
-    sendDirect(route, "down", x, y);
+    sendDirect(route, "down", x, y, false);
     await sleep(60);
     sendDirect(route, "up", x, y);
     return true;

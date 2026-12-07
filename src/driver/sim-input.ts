@@ -14,8 +14,12 @@ export interface SimInputSession {
   readonly interfaceOrientation: UIKitOrientation | null;
   /** The orientation of the simulated device, once the helper has reported it. */
   readonly deviceOrientation: UIKitOrientation | null;
-  /** x and y are normalized to 0..1 in the main display's portrait (panel) coordinates (see toPanelPoint). */
-  down(x: number, y: number): void;
+  /**
+   * x and y are normalized to 0..1 in the main display's portrait (panel) coordinates (see toPanelPoint).
+   * `edge` marks a touch that starts at the screen's edge, which the system gestures (home, app switcher,
+   * Notification Center, Control Center) require.
+   */
+  down(x: number, y: number, edge?: boolean): void;
   move(x: number, y: number): void;
   up(x: number, y: number): void;
   /** One keyboard-page HID usage going down or up; keys are delivered in order, at least 8 ms apart. */
@@ -114,7 +118,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     get deviceOrientation() {
       return device;
     },
-    down: (x, y) => write(`down ${point(x, y)}`),
+    down: (x, y, edge) => write(`down ${point(x, y)}${edge ? ' edge' : ''}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
