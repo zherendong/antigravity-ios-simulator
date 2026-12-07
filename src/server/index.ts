@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { BackendManager } from '../driver/manager.js';
 import { prepareNativeHelpers } from '../driver/native-helpers.js';
+import { readDeviceTypes } from '../driver/sim-ax.js';
 import { PluginStore } from './store.js';
 import { createIosSimulatorMcpServer } from './tools.js';
 import { SimulatorWsHub } from './ws-hub.js';
@@ -44,8 +45,15 @@ const server = createIosSimulatorMcpServer({
 
 // Compile the native helpers (first start of a plugin version only); until then video, input and the element tree
 // use their fallbacks, then the streams restart on the native helpers and panes reload what the plugin can do.
-void prepareNativeHelpers(store.dataDir).then((helpers) => {
+void prepareNativeHelpers(store.dataDir).then(async (helpers) => {
   for (const error of helpers.errors) console.error(`[antigravity-ios-simulator] Native helper unavailable: ${error}`);
+  if (helpers.simAx) {
+    try {
+      manager.setDeviceTypes(await readDeviceTypes(helpers.simAx, manager.getEnv().developerDir));
+    } catch (err: any) {
+      console.error(`[antigravity-ios-simulator] Could not read the simulator models' screens: ${err?.message || err}`);
+    }
+  }
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
   if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: 'state_changed' });

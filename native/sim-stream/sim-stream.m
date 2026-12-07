@@ -141,6 +141,11 @@ static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFl
 static VTCompressionSessionRef session;
 static int32_t sessionWidth, sessionHeight;
 static double fps = 120, scale = 1.0;
+// Seconds between encoded frames: 1/fps, or longer when the screen is too large for fps (see ensureSession).
+static double frameInterval = 1.0 / 120;
+// H.264's highest level (5.2) encodes at most this many 16x16 macroblocks per second. Past it the hardware encoder
+// accepts the session but encodes nothing, so a large screen (an iPad Pro's, 2064x2752 at 120 fps) gets a lower rate.
+static const double kMaxMacroblocksPerSecond = 2073600;
 static int kbps = 24000;
 
 static void setProperty(CFStringRef key, CFTypeRef value) { VTSessionSetProperty(session, key, value); }
@@ -160,11 +165,14 @@ static BOOL ensureSession(int32_t width, int32_t height) {
     status = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_H264, NULL, NULL, NULL, onEncoded, NULL, &session);
   }
   if (status != noErr) fail([NSString stringWithFormat:@"Could not create an H.264 encoder for %dx%d (%d)", width, height, (int)status]);
+  double macroblocks = ceil(width / 16.0) * ceil(height / 16.0);
+  double sessionFps = MIN(fps, floor(kMaxMacroblocksPerSecond / macroblocks));
+  frameInterval = 1.0 / sessionFps;
   setProperty(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
   setProperty(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
   setProperty(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
   setProperty(kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef) @(kbps * 1000));
-  setProperty(kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef) @(fps));
+  setProperty(kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef) @(sessionFps));
   // Keyframes come on request (a viewer joins or resyncs); this only bounds how long a stream goes without one.
   setProperty(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef) @(10));
   VTCompressionSessionPrepareToEncodeFrames(session);
@@ -175,16 +183,25 @@ static BOOL ensureSession(int32_t width, int32_t height) {
 
 // --- main -------------------------------------------------------------------------------------
 
+// The main display. A foldable (iPhone Duo) has two displays of the main class; the simulator's main screen is the
+// one with the device type's main screen size, which is also where sim-input sends touches.
 static id findMainScreen(id device) {
+  CGSize mainSize = {0, 0};
+  id type = call0(device, @"deviceType");
+  if ([type respondsToSelector:NSSelectorFromString(@"mainScreenSize")]) mainSize = MSG(CGSize, id, SEL)(type, NSSelectorFromString(@"mainScreenSize"));
+  id first = nil;
   for (id port in call0(call0(device, @"io"), @"ioPorts")) {
     id descriptor = call0(port, @"descriptor");
     if (![descriptor conformsToProtocol:objc_getProtocol("SimScreen")]) continue;
     id state = call0(descriptor, @"state");
     SEL displayClass = NSSelectorFromString(@"displayClass");
     if (![state respondsToSelector:displayClass] || MSG(unsigned short, id, SEL)(state, displayClass) != 0) continue;
-    if (call0(descriptor, @"framebufferSurface")) return descriptor;
+    IOSurfaceRef surface = (__bridge IOSurfaceRef)call0(descriptor, @"framebufferSurface");
+    if (!surface) continue;
+    if (IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height) return descriptor;
+    if (!first) first = descriptor;
   }
-  return nil;
+  return first;
 }
 
 int main(int argc, char **argv) {
@@ -229,7 +246,6 @@ int main(int argc, char **argv) {
     __block BOOL announced = NO;
     __block double lastEncodeAt = 0;
     __block BOOL trailingScheduled = NO;
-    const double minInterval = 1.0 / fps;
     VTPixelTransferSessionRef transfer = NULL;
     VTPixelTransferSessionCreate(NULL, &transfer);
 
@@ -254,17 +270,18 @@ int main(int argc, char **argv) {
           NSDictionary *options = forceKey ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
           forceKey = NO;
           CMTime pts = CMTimeMake((int64_t)(hostSeconds() * 1e6), 1000000);
-          VTCompressionSessionEncodeFrame(session, copy, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)options, NULL, NULL);
+          OSStatus encodeStatus = VTCompressionSessionEncodeFrame(session, copy, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)options, NULL, NULL);
+          if (encodeStatus != noErr) fail([NSString stringWithFormat:@"H.264 encoder rejected a %dx%d frame (%d)", width, height, (int)encodeStatus]);
         }
         if (copy) CVPixelBufferRelease(copy);
         CVPixelBufferRelease(source);
       }
     };
 
-    // A new simulator frame (or a keyframe request): encode now, or, if the last encode was under 1/fps ago,
+    // A new simulator frame (or a keyframe request): encode now, or, if the last encode was under frameInterval ago,
     // once at the end of that interval with whatever is newest by then, so the last frame of a motion is never lost.
     void (^frameArrived)(void) = ^{
-      double wait = lastEncodeAt + minInterval - hostSeconds();
+      double wait = lastEncodeAt + frameInterval - hostSeconds();
       if (wait <= 0) {
         encodeNow();
         return;

@@ -61,7 +61,8 @@ function recipes(root: string): HelperRecipe[] {
       sources: [ax],
       compile: (output) => [
         'clang', '-fobjc-arc', '-O2', '-mmacosx-version-min=12.0',
-        '-framework', 'Foundation', '-framework', 'AppKit',
+        '-framework', 'Foundation', '-framework', 'AppKit', '-framework', 'CoreImage', '-framework', 'ImageIO',
+        '-framework', 'IOSurface',
         '-o', output, ax,
       ],
       sign: false,

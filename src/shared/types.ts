@@ -56,7 +56,11 @@ export interface DeviceInfo {
   screenPoints: ScreenPoints;
   orientation: Orientation;
   appearance?: Appearance;
+  /** iPhone or iPad (from the device type); the pane draws the matching frame. */
+  family?: DeviceFamily;
 }
+
+export type DeviceFamily = 'iphone' | 'ipad';
 
 export interface Rect {
   x: number;
@@ -79,7 +83,7 @@ export interface AxNode {
 
 export interface UserStep {
   ts: string;
-  kind: 'tap' | 'swipe' | 'type' | 'key' | 'button' | 'rotate';
+  kind: 'tap' | 'swipe' | 'pinch' | 'type' | 'key' | 'button' | 'rotate';
   summary: string;
   x?: number;
   y?: number;

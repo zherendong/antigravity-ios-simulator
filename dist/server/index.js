@@ -33053,8 +33053,58 @@ var StdioServerTransport = class {
   }
 };
 
+// src/shared/orientation.ts
+function isUIKitOrientation(value) {
+  return value === 1 || value === 2 || value === 3 || value === 4;
+}
+function isLandscape(orientation) {
+  return orientation === 3 || orientation === 4;
+}
+function toPortraitOrLandscape(orientation) {
+  return isLandscape(orientation) ? "landscape" : "portrait";
+}
+function clockwiseDegrees(orientation) {
+  return { 1: 0, 2: 180, 3: -90, 4: 90 }[orientation];
+}
+function toPanelPoint(x, y, orientation) {
+  switch (orientation) {
+    case 2:
+      return { x: 1 - x, y: 1 - y };
+    case 3:
+      return { x: 1 - y, y: x };
+    case 4:
+      return { x: y, y: 1 - x };
+    default:
+      return { x, y };
+  }
+}
+
 // src/driver/sim-ax.ts
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
+var execFileAsync = promisify(execFile);
+async function readDeviceTypes(binary, developerDir) {
+  const args = ["--device-types", ...developerDir ? ["--developer-dir", developerDir] : []];
+  const { stdout } = await execFileAsync(binary, args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024 });
+  return parseDeviceTypes(stdout);
+}
+function parseDeviceTypes(output2) {
+  const types = /* @__PURE__ */ new Map();
+  const list = JSON.parse(output2.trim().split("\n").pop() ?? "{}")?.deviceTypes;
+  if (!Array.isArray(list)) return types;
+  for (const t of list) {
+    const width = Number(t?.width);
+    const height = Number(t?.height);
+    const scale = Number(t?.scale);
+    if (typeof t?.identifier !== "string" || !(width > 0) || !(height > 0) || !(scale > 0)) continue;
+    const family = String(t.family ?? "").toLowerCase();
+    types.set(t.identifier, {
+      screenPoints: { width: Math.min(width, height), height: Math.max(width, height), scale },
+      family: family === "iphone" || family === "ipad" ? family : null
+    });
+  }
+  return types;
+}
 var SimAxError = class extends Error {
   constructor(message, retry) {
     super(message);
@@ -33096,9 +33146,9 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
   const finish = (reason) => {
     if (ended) return;
     ended = true;
-    for (const request of pending.values()) {
-      clearTimeout(request.timer);
-      request.reject(new Error(reason));
+    for (const request2 of pending.values()) {
+      clearTimeout(request2.timer);
+      request2.reject(new Error(reason));
     }
     pending.clear();
     callbacks.onExit?.(reason);
@@ -33114,12 +33164,12 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
       startError = String(message.error ?? "sim-ax could not start");
       return;
     }
-    const request = typeof message?.id === "number" ? pending.get(message.id) : void 0;
-    if (!request) return;
+    const request2 = typeof message?.id === "number" ? pending.get(message.id) : void 0;
+    if (!request2) return;
     pending.delete(message.id);
-    clearTimeout(request.timer);
-    if (message.ok && message.tree) request.resolve(toAxNode(message.tree));
-    else request.reject(new SimAxError(String(message.error ?? "sim-ax could not read the element tree"), message.retry === true));
+    clearTimeout(request2.timer);
+    if (message.ok) request2.resolve(message);
+    else request2.reject(new SimAxError(String(message.error ?? "sim-ax could not answer"), message.retry === true));
   };
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -33138,6 +33188,20 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
     const detail = startError || stderrTail.trim();
     finish(`sim-ax stopped (code=${code ?? "null"}, signal=${signal ?? "none"})${detail ? `: ${detail}` : ""}`);
   });
+  const request = (command, argument, timeoutMs) => {
+    if (ended) return Promise.reject(new Error("sim-ax is not running"));
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`sim-ax did not answer within ${timeoutMs} ms`));
+        stop();
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      child.stdin.write(`${command} ${id}${argument ? ` ${argument}` : ""}
+`);
+    });
+  };
   const stop = () => {
     if (ended) return;
     try {
@@ -33155,19 +33219,16 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
     get ended() {
       return ended;
     },
-    readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
-      if (ended) return Promise.reject(new Error("sim-ax is not running"));
-      const id = nextId++;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`sim-ax did not answer within ${timeoutMs} ms`));
-          stop();
-        }, timeoutMs);
-        pending.set(id, { resolve, reject, timer });
-        child.stdin.write(`tree ${id}
-`);
-      });
+    async readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
+      const reply = await request("tree", "", timeoutMs);
+      if (!reply.tree) throw new SimAxError("sim-ax sent no tree", false);
+      return toAxNode(reply.tree);
+    },
+    async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS) {
+      const reply = await request("shot", String(Math.round(turn)), timeoutMs);
+      const data = typeof reply.image === "string" ? Buffer.from(reply.image, "base64") : Buffer.alloc(0);
+      if (data.length === 0) throw new SimAxError("sim-ax sent no image", false);
+      return { seq: 0, mimeType: "image/jpeg", width: Number(reply.width) || 0, height: Number(reply.height) || 0, data };
     },
     stop
   };
@@ -33175,31 +33236,6 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
 
 // src/driver/sim-input.ts
 import { spawn as spawn2 } from "node:child_process";
-
-// src/shared/orientation.ts
-function isUIKitOrientation(value) {
-  return value === 1 || value === 2 || value === 3 || value === 4;
-}
-function isLandscape(orientation) {
-  return orientation === 3 || orientation === 4;
-}
-function toPortraitOrLandscape(orientation) {
-  return isLandscape(orientation) ? "landscape" : "portrait";
-}
-function toPanelPoint(x, y, orientation) {
-  switch (orientation) {
-    case 2:
-      return { x: 1 - x, y: 1 - y };
-    case 3:
-      return { x: 1 - y, y: x };
-    case 4:
-      return { x: y, y: 1 - x };
-    default:
-      return { x, y };
-  }
-}
-
-// src/driver/sim-input.ts
 var SimInputStatusParser = class {
   constructor(onStatus) {
     this.onStatus = onStatus;
@@ -33285,6 +33321,7 @@ function startSimInput(binary, udid, callbacks = {}) {
     down: (x, y, edge) => write(`down ${point(x, y)}${edge ? " edge" : ""}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
+    twoFingers: (phase, a, b) => write(`${phase}2 ${point(a.x, a.y)} ${point(b.x, b.y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
     text: (text) => write(`text ${Buffer.from(text, "utf8").toString("base64")}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
@@ -33791,11 +33828,17 @@ function textToKeyStrokes(text) {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn as spawn5 } from "node:child_process";
-import { promisify } from "node:util";
-var execFileAsync = promisify(execFile);
+import { execFile as execFile2, spawn as spawn5 } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync2 = promisify2(execFile2);
 function inferScreenPoints(deviceTypeIdentifier, fallbackName = "") {
   const key = (deviceTypeIdentifier || fallbackName).toLowerCase().replace(/^com\.apple\.coresimulator\.simdevicetype\./, "").replace(/[-_]/g, " ");
+  if (key.includes("ipad")) {
+    if (key.includes("mini")) return { width: 744, height: 1133, scale: 2 };
+    if (key.includes("13 inch") || key.includes("12.9 inch")) return { width: 1024, height: 1366, scale: 2 };
+    if (key.includes("11 inch")) return { width: 834, height: 1194, scale: 2 };
+    return { width: 820, height: 1180, scale: 2 };
+  }
   if (key.includes("air")) return { width: 420, height: 912, scale: 3 };
   if (key.includes("18e") || key.includes("17e") || key.includes("16e")) return { width: 390, height: 844, scale: 3 };
   if (key.includes("18 pro max") || key.includes("17 pro max") || key.includes("16 pro max")) {
@@ -33818,6 +33861,12 @@ function inferScreenPoints(deviceTypeIdentifier, fallbackName = "") {
   if (key.includes("se")) return { width: 375, height: 667, scale: 2 };
   return { width: 393, height: 852, scale: 3 };
 }
+function deviceFamily(deviceTypeIdentifier, name = "") {
+  const key = (deviceTypeIdentifier || name).toLowerCase();
+  if (key.includes("iphone")) return "iphone";
+  if (key.includes("ipad")) return "ipad";
+  return null;
+}
 function parseSimctlDevices(jsonText) {
   const parsed = JSON.parse(jsonText);
   const devices = [];
@@ -33827,8 +33876,8 @@ function parseSimctlDevices(jsonText) {
     const runtimeLabel = runtimeMatch ? `iOS ${runtimeMatch[1]}.${runtimeMatch[2]}${runtimeMatch[3] ? `.${runtimeMatch[3]}` : ""}` : runtimeKey.replace(/^com\.apple\.CoreSimulator\.SimRuntime\./, "").replace(/^iOS-/, "iOS ").replace(/-/g, ".");
     for (const d2 of list) {
       if (d2.isAvailable === false) continue;
-      const isIphone = d2.deviceTypeIdentifier ? d2.deviceTypeIdentifier.toLowerCase().includes("iphone") : d2.name.toLowerCase().includes("iphone");
-      if (!isIphone) continue;
+      const family = deviceFamily(d2.deviceTypeIdentifier, d2.name);
+      if (!family) continue;
       devices.push({
         udid: d2.udid,
         name: d2.name,
@@ -33836,7 +33885,8 @@ function parseSimctlDevices(jsonText) {
         runtime: runtimeLabel,
         state: d2.state,
         screenPoints: inferScreenPoints(d2.deviceTypeIdentifier, d2.name),
-        orientation: "portrait"
+        orientation: "portrait",
+        family
       });
     }
   }
@@ -33901,7 +33951,7 @@ var SimctlBackend = class {
   appearances = /* @__PURE__ */ new Map();
   shotSeq = 0;
   async runSimctl(args, timeout = 2e4) {
-    const { stdout } = await execFileAsync("xcrun", ["simctl", ...args], {
+    const { stdout } = await execFileAsync2("xcrun", ["simctl", ...args], {
       timeout,
       maxBuffer: 25 * 1024 * 1024,
       encoding: "utf8"
@@ -35077,9 +35127,13 @@ var BackendManager = class {
   liveOrientations = /* @__PURE__ */ new Map();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
   nativeHelpers = { simStream: null, simInput: null, simAx: null };
+  /** Set once the native helpers have been built (or failed to build); until then the AXe driver does not measure. */
+  nativeHelpersKnown = false;
   /** One running element-tree reader per simulator, kept so later reads are fast. */
   treeReaders = /* @__PURE__ */ new Map();
   appAccessibilityWaker = null;
+  /** Each simulator model's screen as CoreSimulator defines it; it replaces the name-based table. */
+  deviceTypes = /* @__PURE__ */ new Map();
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
   measuredScreens = /* @__PURE__ */ new Map();
   coordinator = new InteractionCoordinator();
@@ -35094,7 +35148,7 @@ var BackendManager = class {
     }
     if (this.env.state === "ready" && this.env.axeInstalled && this.env.axePath) {
       const axe = new AxeBackend(this.env.axePath);
-      axe.measureScreensOnList = !this.nativeHelpers.simAx;
+      axe.measureScreensOnList = this.nativeHelpersKnown && !this.nativeHelpers.simAx;
       return axe;
     }
     return new SimctlBackend();
@@ -35169,6 +35223,11 @@ var BackendManager = class {
       }
       const live = this.liveOrientations.get(device.udid);
       if (live) device.orientation = live;
+      const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : void 0;
+      if (type) {
+        device.screenPoints = { ...type.screenPoints };
+        if (type.family) device.family = type.family;
+      }
       const measured = this.measuredScreens.get(device.udid);
       if (measured) device.screenPoints = { ...device.screenPoints, ...measured };
     }
@@ -35202,6 +35261,10 @@ var BackendManager = class {
     this.measuredScreens.set(udid, measured);
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) device.screenPoints = { ...device.screenPoints, ...measured };
+  }
+  /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
+  setDeviceTypes(types) {
+    this.deviceTypes = types;
   }
   /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */
   setAppAccessibilityWaker(waker) {
@@ -35239,6 +35302,20 @@ var BackendManager = class {
       if (!driverCanRead) throw err;
     }
     return this.activeBackend.describeUi(udid);
+  }
+  /**
+   * A screenshot upright for the app on screen. With the native helper and the app's orientation known, a JPEG read
+   * straight from the screen buffer (tens of milliseconds); otherwise simctl's PNG.
+   */
+  async captureScreen(udid, onScreen) {
+    const reader = onScreen ? this.treeReaderFor(udid) : null;
+    if (reader && onScreen) {
+      try {
+        return await reader.screenshot(clockwiseDegrees(onScreen));
+      } catch {
+      }
+    }
+    return this.activeBackend.screenshot(udid);
   }
   /** The running tree reader for `udid`, starting one if needed; null when the native helper is not available. */
   treeReaderFor(udid) {
@@ -35310,6 +35387,7 @@ var BackendManager = class {
   setNativeHelpers(paths) {
     this.stopTreeReaders();
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
+    this.nativeHelpersKnown = true;
     if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
   }
   /**
@@ -35347,13 +35425,13 @@ var BackendManager = class {
 };
 
 // src/driver/native-helpers.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 import crypto from "node:crypto";
 import fs3 from "node:fs";
 import path2 from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify as promisify2 } from "node:util";
-var execFileAsync2 = promisify2(execFile2);
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile3);
 function pluginRoot() {
   return path2.resolve(path2.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
@@ -35421,6 +35499,12 @@ function recipes(root) {
         "Foundation",
         "-framework",
         "AppKit",
+        "-framework",
+        "CoreImage",
+        "-framework",
+        "ImageIO",
+        "-framework",
+        "IOSurface",
         "-o",
         output2,
         ax
@@ -35443,8 +35527,8 @@ async function buildOne(recipe, root, binDir) {
   fs3.mkdirSync(temp, { recursive: true });
   try {
     const output2 = path2.join(temp, recipe.name);
-    await execFileAsync2("xcrun", recipe.compile(output2), { timeout: 12e4 });
-    if (recipe.sign) await execFileAsync2("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
+    await execFileAsync3("xcrun", recipe.compile(output2), { timeout: 12e4 });
+    if (recipe.sign) await execFileAsync3("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
     try {
       fs3.renameSync(temp, path2.join(binDir, folder));
     } catch (err) {
@@ -37751,16 +37835,18 @@ var MODEL_TOOLS = [
   {
     name: "sim_interact",
     title: "Interact with Simulator",
-    description: "Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.",
+    description: "Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["tap", "swipe", "type", "key", "button", "rotate"]
+          enum: ["tap", "swipe", "pinch", "type", "key", "button", "rotate"]
         },
-        x: { type: "number", description: "Logical X point (tap)." },
-        y: { type: "number", description: "Logical Y point (tap)." },
+        x: { type: "number", description: "Logical X point (tap, or the center of a pinch)." },
+        y: { type: "number", description: "Logical Y point (tap, or the center of a pinch)." },
+        scale: { type: "number", description: "Pinch: final finger distance over the starting one (2 zooms in, 0.5 zooms out)." },
+        angle: { type: "number", description: "Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0." },
         identifier: { type: "string", description: "Tap element matching accessibility identifier." },
         label: { type: "string", description: "Tap element matching accessibility label." },
         fromX: { type: "number" },
@@ -38306,6 +38392,24 @@ function createIosSimulatorMcpServer(deps) {
           ]
         };
       }
+      if (action === "pinch") {
+        const W = target.orientation === "landscape" ? Math.max(target.screenPoints.width, target.screenPoints.height) : target.screenPoints.width;
+        const H2 = target.orientation === "landscape" ? Math.min(target.screenPoints.width, target.screenPoints.height) : target.screenPoints.height;
+        const cx = args.x !== void 0 ? Number(args.x) : W / 2;
+        const cy = args.y !== void 0 ? Number(args.y) : H2 / 2;
+        const scale = args.scale !== void 0 ? Number(args.scale) : 1;
+        const angle = args.angle !== void 0 ? Number(args.angle) : 0;
+        if (!(scale > 0) || !Number.isFinite(angle) || scale === 1 && angle === 0) {
+          throw new Error("A pinch needs scale (above 1 zooms in, below 1 zooms out) and/or angle (degrees).");
+        }
+        const durationMs = args.durationMs ? Number(args.durationMs) : 400;
+        if (!await hub2.pinchDirect(udid, cx, cy, scale, angle, durationMs)) {
+          throw new Error("A pinch needs the plugin's input helper, which is not available for this simulator right now.");
+        }
+        return {
+          content: [{ type: "text", text: `Pinched around (${Math.round(cx)}, ${Math.round(cy)}) pt: scale ${scale}${angle ? `, turned ${angle}\xB0` : ""}.` }]
+        };
+      }
       if (action === "type") {
         const text = String(args.text ?? "");
         if (!await hub2.typeDirect(udid, text)) await backend.typeText(udid, text);
@@ -38331,7 +38435,7 @@ function createIosSimulatorMcpServer(deps) {
         if (udid === manager2.getActiveUdid()) {
           hub2.broadcastJson({ type: "state_changed" });
         }
-        const text = onScreen === null || onScreen === next ? `Rotated simulator to ${next}.` : `Rotated the device to ${next}; the app on screen does not support ${next} and stays in ${onScreen}.`;
+        const text = onScreen === null || onScreen === next ? `Rotated simulator to ${next}.` : `Rotated the device to ${next}; the app on screen was still in ${onScreen} after 2.5 s, so it likely does not support ${next} (check with sim_inspect if it may still be turning).`;
         return { content: [{ type: "text", text }] };
       }
       throw new Error(`Unsupported sim_interact action: ${action}`);
@@ -38350,7 +38454,7 @@ function createIosSimulatorMcpServer(deps) {
         const text = entries.length > 0 ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join("\n") : args.includeSystem === true ? "(no recent logs matching filter)" : "(no recent logs from apps installed on this simulator matching the filter; pass includeSystem: true to include iOS system processes)";
         return { content: [{ type: "text", text }], structuredContent: { udid, count: entries.length, entries } };
       }
-      const frame = await manager2.getBackend().screenshot(udid);
+      const frame = await manager2.captureScreen(udid, await hub2.interfaceOrientation(udid));
       const artifact = store2.saveArtifact("screenshots", frame.data, frame.mimeType);
       return {
         content: [
@@ -38388,7 +38492,7 @@ function createIosSimulatorMcpServer(deps) {
     if (name === "app_next_frame") {
       const udid = manager2.getActiveUdid();
       if (!udid) return { content: [{ type: "text", text: "no-device" }], structuredContent: { ok: false } };
-      const frame = await manager2.getBackend().screenshot(udid);
+      const frame = await manager2.captureScreen(udid, await hub2.interfaceOrientation(udid));
       return {
         content: [{ type: "text", text: `frame-${frame.seq}` }],
         structuredContent: {
@@ -38581,6 +38685,10 @@ var BOTTOM_EDGE_PT = 16;
 function startsAtEdge(route, x, y) {
   return x <= EDGE_PT || x >= route.width - EDGE_PT || y <= EDGE_PT || y >= route.height - BOTTOM_EDGE_PT;
 }
+function sendDirectPair(route, phase, a, b) {
+  const panel = (p2) => toPanelPoint(p2.x / route.width, p2.y / route.height, route.orientation);
+  route.session.twoFingers(phase, panel(a), panel(b));
+}
 function sendDirect(route, phase, x, y, gesture = true) {
   const p2 = toPanelPoint(x / route.width, y / route.height, route.orientation);
   if (phase === "down") route.session.down(p2.x, p2.y, gesture && startsAtEdge(route, x, y));
@@ -38720,7 +38828,7 @@ var SimulatorWsHub = class {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true }
+        features: { touch: true, twoFingers: true }
       })
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -38777,6 +38885,9 @@ var SimulatorWsHub = class {
     const x = Number(msg.x);
     const y = Number(msg.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const x2 = Number(msg.x2);
+    const y2 = Number(msg.y2);
+    const second = msg.x2 !== void 0 && Number.isFinite(x2) && Number.isFinite(y2) ? { x: x2, y: y2 } : null;
     if (msg.phase === "down") {
       const udid = this.manager.getActiveUdid();
       if (!udid || msg.expectedUdid !== udid) {
@@ -38799,12 +38910,19 @@ var SimulatorWsHub = class {
         contact: null,
         holdTimer: null,
         queue: [],
-        pump: null
+        pump: null,
+        second
       };
       const device = this.manager.getActiveDevice();
-      if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
+      const helperReady = this.simInput?.udid === udid && this.simInput.touchscreenReady && device;
+      if (second && !helperReady) {
+        ws.send(JSON.stringify({ type: "ack", seq: msg.seq, ok: false, error: "Two-finger gestures need the plugin's input helper, which is not ready yet." }));
+        return;
+      }
+      if (helperReady) {
         gesture2.direct = directRoute(this.simInput, device);
-        sendDirect(gesture2.direct, "down", x, y);
+        if (second) sendDirectPair(gesture2.direct, "down", { x, y }, second);
+        else sendDirect(gesture2.direct, "down", x, y);
       } else if (this.manager.getBackend().touchDown) {
         gesture2.holdTimer = setTimeout(() => this.goLive(gesture2), LIVE_AFTER_MS);
       }
@@ -38815,7 +38933,12 @@ var SimulatorWsHub = class {
     if (!gesture) return;
     gesture.lastX = x;
     gesture.lastY = y;
+    if (gesture.second && second) gesture.second = second;
     if (msg.phase === "move") {
+      if (gesture.direct && gesture.second) {
+        sendDirectPair(gesture.direct, "move", { x, y }, gesture.second);
+        return;
+      }
       if (gesture.direct) {
         sendDirect(gesture.direct, "move", x, y);
         return;
@@ -38865,11 +38988,12 @@ var SimulatorWsHub = class {
     const { udid, startX, startY, lastX, lastY } = gesture;
     const isTap = Math.hypot(lastX - startX, lastY - startY) < TAP_SLOP_PT;
     this.manager.coordinator.recordHumanStep(
-      isTap ? { kind: "tap", summary: `Tapped (${Math.round(lastX)}, ${Math.round(lastY)})`, x: Math.round(lastX), y: Math.round(lastY) } : { kind: "swipe", summary: `Swiped (${Math.round(startX)},${Math.round(startY)}) -> (${Math.round(lastX)},${Math.round(lastY)})` }
+      gesture.second ? { kind: "pinch", summary: `Two-finger gesture ending at (${Math.round(lastX)},${Math.round(lastY)}) and (${Math.round(gesture.second.x)},${Math.round(gesture.second.y)})` } : isTap ? { kind: "tap", summary: `Tapped (${Math.round(lastX)}, ${Math.round(lastY)})`, x: Math.round(lastX), y: Math.round(lastY) } : { kind: "swipe", summary: `Swiped (${Math.round(startX)},${Math.round(startY)}) -> (${Math.round(lastX)},${Math.round(lastY)})` }
     );
     try {
       if (gesture.direct) {
-        sendDirect(gesture.direct, "up", lastX, lastY);
+        if (gesture.second) sendDirectPair(gesture.direct, "up", { x: lastX, y: lastY }, gesture.second);
+        else sendDirect(gesture.direct, "up", lastX, lastY);
         ws?.send(JSON.stringify({ type: "ack", seq, ok: true }));
         return;
       }
@@ -39023,6 +39147,34 @@ var SimulatorWsHub = class {
     return true;
   }
   /**
+   * Two fingers moving apart (scale above 1, zooming in) or together (below 1) around (x, y), turning by angle
+   * degrees clockwise on the way. Only the helper can deliver two fingers; false when it is not available.
+   */
+  async pinchDirect(udid, x, y, scale, angle, durationMs) {
+    const session = await this.helperFor(udid, "touchscreen");
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    const reach = Math.min(route.width, route.height) / 3;
+    const startRadius = scale >= 1 ? reach / scale : reach;
+    const endRadius = startRadius * scale;
+    const fingersAt = (t) => {
+      const r2 = startRadius + (endRadius - startRadius) * t;
+      const a = angle * t * Math.PI / 180;
+      const dx = r2 * Math.cos(a);
+      const dy = r2 * Math.sin(a);
+      return [{ x: x - dx, y: y - dy }, { x: x + dx, y: y + dy }];
+    };
+    const steps = Math.max(2, Math.round(durationMs / 16));
+    sendDirectPair(route, "down", ...fingersAt(0));
+    for (let i = 1; i <= steps; i++) {
+      await sleep(durationMs / steps);
+      sendDirectPair(route, "move", ...fingersAt(i / steps));
+    }
+    sendDirectPair(route, "up", ...fingersAt(1));
+    return true;
+  }
+  /**
    * Types text: as key presses when the US keyboard layout covers all of it, so apps see real keys; otherwise
    * as Unicode text (any script, emoji), with a Return key press for each line break.
    */
@@ -39096,6 +39248,21 @@ var SimulatorWsHub = class {
     const deadline = Date.now() + HELPER_READY_MS;
     while (settingOn() === null && this.simInput === session && Date.now() < deadline) await sleep(25);
     return settingOn() === true;
+  }
+  /**
+   * The orientation of the app on screen, as the in-simulator helper reports it (starting the helper if no pane has,
+   * and waiting briefly for its first report). Null when the helper is not available.
+   */
+  async interfaceOrientation(udid) {
+    if (this.manager.getActiveUdid() !== udid) return null;
+    this.ensureSimInput();
+    const deadline = Date.now() + HELPER_READY_MS;
+    for (; ; ) {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return null;
+      if (session.interfaceOrientation !== null || Date.now() >= deadline) return session.interfaceOrientation;
+      await sleep(25);
+    }
   }
   /** The simulated device's orientation as the helper last reported it, or null without a report. */
   deviceOrientation(udid) {
@@ -39306,8 +39473,15 @@ var server = createIosSimulatorMcpServer({
   htmlPath,
   build: readBuildInfo()
 });
-void prepareNativeHelpers(store.dataDir).then((helpers) => {
+void prepareNativeHelpers(store.dataDir).then(async (helpers) => {
   for (const error62 of helpers.errors) console.error(`[antigravity-ios-simulator] Native helper unavailable: ${error62}`);
+  if (helpers.simAx) {
+    try {
+      manager.setDeviceTypes(await readDeviceTypes(helpers.simAx, manager.getEnv().developerDir));
+    } catch (err) {
+      console.error(`[antigravity-ios-simulator] Could not read the simulator models' screens: ${err?.message || err}`);
+    }
+  }
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
   if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: "state_changed" });

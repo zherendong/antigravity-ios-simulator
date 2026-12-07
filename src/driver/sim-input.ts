@@ -24,6 +24,8 @@ export interface SimInputSession {
   down(x: number, y: number, edge?: boolean): void;
   move(x: number, y: number): void;
   up(x: number, y: number): void;
+  /** Two fingers at once (pinches, two-finger drags), each point in the same coordinates as down/move/up. */
+  twoFingers(phase: 'down' | 'move' | 'up', a: { x: number; y: number }, b: { x: number; y: number }): void;
   /** One keyboard-page HID usage going down or up; keys are delivered in order, at least 8 ms apart. */
   key(usage: number, down: boolean): void;
   /** Inserts text into the focused field as typed, in any script (keep each call under about 600 bytes of UTF-8). */
@@ -138,6 +140,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     down: (x, y, edge) => write(`down ${point(x, y)}${edge ? ' edge' : ''}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
+    twoFingers: (phase, a, b) => write(`${phase}2 ${point(a.x, a.y)} ${point(b.x, b.y)}`),
     key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
     text: (text) => write(`text ${Buffer.from(text, 'utf8').toString('base64')}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),

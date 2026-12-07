@@ -17,6 +17,7 @@ Use the `ios-simulator` MCP server's 4 compact tools (`sim_device`, `sim_inspect
    - Use `sim_capture(action="screenshot")` when visual layout, styling, colors, or animations need verification.
 3. **Interact Precisely (`sim_interact`)**:
    - Prefer tapping by `identifier` or `label` when available, or use the center `(x, y)` of a node's `frame` from `sim_inspect`.
+   - Zoom maps, photos and web pages with `action: "pinch"`: `scale` above 1 zooms in, below 1 zooms out, around `(x, y)` (default the screen center); `angle` turns the two fingers for rotation gestures.
    - Before automating a multi-step sequence, check `sim_device(action="recent_user_actions")` if the user may have interacted with the simulator manually.
 4. **Stay Build-System Agnostic**:
    - This plugin intentionally does not wrap `xcodebuild`, Metro, or Flutter build commands.

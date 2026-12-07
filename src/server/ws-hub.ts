@@ -66,6 +66,13 @@ function startsAtEdge(route: DirectTouchRoute, x: number, y: number): boolean {
   return x <= EDGE_PT || x >= route.width - EDGE_PT || y <= EDGE_PT || y >= route.height - BOTTOM_EDGE_PT;
 }
 
+function sendDirectPair(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', a: Point, b: Point): void {
+  const panel = (p: Point) => toPanelPoint(p.x / route.width, p.y / route.height, route.orientation);
+  route.session.twoFingers(phase, panel(a), panel(b));
+}
+
+type Point = { x: number; y: number };
+
 /** `gesture`: a drag that may be a system edge gesture, unlike a tap, which a touchscreen never marks so. */
 function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number, gesture = true): void {
   const p = toPanelPoint(x / route.width, y / route.height, route.orientation);
@@ -103,6 +110,8 @@ interface TouchGesture {
   /** Positions not yet sent to the live finger, oldest first; capped so the finger never falls far behind. */
   queue: Array<{ x: number; y: number }>;
   pump: Promise<void> | null;
+  /** The second finger of a two-finger gesture (pinch, two-finger drag), which only the helper can deliver. */
+  second: { x: number; y: number } | null;
 }
 
 /** Below this distance (in points) a gesture counts as a tap. */
@@ -253,7 +262,7 @@ export class SimulatorWsHub {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true },
+        features: { touch: true, twoFingers: true },
       }),
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -316,6 +325,9 @@ export class SimulatorWsHub {
     const x = Number(msg.x);
     const y = Number(msg.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const x2 = Number(msg.x2);
+    const y2 = Number(msg.y2);
+    const second = msg.x2 !== undefined && Number.isFinite(x2) && Number.isFinite(y2) ? { x: x2, y: y2 } : null;
 
     if (msg.phase === 'down') {
       const udid = this.manager.getActiveUdid();
@@ -340,11 +352,18 @@ export class SimulatorWsHub {
         holdTimer: null,
         queue: [],
         pump: null,
+        second,
       };
       const device = this.manager.getActiveDevice();
-      if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
-        gesture.direct = directRoute(this.simInput, device);
-        sendDirect(gesture.direct, 'down', x, y);
+      const helperReady = this.simInput?.udid === udid && this.simInput.touchscreenReady && device;
+      if (second && !helperReady) {
+        ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: false, error: "Two-finger gestures need the plugin's input helper, which is not ready yet." }));
+        return;
+      }
+      if (helperReady) {
+        gesture.direct = directRoute(this.simInput!, device!);
+        if (second) sendDirectPair(gesture.direct, 'down', { x, y }, second);
+        else sendDirect(gesture.direct, 'down', x, y);
       } else if (this.manager.getBackend().touchDown) {
         gesture.holdTimer = setTimeout(() => this.goLive(gesture), LIVE_AFTER_MS);
       }
@@ -356,7 +375,12 @@ export class SimulatorWsHub {
     if (!gesture) return;
     gesture.lastX = x;
     gesture.lastY = y;
+    if (gesture.second && second) gesture.second = second;
     if (msg.phase === 'move') {
+      if (gesture.direct && gesture.second) {
+        sendDirectPair(gesture.direct, 'move', { x, y }, gesture.second);
+        return;
+      }
       if (gesture.direct) {
         sendDirect(gesture.direct, 'move', x, y);
         return;
@@ -409,13 +433,16 @@ export class SimulatorWsHub {
     const { udid, startX, startY, lastX, lastY } = gesture;
     const isTap = Math.hypot(lastX - startX, lastY - startY) < TAP_SLOP_PT;
     this.manager.coordinator.recordHumanStep(
-      isTap
+      gesture.second
+        ? { kind: 'pinch', summary: `Two-finger gesture ending at (${Math.round(lastX)},${Math.round(lastY)}) and (${Math.round(gesture.second.x)},${Math.round(gesture.second.y)})` }
+        : isTap
         ? { kind: 'tap', summary: `Tapped (${Math.round(lastX)}, ${Math.round(lastY)})`, x: Math.round(lastX), y: Math.round(lastY) }
         : { kind: 'swipe', summary: `Swiped (${Math.round(startX)},${Math.round(startY)}) -> (${Math.round(lastX)},${Math.round(lastY)})` },
     );
     try {
       if (gesture.direct) {
-        sendDirect(gesture.direct, 'up', lastX, lastY);
+        if (gesture.second) sendDirectPair(gesture.direct, 'up', { x: lastX, y: lastY }, gesture.second);
+        else sendDirect(gesture.direct, 'up', lastX, lastY);
         ws?.send(JSON.stringify({ type: 'ack', seq, ok: true }));
         return;
       }
@@ -579,6 +606,36 @@ export class SimulatorWsHub {
   }
 
   /**
+   * Two fingers moving apart (scale above 1, zooming in) or together (below 1) around (x, y), turning by angle
+   * degrees clockwise on the way. Only the helper can deliver two fingers; false when it is not available.
+   */
+  async pinchDirect(udid: string, x: number, y: number, scale: number, angle: number, durationMs: number): Promise<boolean> {
+    const session = await this.helperFor(udid, 'touchscreen');
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    // Finger distance from the center: the larger of the two ends is a third of the screen's short side.
+    const reach = Math.min(route.width, route.height) / 3;
+    const startRadius = scale >= 1 ? reach / scale : reach;
+    const endRadius = startRadius * scale;
+    const fingersAt = (t: number): [Point, Point] => {
+      const r = startRadius + (endRadius - startRadius) * t;
+      const a = ((angle * t) * Math.PI) / 180;
+      const dx = r * Math.cos(a);
+      const dy = r * Math.sin(a);
+      return [{ x: x - dx, y: y - dy }, { x: x + dx, y: y + dy }];
+    };
+    const steps = Math.max(2, Math.round(durationMs / 16));
+    sendDirectPair(route, 'down', ...fingersAt(0));
+    for (let i = 1; i <= steps; i++) {
+      await sleep(durationMs / steps);
+      sendDirectPair(route, 'move', ...fingersAt(i / steps));
+    }
+    sendDirectPair(route, 'up', ...fingersAt(1));
+    return true;
+  }
+
+  /**
    * Types text: as key presses when the US keyboard layout covers all of it, so apps see real keys; otherwise
    * as Unicode text (any script, emoji), with a Return key press for each line break.
    */
@@ -655,6 +712,22 @@ export class SimulatorWsHub {
     const deadline = Date.now() + HELPER_READY_MS;
     while (settingOn() === null && this.simInput === session && Date.now() < deadline) await sleep(25);
     return settingOn() === true;
+  }
+
+  /**
+   * The orientation of the app on screen, as the in-simulator helper reports it (starting the helper if no pane has,
+   * and waiting briefly for its first report). Null when the helper is not available.
+   */
+  async interfaceOrientation(udid: string): Promise<UIKitOrientation | null> {
+    if (this.manager.getActiveUdid() !== udid) return null;
+    this.ensureSimInput();
+    const deadline = Date.now() + HELPER_READY_MS;
+    for (;;) {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return null;
+      if (session.interfaceOrientation !== null || Date.now() >= deadline) return session.interfaceOrientation;
+      await sleep(25);
+    }
   }
 
   /** The simulated device's orientation as the helper last reported it, or null without a report. */

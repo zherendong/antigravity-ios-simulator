@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import type {
+  DeviceFamily,
   Appearance,
   AxNode,
   BackendCapabilities,
@@ -29,6 +30,12 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
     .replace(/^com\.apple\.coresimulator\.simdevicetype\./, '')
     .replace(/[-_]/g, ' ');
 
+  if (key.includes('ipad')) {
+    if (key.includes('mini')) return { width: 744, height: 1133, scale: 2 };
+    if (key.includes('13 inch') || key.includes('12.9 inch')) return { width: 1024, height: 1366, scale: 2 };
+    if (key.includes('11 inch')) return { width: 834, height: 1194, scale: 2 };
+    return { width: 820, height: 1180, scale: 2 };
+  }
   if (key.includes('air')) return { width: 420, height: 912, scale: 3 };
   if (key.includes('18e') || key.includes('17e') || key.includes('16e')) return { width: 390, height: 844, scale: 3 };
   if (key.includes('18 pro max') || key.includes('17 pro max') || key.includes('16 pro max')) {
@@ -63,6 +70,14 @@ export function inferScreenPoints(deviceTypeIdentifier?: string, fallbackName = 
   return { width: 393, height: 852, scale: 3 };
 }
 
+/** iPhone or iPad from the device type identifier (or the name when it is missing); null for other devices. */
+export function deviceFamily(deviceTypeIdentifier?: string, name = ''): DeviceFamily | null {
+  const key = (deviceTypeIdentifier || name).toLowerCase();
+  if (key.includes('iphone')) return 'iphone';
+  if (key.includes('ipad')) return 'ipad';
+  return null;
+}
+
 export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
   const parsed = JSON.parse(jsonText) as {
     devices?: Record<
@@ -88,10 +103,8 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
           .replace(/-/g, '.');
     for (const d of list) {
       if (d.isAvailable === false) continue;
-      const isIphone = d.deviceTypeIdentifier
-        ? d.deviceTypeIdentifier.toLowerCase().includes('iphone')
-        : d.name.toLowerCase().includes('iphone');
-      if (!isIphone) continue;
+      const family = deviceFamily(d.deviceTypeIdentifier, d.name);
+      if (!family) continue;
       devices.push({
         udid: d.udid,
         name: d.name,
@@ -100,6 +113,7 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
         state: d.state,
         screenPoints: inferScreenPoints(d.deviceTypeIdentifier, d.name),
         orientation: 'portrait',
+        family,
       });
     }
   }

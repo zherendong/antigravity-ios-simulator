@@ -15,7 +15,7 @@ Antigravity (or another MCP Apps host)
                               ├── SimulatorWsHub: pane connections, video or image frames, touch, logs
                               ├── sim-stream (macOS helper): screen buffer → H.264
                               ├── sim-input (runs inside the simulator): touch, keys, buttons, rotation
-                              ├── sim-ax (macOS helper): the element tree
+                              ├── sim-ax (macOS helper): the element tree, screenshots, each model's screen
                               ├── InteractionCoordinator: keeps pane input and agent steps apart
                               └── SimulatorBackend
                                    ├── SimctlBackend: xcrun simctl only
@@ -35,6 +35,8 @@ Antigravity (or another MCP Apps host)
 
 `native/sim-stream` reads the simulator's screen buffer through CoreSimulator's screen API and encodes it with VideoToolbox (H.264 High profile, no B-frames, low-latency rate control). It encodes each frame the simulator draws as it arrives, up to 120 fps, and nothing while the screen is still. The pane decodes with WebCodecs `VideoDecoder` and draws each frame at its on-screen size with high-quality scaling.
 
+H.264 allows at most 2,073,600 macroblocks (16×16 pixels) a second at its highest level, 5.2, and the hardware encoder encodes nothing past it, so a larger screen gets a lower frame rate: an iPad Pro 13-inch (2064×2752) streams at up to 93 fps.
+
 Measured on an iPhone 18 Pro Max simulator (Xcode 27, 1320×2868): encoded frames follow the simulator's own frame timing; a Chromium decoder kept up with app-launch bursts at 60–80 fps; decoded keyframes are about 47 dB PSNR from a lossless screenshot at 24 Mbps; the helper uses a few percent of one CPU core.
 
 Without the helper or a decoder, the pane shows `simctl` screenshot frames; when the host blocks the WebSocket, it polls frames over MCP.
@@ -47,6 +49,7 @@ Without the helper or a decoder, the pane shows `simctl` screenshot frames; when
 - **Touch**: a finger collection event from the touchscreen service. An event takes well under a millisecond; AXe's finger-down takes about 300 ms.
 - **Keys and text**: keyboard-page events from the keyboard service. Text that the US keyboard layout covers is sent as its key presses (with Shift for capitals and symbols), so apps see real keys; other text (other scripts, emoji) is a Unicode event from the same service, which the focused field inserts as typed, with a Return key press for each line break.
 - **Edge gestures**: a touch that starts within 10 pt of the screen's edge (16 pt at the bottom, where the home indicator is) carries the FromEdgeTip digitizer flag on all its events, as a device's touchscreen reports it; the system gestures (home, app switcher, Notification Center, Control Center) answer only touches marked that way. Taps are never marked. In the pane, a press on the bezel starts a touch at the nearest point of the screen's edge.
+- **Two fingers**: one collection event with two finger contacts. In the pane, Option-drag pinches with the second finger mirrored through the screen's center, and Shift+Option-drag moves two fingers together, as in Apple's Simulator app; the agent's `pinch` moves two fingers apart or together around a point, optionally turning them. Only the helper can deliver them.
 - **Home, Lock and Siri**: consumer-page keys (Menu, Power, Voice Command) from the buttons service, marked as built in; Siri answers a press held for about a second, as on a device.
 
 The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver.
@@ -65,7 +68,15 @@ The tree holds what VoiceOver reaches (buttons, text, fields, images, each with 
 
 An iOS app loads its accessibility support only while the system's application accessibility setting is on, as it is under VoiceOver, Accessibility Inspector or UI tests; an app started while the setting is off answers with an empty element. Before reading a tree, the server asks `sim-input` to turn the setting on (`_AXSApplicationAccessibilitySetEnabled` in the simulator's libAccessibility) and gives an app that is still loading a moment. `sim-input` turns the setting off again when it stops; apps keep what they loaded.
 
-The pane's inspector, `sim_inspect` and taps by label or identifier read the tree this way. AXe is used when the helper cannot run or does not answer.
+The pane's inspector, `sim_inspect` and taps by label or identifier read the tree this way. AXe is used when the helper cannot run or does not answer. Right after a simulator boots, no app is in front for several seconds; a read keeps trying for up to 5 s.
+
+The same helper takes the agent's screenshots (`sim_capture`): it reads the screen buffer, turns it upright for the app on screen (the orientation `sim-input` reports), and encodes a JPEG, in tens of milliseconds where `simctl io screenshot` takes about half a second to two seconds. Without the helpers, `simctl` takes them.
+
+## Devices
+
+iPhone and iPad simulators are listed. Each model's screen size in points comes from CoreSimulator (`SimDeviceType` `mainScreenSize` and `mainScreenScale`), which `sim-ax --device-types` reads once when the server starts; a table of known models is the fallback until then, and in demo mode. The pane draws an iPad's frame with smaller corners.
+
+The iPhone Duo has two displays of the main class. The video, screenshots and touches all use the simulator's main display: `sim-stream` and `sim-ax` pick the screen buffer with the model's main screen size, and `sim-input` the touchscreen of the main display (`CADisplay mainDisplay`).
 
 ## Console logs
 

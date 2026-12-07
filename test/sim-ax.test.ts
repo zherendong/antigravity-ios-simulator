@@ -20,7 +20,7 @@ const readyEnv: EnvStatus = {
 const env = vi.hoisted(() => ({ current: null as EnvStatus | null }));
 vi.mock('../src/driver/env-check.js', () => ({ probeEnvironment: () => env.current }));
 
-const { isUnloadedApp, SimAxError, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
+const { isUnloadedApp, parseDeviceTypes, SimAxError, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
 const { BackendManager } = await import('../src/driver/manager.js');
 const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
 type SimAxSession = import('../src/driver/sim-ax.js').SimAxSession;
@@ -52,6 +52,25 @@ describe('sim-ax replies', () => {
   });
 });
 
+describe('simulator model screens', () => {
+  it('reads each model in portrait points with its family, skipping incomplete entries', () => {
+    const types = parseDeviceTypes(
+      JSON.stringify({
+        deviceTypes: [
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo', name: 'iPhone Duo', family: 'iPhone', width: 466, height: 678, scale: 3 },
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB', family: 'iPad', width: 1376, height: 1032, scale: 2 },
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K', family: 'Apple TV', width: 1920, height: 1080, scale: 1 },
+          { identifier: 'broken', width: 0, height: 10, scale: 2 },
+        ],
+      }),
+    );
+    expect([...types.keys()]).toHaveLength(3);
+    expect(types.get('com.apple.CoreSimulator.SimDeviceType.iPhone-Duo')).toEqual({ screenPoints: { width: 466, height: 678, scale: 3 }, family: 'iphone' });
+    expect(types.get('com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB')).toEqual({ screenPoints: { width: 1032, height: 1376, scale: 2 }, family: 'ipad' });
+    expect(types.get('com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K')?.family).toBeNull();
+  });
+});
+
 describe('startSimAx', () => {
   let session: SimAxSession | null = null;
   beforeAll(() => fs.chmodSync(FAKE, 0o755));
@@ -67,6 +86,13 @@ describe('startSimAx', () => {
     expect(first.label).toBe(UDID);
     expect(first.children?.[0]).toMatchObject({ type: 'Button', label: 'read 1', identifier: 'b', enabled: false, frame: { x: 10, y: 20, width: 30, height: 40 } });
     expect(second.children?.[0].label).toBe('read 2');
+  });
+
+  it('returns screenshots with the turn it asked for', async () => {
+    session = startSimAx(FAKE, UDID, null);
+    const shot = await session.screenshot(-90);
+    expect(shot).toMatchObject({ mimeType: 'image/jpeg', width: 3, height: 2 });
+    expect(shot.data.toString()).toBe('jpeg turned -90');
   });
 
   it('rejects with the helper error', async () => {
@@ -100,6 +126,7 @@ describe('startSimAx', () => {
 /** A manager whose native tree reader returns the given trees (or errors) in turn, repeating the last one. */
 class TestManager extends BackendManager {
   reads = 0;
+  shots: number[] = [];
   constructor(private readonly replies: Array<AxNode | Error>) {
     super(false);
     this.setNativeHelpers({ simStream: null, simInput: '/bin/sim-input', simAx: '/bin/sim-ax' });
@@ -112,6 +139,10 @@ class TestManager extends BackendManager {
         const reply = this.replies[Math.min(this.reads++, this.replies.length - 1)];
         if (reply instanceof Error) throw reply;
         return reply;
+      },
+      screenshot: async (turn: number) => {
+        this.shots.push(turn);
+        return { seq: 0, mimeType: 'image/jpeg' as const, width: 1, height: 1, data: Buffer.from('jpeg') };
       },
       stop() {},
     };
@@ -174,12 +205,43 @@ describe('BackendManager element tree', () => {
     }
   });
 
+  it('takes screenshots from the screen buffer, turned upright for the app, or through simctl', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([loaded]);
+    const simctl = vi.spyOn(manager.getBackend(), 'screenshot').mockResolvedValue({ seq: 1, mimeType: 'image/png', width: 1, height: 1, data: Buffer.from('png') });
+    expect((await manager.captureScreen(UDID, 3)).mimeType).toBe('image/jpeg');
+    expect((await manager.captureScreen(UDID, 4)).mimeType).toBe('image/jpeg');
+    expect(manager.shots).toEqual([-90, 90]);
+    expect((await manager.captureScreen(UDID, null)).mimeType).toBe('image/png');  // orientation unknown
+    expect(simctl).toHaveBeenCalledTimes(1);
+  });
+
   it('reports native input and inspection once both helpers are built', () => {
     env.current = readyEnv;
     const manager = new TestManager([loaded]);
     expect(manager.getCapabilities()).toMatchObject({ kind: 'native', label: 'Interactive', interactiveInput: true, accessibilityTree: true, rotation: true });
     manager.setNativeHelpers({ simStream: null, simInput: null, simAx: null });
     expect(manager.getCapabilities()).toEqual(manager.getBackend().capabilities);
+  });
+
+  it("uses CoreSimulator's screen for each model instead of the name table", async () => {
+    env.current = readyEnv;
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      {
+        udid: UDID,
+        name: 'My iPad',
+        deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPad-Next',
+        runtime: 'iOS 27.2',
+        state: 'Shutdown',
+        screenPoints: { width: 820, height: 1180, scale: 2 },
+        orientation: 'portrait',
+      },
+    ]);
+    const manager = new TestManager([loaded]);
+    manager.setDeviceTypes(new Map([['com.apple.CoreSimulator.SimDeviceType.iPad-Next', { screenPoints: { width: 1032, height: 1376, scale: 2 }, family: 'ipad' as const }]]));
+    const [device] = await manager.refreshDevices();
+    expect(device.screenPoints).toEqual({ width: 1032, height: 1376, scale: 2 });
+    expect(device.family).toBe('ipad');
   });
 
   it('measures the screen from the tree root when asked to re-measure', async () => {

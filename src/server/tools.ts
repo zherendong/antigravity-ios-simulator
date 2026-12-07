@@ -108,16 +108,18 @@ const MODEL_TOOLS = [
     name: 'sim_interact',
     title: 'Interact with Simulator',
     description:
-      'Send taps, swipes, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
+      'Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['tap', 'swipe', 'type', 'key', 'button', 'rotate'],
+          enum: ['tap', 'swipe', 'pinch', 'type', 'key', 'button', 'rotate'],
         },
-        x: { type: 'number', description: 'Logical X point (tap).' },
-        y: { type: 'number', description: 'Logical Y point (tap).' },
+        x: { type: 'number', description: 'Logical X point (tap, or the center of a pinch).' },
+        y: { type: 'number', description: 'Logical Y point (tap, or the center of a pinch).' },
+        scale: { type: 'number', description: 'Pinch: final finger distance over the starting one (2 zooms in, 0.5 zooms out).' },
+        angle: { type: 'number', description: 'Pinch: degrees the fingers turn clockwise (two-finger rotation); default 0.' },
         identifier: { type: 'string', description: 'Tap element matching accessibility identifier.' },
         label: { type: 'string', description: 'Tap element matching accessibility label.' },
         fromX: { type: 'number' },
@@ -736,6 +738,25 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         };
       }
 
+      if (action === 'pinch') {
+        const W = target.orientation === 'landscape' ? Math.max(target.screenPoints.width, target.screenPoints.height) : target.screenPoints.width;
+        const H = target.orientation === 'landscape' ? Math.min(target.screenPoints.width, target.screenPoints.height) : target.screenPoints.height;
+        const cx = args.x !== undefined ? Number(args.x) : W / 2;
+        const cy = args.y !== undefined ? Number(args.y) : H / 2;
+        const scale = args.scale !== undefined ? Number(args.scale) : 1;
+        const angle = args.angle !== undefined ? Number(args.angle) : 0;
+        if (!(scale > 0) || !Number.isFinite(angle) || (scale === 1 && angle === 0)) {
+          throw new Error('A pinch needs scale (above 1 zooms in, below 1 zooms out) and/or angle (degrees).');
+        }
+        const durationMs = args.durationMs ? Number(args.durationMs) : 400;
+        if (!(await hub.pinchDirect(udid, cx, cy, scale, angle, durationMs))) {
+          throw new Error("A pinch needs the plugin's input helper, which is not available for this simulator right now.");
+        }
+        return {
+          content: [{ type: 'text', text: `Pinched around (${Math.round(cx)}, ${Math.round(cy)}) pt: scale ${scale}${angle ? `, turned ${angle}°` : ''}.` }],
+        };
+      }
+
       if (action === 'type') {
         const text = String(args.text ?? '');
         if (!(await hub.typeDirect(udid, text))) await backend.typeText(udid, text);
@@ -773,7 +794,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const text =
           onScreen === null || onScreen === next
             ? `Rotated simulator to ${next}.`
-            : `Rotated the device to ${next}; the app on screen does not support ${next} and stays in ${onScreen}.`;
+            : `Rotated the device to ${next}; the app on screen was still in ${onScreen} after 2.5 s, so it likely does not support ${next} (check with sim_inspect if it may still be turning).`;
         return { content: [{ type: 'text', text }] };
       }
 
@@ -802,7 +823,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         return { content: [{ type: 'text', text }], structuredContent: { udid, count: entries.length, entries } };
       }
 
-      const frame = await manager.getBackend().screenshot(udid);
+      const frame = await manager.captureScreen(udid, await hub.interfaceOrientation(udid));
       const artifact = store.saveArtifact('screenshots', frame.data, frame.mimeType);
       return {
         content: [
@@ -846,7 +867,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     if (name === 'app_next_frame') {
       const udid = manager.getActiveUdid();
       if (!udid) return { content: [{ type: 'text', text: 'no-device' }], structuredContent: { ok: false } };
-      const frame = await manager.getBackend().screenshot(udid);
+      const frame = await manager.captureScreen(udid, await hub.interfaceOrientation(udid));
       return {
         content: [{ type: 'text', text: `frame-${frame.seq}` }],
         structuredContent: {

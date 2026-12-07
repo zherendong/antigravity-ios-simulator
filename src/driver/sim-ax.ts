@@ -1,5 +1,39 @@
-import { spawn } from 'node:child_process';
-import type { AxNode } from '../shared/types.js';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { AxNode, DeviceFamily, FramePayload, ScreenPoints } from '../shared/types.js';
+
+const execFileAsync = promisify(execFile);
+
+/** A simulator model's main screen in points, and whether it is an iPhone or an iPad, as CoreSimulator defines it. */
+export interface DeviceTypeScreen {
+  screenPoints: ScreenPoints;
+  family: DeviceFamily | null;
+}
+
+/** Reads every simulator model's screen from CoreSimulator (`sim-ax --device-types`), keyed by device type identifier. */
+export async function readDeviceTypes(binary: string, developerDir: string | null): Promise<Map<string, DeviceTypeScreen>> {
+  const args = ['--device-types', ...(developerDir ? ['--developer-dir', developerDir] : [])];
+  const { stdout } = await execFileAsync(binary, args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 });
+  return parseDeviceTypes(stdout);
+}
+
+export function parseDeviceTypes(output: string): Map<string, DeviceTypeScreen> {
+  const types = new Map<string, DeviceTypeScreen>();
+  const list = JSON.parse(output.trim().split('\n').pop() ?? '{}')?.deviceTypes;
+  if (!Array.isArray(list)) return types;
+  for (const t of list) {
+    const width = Number(t?.width);
+    const height = Number(t?.height);
+    const scale = Number(t?.scale);
+    if (typeof t?.identifier !== 'string' || !(width > 0) || !(height > 0) || !(scale > 0)) continue;
+    const family = String(t.family ?? '').toLowerCase();
+    types.set(t.identifier, {
+      screenPoints: { width: Math.min(width, height), height: Math.max(width, height), scale },
+      family: family === 'iphone' || family === 'ipad' ? family : null,
+    });
+  }
+  return types;
+}
 
 /** A running `native/sim-ax` for one simulator (see the protocol comment in sim-ax.m). */
 export interface SimAxSession {
@@ -8,6 +42,11 @@ export interface SimAxSession {
   readonly ended: boolean;
   /** The element tree of the app in front. Rejects when the helper fails or does not answer within timeoutMs. */
   readTree(timeoutMs?: number): Promise<AxNode>;
+  /**
+   * A JPEG of the main screen, turned clockwise by `turn` degrees (the screen buffer keeps the panel's portrait
+   * layout; the caller passes the turn that makes it upright for the app).
+   */
+  screenshot(turn: number, timeoutMs?: number): Promise<FramePayload>;
   stop(): void;
 }
 
@@ -57,7 +96,7 @@ export function toAxNode(raw: any): AxNode {
 }
 
 interface Pending {
-  resolve: (tree: AxNode) => void;
+  resolve: (reply: any) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
 }
@@ -104,8 +143,8 @@ export function startSimAx(
     if (!request) return;  // a reply that came after its request timed out
     pending.delete(message.id);
     clearTimeout(request.timer);
-    if (message.ok && message.tree) request.resolve(toAxNode(message.tree));
-    else request.reject(new SimAxError(String(message.error ?? 'sim-ax could not read the element tree'), message.retry === true));
+    if (message.ok) request.resolve(message);
+    else request.reject(new SimAxError(String(message.error ?? 'sim-ax could not answer'), message.retry === true));
   };
 
   child.stdout.setEncoding('utf8');
@@ -125,6 +164,22 @@ export function startSimAx(
     finish(`sim-ax stopped (code=${code ?? 'null'}, signal=${signal ?? 'none'})${detail ? `: ${detail}` : ''}`);
   });
 
+  /** Sends one request and resolves with the helper's reply to it. */
+  const request = (command: string, argument: string, timeoutMs: number): Promise<any> => {
+    if (ended) return Promise.reject(new Error('sim-ax is not running'));
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      // A helper that stops answering is stuck in the simulator; a new one is started for the next request.
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`sim-ax did not answer within ${timeoutMs} ms`));
+        stop();
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      child.stdin.write(`${command} ${id}${argument ? ` ${argument}` : ''}\n`);
+    });
+  };
+
   const stop = () => {
     if (ended) return;
     try { child.stdin.end(); } catch {}
@@ -137,19 +192,16 @@ export function startSimAx(
     get ended() {
       return ended;
     },
-    readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
-      if (ended) return Promise.reject(new Error('sim-ax is not running'));
-      const id = nextId++;
-      return new Promise<AxNode>((resolve, reject) => {
-        // A helper that stops answering is stuck in the simulator; a new one is started for the next request.
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`sim-ax did not answer within ${timeoutMs} ms`));
-          stop();
-        }, timeoutMs);
-        pending.set(id, { resolve, reject, timer });
-        child.stdin.write(`tree ${id}\n`);
-      });
+    async readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
+      const reply = await request('tree', '', timeoutMs);
+      if (!reply.tree) throw new SimAxError('sim-ax sent no tree', false);
+      return toAxNode(reply.tree);
+    },
+    async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS) {
+      const reply = await request('shot', String(Math.round(turn)), timeoutMs);
+      const data = typeof reply.image === 'string' ? Buffer.from(reply.image, 'base64') : Buffer.alloc(0);
+      if (data.length === 0) throw new SimAxError('sim-ax sent no image', false);
+      return { seq: 0, mimeType: 'image/jpeg', width: Number(reply.width) || 0, height: Number(reply.height) || 0, data };
     },
     stop,
   };

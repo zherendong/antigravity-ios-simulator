@@ -67,6 +67,8 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     down: (x: number, y: number, edge?: boolean) => void helperCalls.push(`down ${x.toFixed(3)},${y.toFixed(3)}${edge ? ' edge' : ''}`),
     move: (x: number, y: number) => void helperCalls.push(`move ${x.toFixed(3)},${y.toFixed(3)}`),
     up: (x: number, y: number) => void helperCalls.push(`up ${x.toFixed(3)},${y.toFixed(3)}`),
+    twoFingers: (phase: string, a: { x: number; y: number }, b: { x: number; y: number }) =>
+      void helperCalls.push(`${phase}2 ${a.x.toFixed(3)},${a.y.toFixed(3)} ${b.x.toFixed(3)},${b.y.toFixed(3)}`),
     keyboardReady,
     key: (usage: number, down: boolean) => void helperCalls.push(`key ${usage} ${down ? 'down' : 'up'}`),
     text: (text: string) => void helperCalls.push(`text ${text}`),
@@ -256,6 +258,41 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     await hub.start();
     expect(await hub.rotate('OTHER-UDID', 3)).toBeNull();
     expect(made.helperCalls).toEqual([]);
+  });
+
+  it('sends a two-finger gesture from the pane as finger pairs', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    send(ws, { type: 'touch', phase: 'down', x: 176, y: 478, x2: 264, y2: 478 });
+    send(ws, { type: 'touch', phase: 'move', x: 88, y: 478, x2: 352, y2: 478 });
+    send(ws, { type: 'touch', phase: 'up', x: 88, y: 478, x2: 352, y2: 478 });
+    await tick();
+    expect(made.helperCalls).toEqual(['down2 0.400,0.500 0.600,0.500', 'move2 0.200,0.500 0.800,0.500', 'up2 0.200,0.500 0.800,0.500']);
+    ws.close();
+  });
+
+  it('refuses a two-finger gesture while the helper has no touchscreen', async () => {
+    const made = setup(false);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    const reply = new Promise<any>((resolve) => ws.on('message', (data) => { const m = JSON.parse(String(data)); if (m.type === 'ack') resolve(m); }));
+    send(ws, { type: 'touch', phase: 'down', x: 176, y: 478, x2: 264, y2: 478 });
+    expect(await reply).toMatchObject({ ok: false, error: expect.stringContaining('Two-finger') });
+    expect(made.helperCalls).toEqual([]);
+    expect(made.backendCalls).toEqual([]);
+    ws.close();
+  });
+
+  it('pinches out from a third of the reach to the full reach, turning on the way', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    expect(await hub.pinchDirect(UDID, 220, 478, 2, 90, 32)).toBe(true);
+    // The screen's short side is 440 pt, so the fingers end 440/3 pt from the center; turned 90 degrees, vertically.
+    expect(made.helperCalls[0]).toBe('down2 0.333,0.500 0.667,0.500');
+    expect(made.helperCalls.at(-1)).toBe('up2 0.500,0.347 0.500,0.653');
   });
 
   it('turns on app accessibility through the helper once, without a pane', async () => {

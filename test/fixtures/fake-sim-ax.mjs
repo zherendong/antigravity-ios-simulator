@@ -18,6 +18,10 @@ send({ ready: true });
 const udid = process.argv[process.argv.indexOf('--udid') + 1];
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const [command, id] = line.trim().split(' ');
+  if (command === 'shot' && mode !== 'silent') {
+    send({ id: Number(id), ok: true, image: Buffer.from(`jpeg turned ${line.trim().split(' ')[2]}`).toString('base64'), mimeType: 'image/jpeg', width: 3, height: 2 });
+    return;
+  }
   if (command !== 'tree' || mode === 'silent') return;
   if (mode === 'error') {
     send({ id: Number(id), ok: false, error: 'No app is in front', retry: true });

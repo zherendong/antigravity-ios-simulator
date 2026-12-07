@@ -39,7 +39,8 @@
 //         "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
 //         Siri answers a press of about a second, as on a device); or "orient N" with N a
 //         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right); or
-//         "accessibility on". The program exits when stdin closes or on SIGTERM.
+//         "accessibility on"; or "down2 x1 y1 x2 y2", "move2 ...", "up2 ..." for two fingers at once (pinches and
+//         two-finger drags), in the same coordinates. The program exits when stdin closes or on SIGTERM.
 // stdout: "touchscreen yes|no", "keyboard yes|no" and "buttons yes|no" at start and whenever they change
 //         (re-checked every second), so the caller knows whether to send input here or use another path; and
 //         "device N" with N the UIDeviceOrientation and "orientation N" with N the UIInterfaceOrientation of
@@ -205,24 +206,31 @@ static void pressButton(uint32_t usage, unsigned holdMs) {
   });
 }
 
-static void sendTouch(double x, double y, uint32_t mask, BOOL touching) {
+// One touch event: a finger collection with one child per finger (one, or two for pinches and two-finger drags).
+static void sendFingers(const double *xs, const double *ys, int count, uint32_t mask, BOOL touching) {
   if (!touchscreen) return;
   uint64_t t = mach_absolute_time();
-  IOHIDEventRef collection = CreateFinger(kCFAllocatorDefault, t, kCollectionIndex, 1, mask, x, y, 0, 0, 0, touching, touching, 0);
+  IOHIDEventRef collection = CreateFinger(kCFAllocatorDefault, t, kCollectionIndex, 1, mask, xs[0], ys[0], 0, 0, 0, touching, touching, 0);
   SetInteger(collection, kFieldIsDisplayIntegrated, 1);
-  IOHIDEventRef finger = CreateFinger(kCFAllocatorDefault, t, 1, 2, mask, x, y, 0, 0, 0, touching, touching, 0);
-  SetInteger(finger, kFieldIsDisplayIntegrated, 1);
-  SetFloat(finger, kFieldQuality, 1.5);
-  SetFloat(finger, kFieldDensity, 1.5);
-  SetFloat(finger, kFieldIrregularity, 0);
-  SetFloat(finger, kFieldMajorRadius, 4.6);
-  SetFloat(finger, kFieldMinorRadius, 3.8);
-  AppendEvent(collection, finger, 0);
+  for (int i = 0; i < count; i++) {
+    IOHIDEventRef finger = CreateFinger(kCFAllocatorDefault, t, i + 1, i + 2, mask, xs[i], ys[i], 0, 0, 0, touching, touching, 0);
+    SetInteger(finger, kFieldIsDisplayIntegrated, 1);
+    SetFloat(finger, kFieldQuality, 1.5);
+    SetFloat(finger, kFieldDensity, 1.5);
+    SetFloat(finger, kFieldIrregularity, 0);
+    SetFloat(finger, kFieldMajorRadius, 4.6);
+    SetFloat(finger, kFieldMinorRadius, 3.8);
+    AppendEvent(collection, finger, 0);
+    CFRelease(finger);
+  }
   SetSenderID(collection, touchscreen);
   ClientDispatch(dispatcher, collection);
-  if (getenv("SIM_INPUT_DEBUG")) fprintf(stderr, "sent mask=%u touching=%d x=%.3f y=%.3f sender=%llu\n", mask, touching, x, y, touchscreen);
-  CFRelease(finger);
+  if (getenv("SIM_INPUT_DEBUG")) fprintf(stderr, "sent mask=%u touching=%d fingers=%d x=%.3f y=%.3f sender=%llu\n", mask, touching, count, xs[0], ys[0], touchscreen);
   CFRelease(collection);
+}
+
+static void sendTouch(double x, double y, uint32_t mask, BOOL touching) {
+  sendFingers(&x, &y, 1, mask, touching);
 }
 
 static int (*AppAccessibilityEnabled)(void);
@@ -368,6 +376,24 @@ int main(int argc, char **argv) {
           uint32_t buttonUsage = !strcmp(button, "home") ? 0x40 : !strcmp(button, "lock") ? 0x30 : !strcmp(button, "siri") ? 0xCF : 0;
           unsigned hold = MIN(holdMs, 10000u);
           if (buttonUsage) dispatch_async(dispatch_get_main_queue(), ^{ pressButton(buttonUsage, hold); });
+          continue;
+        }
+        double x1, y1, x2, y2;
+        char command2[8];
+        int kind2 = 0;
+        if (sscanf(line, "%7s %lf %lf %lf %lf", command2, &x1, &y1, &x2, &y2) == 5) {
+          kind2 = !strcmp(command2, "down2") ? 1 : !strcmp(command2, "move2") ? 2 : !strcmp(command2, "up2") ? 3 : 0;
+        }
+        if (kind2) {
+          int kind = kind2;
+          double ax = MAX(0, MIN(1, x1)), ay = MAX(0, MIN(1, y1)), bx = MAX(0, MIN(1, x2)), by = MAX(0, MIN(1, y2));
+          dispatch_async(dispatch_get_main_queue(), ^{
+            double xs[2] = {ax, bx}, ys[2] = {ay, by};
+            if (kind == 1) refreshServices();
+            if (kind == 1) sendFingers(xs, ys, 2, kEventRange | kEventTouch, YES);
+            else if (kind == 2) sendFingers(xs, ys, 2, kEventPosition, YES);
+            else if (kind == 3) sendFingers(xs, ys, 2, kEventRange | kEventTouch, NO);
+          });
           continue;
         }
         char command[8], option[8] = "";

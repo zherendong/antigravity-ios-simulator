@@ -1,4 +1,5 @@
-// sim-ax: reads the accessibility element tree of the app in front on a booted iOS Simulator.
+// sim-ax: reads what is on a booted iOS Simulator's screen for the agent: the accessibility element tree of the
+// app in front, and screenshots.
 //
 // macOS's private AccessibilityPlatformTranslation framework (AXPTranslator, checked against Xcode 27) turns
 // the simulator's iOS accessibility elements into macOS accessibility objects. It asks for each attribute
@@ -14,6 +15,11 @@
 // element until the setting is turned on (sim-input does that).
 //
 // Usage: sim-ax --udid <UDID> [--developer-dir <dir>]
+//        sim-ax --device-types [--developer-dir <dir>]
+//
+// With --device-types it prints one line, {"deviceTypes":[{"identifier","name","family","width","height","scale"}]},
+// with each simulator model's main screen in points as CoreSimulator defines it (family is "iPhone", "iPad", ...),
+// and exits.
 //
 // stdout: one JSON object per line.
 //   First {"ready":true}, or {"ready":false,"error":"..."} followed by exit code 1.
@@ -24,11 +30,18 @@
 //   NODE is {"type","label","identifier","value","enabled","frame":{"x","y","width","height"},"children":[NODE]};
 //   type is the macOS role without its "AX" prefix (Button, StaticText, Application, ...), and absent text
 //   fields are left out.
-// stdin:  newline-separated requests, answered in order: "tree <id> [maxDepth]". The helper exits when stdin
-//         closes, so it never outlives its parent.
+// stdin:  newline-separated requests, answered in order: "tree <id> [maxDepth]", or "shot <id> <degrees>" for a
+//         JPEG of the main screen turned clockwise by degrees (0, 90, 180 or -90; the screen buffer keeps the
+//         panel's portrait layout, so the caller turns it upright for the app), answered with
+//         {"id":N,"ok":true,"image":BASE64,"mimeType":"image/jpeg","width":W,"height":H}. The helper exits when
+//         stdin closes, so it never outlives its parent.
 
 #import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
+#import <IOSurface/IOSurface.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <signal.h>
@@ -186,23 +199,86 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth) 
            @"ms": @((int)lround(-[start timeIntervalSinceNow] * 1000))};
 }
 
+// The main display's screen buffer, chosen as sim-stream chooses it: of the main-class displays (a foldable such as
+// the iPhone Duo has two), the one with the device type's main screen size.
+static IOSurfaceRef mainScreenSurface(void) {
+  CGSize mainSize = CGSizeZero;
+  id type = attribute(device, NSSelectorFromString(@"deviceType"));
+  if ([type respondsToSelector:NSSelectorFromString(@"mainScreenSize")]) mainSize = MSG(CGSize, id, SEL)(type, NSSelectorFromString(@"mainScreenSize"));
+  IOSurfaceRef first = NULL;
+  for (id port in attribute(attribute(device, NSSelectorFromString(@"io")), NSSelectorFromString(@"ioPorts"))) {
+    id descriptor = attribute(port, NSSelectorFromString(@"descriptor"));
+    if (![descriptor conformsToProtocol:objc_getProtocol("SimScreen")]) continue;
+    id state = attribute(descriptor, NSSelectorFromString(@"state"));
+    SEL displayClass = NSSelectorFromString(@"displayClass");
+    if (![state respondsToSelector:displayClass] || MSG(unsigned short, id, SEL)(state, displayClass) != 0) continue;
+    IOSurfaceRef surface = (__bridge IOSurfaceRef)attribute(descriptor, NSSelectorFromString(@"framebufferSurface"));
+    if (!surface) continue;
+    if (IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height) return surface;
+    if (!first) first = surface;
+  }
+  return first;
+}
+
+static NSDictionary *screenshot(NSNumber *requestId, int degrees) {
+  static CIContext *context;
+  if (!context) context = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace: (__bridge id)CGColorSpaceCreateWithName(kCGColorSpaceSRGB)}];
+  IOSurfaceRef surface = mainScreenSurface();
+  if (!surface) return @{@"id": requestId, @"ok": @NO, @"error": @"The simulator has no main screen buffer (is it booted?)", @"retry": @YES};
+  CIImage *image = [CIImage imageWithIOSurface:surface];
+  // Turning the displayed picture clockwise by 90 is the "right" orientation, counter-clockwise the "left" one.
+  int turn = ((degrees % 360) + 360) % 360;
+  if (turn == 90) image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationRight];
+  else if (turn == 180) image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationDown];
+  else if (turn == 270) image = [image imageByApplyingCGOrientation:kCGImagePropertyOrientationLeft];
+  CGImageRef cgImage = [context createCGImage:image fromRect:image.extent];
+  if (!cgImage) return @{@"id": requestId, @"ok": @NO, @"error": @"Could not read the screen buffer"};
+  NSMutableData *jpeg = [NSMutableData data];
+  CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)jpeg, CFSTR("public.jpeg"), 1, NULL);
+  CGImageDestinationAddImage(destination, cgImage, (__bridge CFDictionaryRef) @{(id)kCGImageDestinationLossyCompressionQuality: @0.85});
+  BOOL written = CGImageDestinationFinalize(destination);
+  CFRelease(destination);
+  size_t width = CGImageGetWidth(cgImage), height = CGImageGetHeight(cgImage);
+  CGImageRelease(cgImage);
+  if (!written) return @{@"id": requestId, @"ok": @NO, @"error": @"Could not encode the screenshot"};
+  return @{@"id": requestId, @"ok": @YES, @"image": [jpeg base64EncodedStringWithOptions:0], @"mimeType": @"image/jpeg",
+           @"width": @(width), @"height": @(height)};
+}
+
 static void failToStart(NSString *message) {
   writeJson(@{@"ready": @NO, @"error": message});
   exit(1);
+}
+
+static void printDeviceTypes(id context) {
+  NSMutableArray *types = [NSMutableArray array];
+  for (id type in MSG(id, id, SEL)(context, NSSelectorFromString(@"supportedDeviceTypes"))) {
+    NSString *identifier = textOf(attribute(type, NSSelectorFromString(@"identifier")));
+    CGSize pixels = [type respondsToSelector:NSSelectorFromString(@"mainScreenSize")] ? MSG(CGSize, id, SEL)(type, NSSelectorFromString(@"mainScreenSize")) : CGSizeZero;
+    float scale = [type respondsToSelector:NSSelectorFromString(@"mainScreenScale")] ? MSG(float, id, SEL)(type, NSSelectorFromString(@"mainScreenScale")) : 0;
+    if (!identifier || pixels.width <= 0 || pixels.height <= 0 || scale <= 0) continue;
+    [types addObject:@{@"identifier": identifier,
+                       @"name": textOf(attribute(type, NSSelectorFromString(@"name"))) ?: identifier,
+                       @"family": textOf(attribute(type, NSSelectorFromString(@"productFamily"))) ?: @"",
+                       @"width": @(pixels.width / scale), @"height": @(pixels.height / scale), @"scale": @(scale)}];
+  }
+  writeJson(@{@"deviceTypes": types});
 }
 
 int main(int argc, char **argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
     NSString *udid = nil;
+    BOOL listDeviceTypes = NO;
     NSString *developerDir = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"] ?: @"/Applications/Xcode.app/Contents/Developer";
-    for (int i = 1; i + 1 < argc; i += 2) {
-      NSString *flag = @(argv[i]), *value = @(argv[i + 1]);
-      if ([flag isEqualToString:@"--udid"]) udid = value;
-      else if ([flag isEqualToString:@"--developer-dir"]) developerDir = value;
+    for (int i = 1; i < argc; i++) {
+      NSString *flag = @(argv[i]);
+      if ([flag isEqualToString:@"--device-types"]) listDeviceTypes = YES;
+      else if (i + 1 < argc && [flag isEqualToString:@"--udid"]) udid = @(argv[++i]);
+      else if (i + 1 < argc && [flag isEqualToString:@"--developer-dir"]) developerDir = @(argv[++i]);
       else failToStart([NSString stringWithFormat:@"Unknown option %@", flag]);
     }
-    if (!udid) failToStart(@"Usage: sim-ax --udid <UDID> [--developer-dir <dir>]");
+    if (!udid && !listDeviceTypes) failToStart(@"Usage: sim-ax --udid <UDID> [--developer-dir <dir>] | --device-types [--developer-dir <dir>]");
 
     if (!dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW)) {
       failToStart(@"CoreSimulator.framework is not available");
@@ -214,6 +290,11 @@ int main(int argc, char **argv) {
     id context = MSG(id, Class, SEL, NSString *, NSError **)(NSClassFromString(@"SimServiceContext"),
                                                              NSSelectorFromString(@"sharedServiceContextForDeveloperDir:error:"),
                                                              developerDir, &error);
+    if (listDeviceTypes) {
+      if (!context) failToStart([NSString stringWithFormat:@"Could not open CoreSimulator: %@", error.localizedDescription]);
+      printDeviceTypes(context);
+      return 0;
+    }
     id deviceSet = context ? MSG(id, id, SEL, NSError **)(context, NSSelectorFromString(@"defaultDeviceSetWithError:"), &error) : nil;
     if (!deviceSet) failToStart([NSString stringWithFormat:@"Could not open the simulator device set: %@", error.localizedDescription]);
     NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:udid];
@@ -240,6 +321,10 @@ int main(int argc, char **argv) {
       @autoreleasepool {
         NSString *request = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSArray<NSString *> *parts = [request componentsSeparatedByString:@" "];
+        if (parts.count >= 2 && [parts[0] isEqualToString:@"shot"]) {
+          writeJson(screenshot(@(parts[1].longLongValue), parts.count > 2 ? parts[2].intValue : 0));
+          continue;
+        }
         if (parts.count < 2 || ![parts[0] isEqualToString:@"tree"]) {
           if (request.length > 0) writeJson(@{@"id": @0, @"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown request: %@", request]});
           continue;

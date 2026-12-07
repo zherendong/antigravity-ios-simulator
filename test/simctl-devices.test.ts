@@ -7,7 +7,7 @@ import { inferScreenPoints, parseSimctlDevices } from '../src/driver/simctl-back
 import { PluginStore } from '../src/server/store.js';
 
 describe('simctl device metadata, lease loop, and store security/sync', () => {
-  it('discovers user-renamed iPhones via deviceTypeIdentifier and reports accurate iPhone 14 Pro, Air, and 17 points', () => {
+  it('discovers user-renamed iPhones and iPads via deviceTypeIdentifier and reports accurate points', () => {
     const simctlJson = JSON.stringify({
       devices: {
         'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [
@@ -39,11 +39,15 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
     });
 
     const devices = parseSimctlDevices(simctlJson);
-    expect(devices).toHaveLength(2);
-    expect(devices[0].name).toBe('QA Device');
-    expect(devices[0].runtime).toBe('iOS 26.0');
-    expect(devices[1].name).toBe('iPhone Duo');
-    expect(devices[1].runtime).toBe('iOS 27.2');
+    expect(devices.map((d) => [d.name, d.runtime, d.family])).toEqual([
+      ['QA Device', 'iOS 26.0', 'iphone'],
+      ['iPhone Duo', 'iOS 27.2', 'iphone'],
+      ['Office iPad', 'iOS 26.0', 'ipad'],
+    ]);
+    expect(devices[2].screenPoints).toEqual({ width: 1024, height: 1366, scale: 2 });
+    // iPads are matched before the iPhone rules, so "Air" and "mini" mean the iPad models here.
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4')).toEqual({ width: 834, height: 1194, scale: 2 });
+    expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPad-mini-A20-Pro')).toEqual({ width: 744, height: 1133, scale: 2 });
     expect(devices[0].screenPoints).toEqual({ width: 393, height: 852, scale: 3 });
     expect(inferScreenPoints('com.apple.CoreSimulator.SimDeviceType.iPhone-Air')).toEqual({
       width: 420,

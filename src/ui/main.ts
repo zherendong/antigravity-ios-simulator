@@ -454,6 +454,7 @@ function startTransport() {
   const wsGen = ++transportGen;
   try {
     serverSupportsTouch = false;
+    serverSupportsTwoFingers = false;
     const sock = new WebSocket(h264Supported ? `${url}&video=h264` : url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
@@ -472,6 +473,7 @@ function startTransport() {
           const msg = JSON.parse(ev.data);
           if (msg.type === 'hello') {
             serverSupportsTouch = msg.features?.touch === true;
+            serverSupportsTwoFingers = msg.features?.twoFingers === true;
           } else if (msg.type === 'log' && msg.entry && msg.udid) {
             appendLog(String(msg.udid), msg.entry);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
@@ -799,6 +801,7 @@ function updateScreenBoxSize() {
   const screenBox = $('screen-box');
   const snap = snapshot;
   const needsSetup = !snap || (!snap.demoMode && snap.env.state !== 'ready');
+  $('bezel').classList.toggle('ipad', !needsSetup && snap?.activeDevice?.family === 'ipad');
   if (needsSetup) {
     screenBox.style.width = '';
     screenBox.style.height = '';
@@ -921,8 +924,55 @@ let pointerDownUdid: string | null = null;
 let pointerDownTs = 0;
 /** The connected server announced live touch in its hello; older servers only understand tap/swipe. */
 let serverSupportsTouch = false;
-/** A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release. */
-let liveTouch: { udid: string; last: LogicalPoint; latest: LogicalPoint | null; framePending: boolean } | null = null;
+let serverSupportsTwoFingers = false;
+/**
+ * A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release.
+ * `pair` marks a two-finger gesture, and `second` is where its other finger is.
+ */
+let liveTouch: {
+  udid: string;
+  last: LogicalPoint;
+  latest: LogicalPoint | null;
+  framePending: boolean;
+  pair: FingerPair | null;
+  second: LogicalPoint | null;
+} | null = null;
+
+// --- Two fingers, as in Apple's Simulator app: Option-drag pinches with the second finger mirrored through the
+// screen's center; Shift+Option-drag moves both fingers together, a fixed distance apart. ---
+/** `offsetX/Y`: the second finger's distance from the pointer in page pixels, for a two-finger drag. */
+type FingerPair = { parallel: boolean; offsetX: number; offsetY: number };
+
+const fingerDots = [0, 1].map(() => {
+  const dot = document.createElement('div');
+  dot.className = 'finger-dot';
+  document.body.appendChild(dot);
+  return dot;
+});
+
+/** The second finger for the pointer at (x, y), in page pixels. A point reflection through the center is the same
+ * whatever the device's zoom and rotation, so it needs no mapping. */
+function secondFingerClient(x: number, y: number, pair: FingerPair | null): { x: number; y: number } {
+  if (pair?.parallel) return { x: x + pair.offsetX, y: y + pair.offsetY };
+  const box = $('screen-box').getBoundingClientRect();
+  return { x: box.left + box.width - (x - box.left), y: box.top + box.height - (y - box.top) };
+}
+
+function clampToScreen(pt: LogicalPoint): LogicalPoint {
+  const dims = getOverlayDimensions();
+  return { x: Math.max(0, Math.min(dims.width, pt.x)), y: Math.max(0, Math.min(dims.height, pt.y)) };
+}
+
+function showFingerDots(at: { x: number; y: number } | null, pair: FingerPair | null = null) {
+  const second = at ? secondFingerClient(at.x, at.y, pair) : null;
+  [at, second].forEach((p, i) => {
+    fingerDots[i].classList.toggle('visible', Boolean(p));
+    if (p) {
+      fingerDots[i].style.left = `${p.x}px`;
+      fingerDots[i].style.top = `${p.y}px`;
+    }
+  });
+}
 
 // --- Touch cursor: a pointing hand over the screen; while pressing, tap arcs in front of the fingertip ---
 const HAND_SVG =
@@ -979,10 +1029,11 @@ function showPress(on: boolean) {
   }
 }
 
-function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string): boolean {
+function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string, second?: LogicalPoint | null): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
   cmdSeq++;
-  ws.send(JSON.stringify({ type: 'touch', phase, x: pt.x, y: pt.y, expectedUdid: udid, seq: cmdSeq }));
+  const pair = second ? { x2: second.x, y2: second.y } : {};
+  ws.send(JSON.stringify({ type: 'touch', phase, x: pt.x, y: pt.y, ...pair, expectedUdid: udid, seq: cmdSeq }));
   return true;
 }
 
@@ -991,7 +1042,8 @@ function endLiveTouch(pt?: LogicalPoint | null) {
   if (!liveTouch) return;
   const touch = liveTouch;
   liveTouch = null;
-  sendTouch('up', pt ?? touch.latest ?? touch.last, touch.udid);
+  sendTouch('up', pt ?? touch.latest ?? touch.last, touch.udid, touch.second);
+  if (touch.pair) showFingerDots(null);
 }
 
 function resetLivePointer() {
@@ -1038,6 +1090,17 @@ function beginPointer(e: PointerEvent) {
   if (!activeUdid || !displayedFrameUdid || displayedFrameUdid !== activeUdid) return;
   const pt = getLogicalPoint(e);
   if (!pt) return;
+  // Two fingers need the live connection (they cannot be replayed on release) and start on the screen itself.
+  const wantsPair = e.altKey && e.target === screenCanvas;
+  if (wantsPair && !(serverSupportsTwoFingers && ws?.readyState === WebSocket.OPEN)) return;
+  let pair: FingerPair | null = null;
+  let second: LogicalPoint | null = null;
+  if (wantsPair) {
+    const mirrored = secondFingerClient(e.clientX, e.clientY, null);
+    pair = { parallel: e.shiftKey, offsetX: mirrored.x - e.clientX, offsetY: mirrored.y - e.clientY };
+    second = clampToScreen(clientToScreenPoint(mirrored.x, mirrored.y));
+    showFingerDots({ x: e.clientX, y: e.clientY }, pair);
+  }
   activePointerId = e.pointerId;
   pointerDownPt = pt;
   pointerDownUdid = displayedFrameUdid;
@@ -1046,8 +1109,8 @@ function beginPointer(e: PointerEvent) {
   try { screenCanvas.setPointerCapture(e.pointerId); } catch {}
   // With the WebSocket open the finger goes down on the simulator right away; otherwise the gesture is
   // replayed as a tap or swipe on release through MCP.
-  if (serverSupportsTouch && sendTouch('down', pt, displayedFrameUdid)) {
-    liveTouch = { udid: displayedFrameUdid, last: pt, latest: null, framePending: false };
+  if (serverSupportsTouch && sendTouch('down', pt, displayedFrameUdid, second)) {
+    liveTouch = { udid: displayedFrameUdid, last: pt, latest: null, framePending: false, pair, second };
   }
 }
 
@@ -1058,16 +1121,22 @@ $('bezel').addEventListener('pointerdown', (e) => {
 
 screenCanvas.addEventListener('pointermove', (e) => {
   const touch = liveTouch;
+  if (touch?.pair) showFingerDots({ x: e.clientX, y: e.clientY }, touch.pair);
+  else if (!touch) showFingerDots(e.altKey && uiMode === 'live' ? { x: e.clientX, y: e.clientY } : null);
   if (!touch || activePointerId !== e.pointerId) return;
   const pt = getLogicalPoint(e);
   if (!pt) return;
   touch.latest = pt;
+  if (touch.pair) {
+    const second = secondFingerClient(e.clientX, e.clientY, touch.pair);
+    touch.second = clampToScreen(clientToScreenPoint(second.x, second.y));
+  }
   if (touch.framePending) return;
   touch.framePending = true;
   requestAnimationFrame(() => {
     touch.framePending = false;
     if (liveTouch !== touch || !touch.latest) return;
-    sendTouch('move', touch.latest, touch.udid);
+    sendTouch('move', touch.latest, touch.udid, touch.second);
     touch.last = touch.latest;
     touch.latest = null;
   });
@@ -1108,6 +1177,12 @@ screenCanvas.addEventListener('pointerup', (e) => {
 });
 
 screenCanvas.addEventListener('pointercancel', resetLivePointer);
+screenCanvas.addEventListener('pointerleave', () => {
+  if (!liveTouch?.pair) showFingerDots(null);
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Alt' && !liveTouch?.pair) showFingerDots(null);
+});
 screenCanvas.addEventListener('lostpointercapture', () => {
   endLiveTouch();
   showPress(false);

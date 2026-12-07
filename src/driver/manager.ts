@@ -1,3 +1,4 @@
+import { clockwiseDegrees, type UIKitOrientation } from '../shared/orientation.js';
 import type { AxNode, BackendCapabilities, DeviceInfo, EnvStatus, FramePayload, Orientation } from '../shared/types.js';
 import type {
   FrameStreamHandle,
@@ -7,7 +8,7 @@ import type {
   VideoStreamHandle,
 } from './backend.js';
 import type { NativeHelperPaths } from './native-helpers.js';
-import { isUnloadedApp, SimAxError, startSimAx, type SimAxSession } from './sim-ax.js';
+import { isUnloadedApp, SimAxError, startSimAx, type DeviceTypeScreen, type SimAxSession } from './sim-ax.js';
 import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
@@ -39,9 +40,13 @@ export class BackendManager {
   private liveOrientations = new Map<string, Orientation>();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
   private nativeHelpers: NativeHelperPaths = { simStream: null, simInput: null, simAx: null };
+  /** Set once the native helpers have been built (or failed to build); until then the AXe driver does not measure. */
+  private nativeHelpersKnown = false;
   /** One running element-tree reader per simulator, kept so later reads are fast. */
   private treeReaders = new Map<string, SimAxSession>();
   private appAccessibilityWaker: AppAccessibilityWaker | null = null;
+  /** Each simulator model's screen as CoreSimulator defines it; it replaces the name-based table. */
+  private deviceTypes = new Map<string, DeviceTypeScreen>();
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
   private measuredScreens = new Map<string, { width: number; height: number }>();
   readonly coordinator = new InteractionCoordinator();
@@ -58,7 +63,7 @@ export class BackendManager {
     }
     if (this.env.state === 'ready' && this.env.axeInstalled && this.env.axePath) {
       const axe = new AxeBackend(this.env.axePath);
-      axe.measureScreensOnList = !this.nativeHelpers.simAx;
+      axe.measureScreensOnList = this.nativeHelpersKnown && !this.nativeHelpers.simAx;
       return axe;
     }
     return new SimctlBackend();
@@ -140,6 +145,11 @@ export class BackendManager {
       }
       const live = this.liveOrientations.get(device.udid);
       if (live) device.orientation = live;
+      const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
+      if (type) {
+        device.screenPoints = { ...type.screenPoints };
+        if (type.family) device.family = type.family;
+      }
       const measured = this.measuredScreens.get(device.udid);
       if (measured) device.screenPoints = { ...device.screenPoints, ...measured };
     }
@@ -174,6 +184,11 @@ export class BackendManager {
     this.measuredScreens.set(udid, measured);
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) device.screenPoints = { ...device.screenPoints, ...measured };
+  }
+
+  /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
+  setDeviceTypes(types: Map<string, DeviceTypeScreen>): void {
+    this.deviceTypes = types;
   }
 
   /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */
@@ -214,6 +229,20 @@ export class BackendManager {
       if (!driverCanRead) throw err;
     }
     return this.activeBackend.describeUi(udid);
+  }
+
+  /**
+   * A screenshot upright for the app on screen. With the native helper and the app's orientation known, a JPEG read
+   * straight from the screen buffer (tens of milliseconds); otherwise simctl's PNG.
+   */
+  async captureScreen(udid: string, onScreen: UIKitOrientation | null): Promise<FramePayload> {
+    const reader = onScreen ? this.treeReaderFor(udid) : null;
+    if (reader && onScreen) {
+      try {
+        return await reader.screenshot(clockwiseDegrees(onScreen));
+      } catch {}  // simctl below
+    }
+    return this.activeBackend.screenshot(udid);
   }
 
   /** The running tree reader for `udid`, starting one if needed; null when the native helper is not available. */
@@ -301,6 +330,7 @@ export class BackendManager {
   setNativeHelpers(paths: NativeHelperPaths): void {
     this.stopTreeReaders();
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
+    this.nativeHelpersKnown = true;
     if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
   }
 
