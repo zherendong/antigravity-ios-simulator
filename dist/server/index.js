@@ -33053,8 +33053,122 @@ var StdioServerTransport = class {
   }
 };
 
-// src/driver/sim-input.ts
+// src/driver/sim-ax.ts
 import { spawn } from "node:child_process";
+var SIM_AX_TIMEOUT_MS = 15e3;
+function isUnloadedApp(tree) {
+  return (tree.children?.length ?? 0) === 0 && tree.frame.width === 0 && tree.frame.height === 0;
+}
+function toNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+function optionalText(value) {
+  return typeof value === "string" && value.length > 0 ? value : void 0;
+}
+function toAxNode(raw) {
+  const frame = raw?.frame ?? {};
+  return {
+    type: typeof raw?.type === "string" && raw.type ? raw.type : "Other",
+    label: optionalText(raw?.label),
+    identifier: optionalText(raw?.identifier),
+    value: optionalText(raw?.value),
+    enabled: raw?.enabled !== false,
+    frame: { x: toNumber(frame.x), y: toNumber(frame.y), width: toNumber(frame.width), height: toNumber(frame.height) },
+    children: Array.isArray(raw?.children) ? raw.children.map(toAxNode) : []
+  };
+}
+function startSimAx(binary, udid, developerDir, callbacks = {}) {
+  const args = ["--udid", udid, ...developerDir ? ["--developer-dir", developerDir] : []];
+  const child = spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+  const pending = /* @__PURE__ */ new Map();
+  let nextId = 1;
+  let ended = false;
+  let startError = "";
+  let stderrTail = "";
+  let buffered = "";
+  const finish = (reason) => {
+    if (ended) return;
+    ended = true;
+    for (const request of pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(new Error(reason));
+    }
+    pending.clear();
+    callbacks.onExit?.(reason);
+  };
+  const handleLine = (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message && message.ready === false) {
+      startError = String(message.error ?? "sim-ax could not start");
+      return;
+    }
+    const request = typeof message?.id === "number" ? pending.get(message.id) : void 0;
+    if (!request) return;
+    pending.delete(message.id);
+    clearTimeout(request.timer);
+    if (message.ok && message.tree) request.resolve(toAxNode(message.tree));
+    else request.reject(new Error(String(message.error ?? "sim-ax could not read the element tree")));
+  };
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffered += chunk;
+    const lines = buffered.split("\n");
+    buffered = lines.pop() ?? "";
+    for (const line of lines) if (line.trim()) handleLine(line);
+  });
+  child.stderr.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1e3);
+  });
+  child.stdin.on("error", () => {
+  });
+  child.on("error", (err) => finish(`sim-ax could not start: ${err.message}`));
+  child.on("exit", (code, signal) => {
+    const detail = startError || stderrTail.trim();
+    finish(`sim-ax stopped (code=${code ?? "null"}, signal=${signal ?? "none"})${detail ? `: ${detail}` : ""}`);
+  });
+  const stop = () => {
+    if (ended) return;
+    try {
+      child.stdin.end();
+    } catch {
+    }
+    try {
+      child.kill("SIGTERM");
+    } catch {
+    }
+    finish("sim-ax stopped");
+  };
+  return {
+    udid,
+    get ended() {
+      return ended;
+    },
+    readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
+      if (ended) return Promise.reject(new Error("sim-ax is not running"));
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`sim-ax did not answer within ${timeoutMs} ms`));
+          stop();
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        child.stdin.write(`tree ${id}
+`);
+      });
+    },
+    stop
+  };
+}
+
+// src/driver/sim-input.ts
+import { spawn as spawn2 } from "node:child_process";
 
 // src/shared/orientation.ts
 function isUIKitOrientation(value) {
@@ -33091,7 +33205,7 @@ var SimInputStatusParser = class {
     this.pending = lines.pop() ?? "";
     for (const line of lines) {
       const trimmed = line.trim();
-      const service = /^(touchscreen|keyboard|buttons) (yes|no)$/.exec(trimmed);
+      const service = /^(touchscreen|keyboard|buttons|accessibility) (yes|no)$/.exec(trimmed);
       if (service) {
         this.onStatus({ kind: service[1], ready: service[2] === "yes" });
         continue;
@@ -33103,15 +33217,17 @@ var SimInputStatusParser = class {
   }
 };
 function startSimInput(binary, udid, callbacks = {}) {
-  const child = spawn("xcrun", ["simctl", "spawn", udid, binary], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn2("xcrun", ["simctl", "spawn", udid, binary], { stdio: ["pipe", "pipe", "pipe"] });
   const ready = { touchscreen: false, keyboard: false, buttons: false };
+  let appAccessibility = null;
   let screen = null;
   let device = null;
   let ended = false;
   let stderrTail = "";
   const parser = new SimInputStatusParser((status) => {
     if ("ready" in status) {
-      ready[status.kind] = status.ready;
+      if (status.kind === "accessibility") appAccessibility = status.ready;
+      else ready[status.kind] = status.ready;
       return;
     }
     if (status.kind === "orientation") screen = status.orientation;
@@ -33151,6 +33267,9 @@ function startSimInput(binary, udid, callbacks = {}) {
     get buttonsReady() {
       return ready.buttons && !ended;
     },
+    get appAccessibility() {
+      return ended ? null : appAccessibility;
+    },
     get interfaceOrientation() {
       return screen;
     },
@@ -33164,6 +33283,7 @@ function startSimInput(binary, udid, callbacks = {}) {
     text: (text) => write(`text ${Buffer.from(text, "utf8").toString("base64")}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
+    enableAppAccessibility: () => write("accessibility on"),
     stop() {
       if (ended) return;
       ended = true;
@@ -33180,7 +33300,7 @@ function startSimInput(binary, udid, callbacks = {}) {
 }
 
 // src/driver/sim-stream.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 var SimStreamParser = class {
   constructor(onConfig, onChunk, maxMessageBytes = 16 * 1024 * 1024) {
     this.onConfig = onConfig;
@@ -33225,7 +33345,7 @@ var SimStreamParser = class {
 function startSimStream(binary, udid, developerDir, callbacks) {
   const args = ["--udid", udid];
   if (developerDir) args.push("--developer-dir", developerDir);
-  const child = spawn2(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn3(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
   let ended = false;
   let stderrTail = "";
   const fail = (err) => {
@@ -33287,10 +33407,10 @@ function startSimStream(binary, udid, developerDir, callbacks) {
 }
 
 // src/driver/axe-session.ts
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 function defaultSpawnAxe(bin, args) {
-  return spawn3(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
+  return spawn4(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
 }
 function isAxeReadyEnvelope(parsed) {
   if (!parsed || typeof parsed !== "object") return false;
@@ -33665,7 +33785,7 @@ function textToKeyStrokes(text) {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn as spawn4 } from "node:child_process";
+import { execFile, spawn as spawn5 } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
 function inferScreenPoints(deviceTypeIdentifier, fallbackName = "") {
@@ -33965,7 +34085,7 @@ var SimctlBackend = class {
     return entries.slice(-limit);
   }
   startLogStream(udid, onEntry) {
-    const child = spawn4("xcrun", ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson"], {
+    const child = spawn5("xcrun", ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson"], {
       stdio: ["ignore", "pipe", "ignore"]
     });
     let pending = "";
@@ -34438,7 +34558,7 @@ function classifyEnvironment(inputs) {
     iosRuntimes: inputs.iosRuntimes,
     axeInstalled,
     axePath: inputs.axePath,
-    message: axeInstalled ? `Ready with ${inputs.iosRuntimes[0]} and AXe interactive driver.` : `Ready with ${inputs.iosRuntimes[0]} (simctl baseline). Install AXe to unlock direct touch & UI tree inspection.`,
+    message: axeInstalled ? `Ready with ${inputs.iosRuntimes[0]}; AXe is installed as a fallback driver.` : `Ready with ${inputs.iosRuntimes[0]}.`,
     commands: {
       installAxe: axeInstalled ? void 0 : installAxeCmd
     }
@@ -34931,6 +35051,7 @@ var MockBackend = class {
 };
 
 // src/driver/manager.ts
+var APP_ACCESSIBILITY_WAIT_MS = 3e3;
 var BackendManager = class {
   env;
   demoMode;
@@ -34941,7 +35062,12 @@ var BackendManager = class {
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
   liveOrientations = /* @__PURE__ */ new Map();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
-  nativeHelpers = { simStream: null, simInput: null };
+  nativeHelpers = { simStream: null, simInput: null, simAx: null };
+  /** One running element-tree reader per simulator, kept so later reads are fast. */
+  treeReaders = /* @__PURE__ */ new Map();
+  appAccessibilityWaker = null;
+  /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
+  measuredScreens = /* @__PURE__ */ new Map();
   coordinator = new InteractionCoordinator();
   constructor(initialDemoMode = process.env.SIM_MOCK === "1") {
     this.env = probeEnvironment();
@@ -34979,6 +35105,7 @@ var BackendManager = class {
   setDemoMode(enabled) {
     if (this.demoMode === enabled) return;
     this.stopLogStream();
+    this.stopTreeReaders();
     this.activeBackend.dispose();
     this.demoMode = enabled;
     this.activeUdid = null;
@@ -34987,6 +35114,26 @@ var BackendManager = class {
   }
   getBackend() {
     return this.activeBackend;
+  }
+  /**
+   * What the plugin can do with the active driver and the native helpers together. With both the input and the
+   * element-tree helpers built, it needs nothing else for input and inspection.
+   */
+  getCapabilities() {
+    const base = this.activeBackend.capabilities;
+    if (base.kind === "mock") return base;
+    const nativeInput = Boolean(this.nativeHelpers.simInput);
+    const nativeTree = Boolean(this.nativeHelpers.simAx);
+    if (!nativeInput && !nativeTree) return base;
+    const native = nativeInput && nativeTree;
+    return {
+      ...base,
+      kind: native ? "native" : base.kind,
+      label: native ? "Interactive" : base.label,
+      interactiveInput: base.interactiveInput || nativeInput,
+      rotation: base.rotation || nativeInput,
+      accessibilityTree: base.accessibilityTree || nativeTree
+    };
   }
   async refreshDevices() {
     if (!this.demoMode && this.env.state !== "ready") {
@@ -35000,9 +35147,14 @@ var BackendManager = class {
       this.devicesCache = [];
     }
     for (const device of this.devicesCache) {
-      if (device.state !== "Booted") this.liveOrientations.delete(device.udid);
+      if (device.state !== "Booted") {
+        this.liveOrientations.delete(device.udid);
+        this.stopTreeReader(device.udid);
+      }
       const live = this.liveOrientations.get(device.udid);
       if (live) device.orientation = live;
+      const measured = this.measuredScreens.get(device.udid);
+      if (measured) device.screenPoints = { ...device.screenPoints, ...measured };
     }
     if (this.activeUdid && !this.devicesCache.some((d2) => d2.udid === this.activeUdid)) {
       this.activeUdid = null;
@@ -35013,14 +35165,87 @@ var BackendManager = class {
     }
     return this.devicesCache;
   }
-  /** Asks the driver to re-read the active simulator's screen size (e.g. after a foldable changes screens). */
+  /** Re-reads the active simulator's logical screen size (e.g. after a foldable changes screens). */
   async remeasureActiveScreen() {
     const udid = this.activeUdid;
-    if (!udid || !this.activeBackend.measureScreen) return;
+    if (!udid) return;
     try {
-      await this.activeBackend.measureScreen(udid);
+      if (this.treeReaderFor(udid)) {
+        this.recordScreen(udid, await this.describeUi(udid));
+      } else if (this.activeBackend.measureScreen) {
+        await this.activeBackend.measureScreen(udid);
+      }
     } catch {
     }
+  }
+  /** The application element covers the whole screen; one not anchored at the origin is not used. */
+  recordScreen(udid, root) {
+    const { x, y, width, height } = root.frame;
+    if (x !== 0 || y !== 0 || width <= 0 || height <= 0) return;
+    const measured = { width: Math.min(width, height), height: Math.max(width, height) };
+    this.measuredScreens.set(udid, measured);
+    const device = this.devicesCache.find((d2) => d2.udid === udid);
+    if (device) device.screenPoints = { ...device.screenPoints, ...measured };
+  }
+  /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */
+  setAppAccessibilityWaker(waker) {
+    this.appAccessibilityWaker = waker;
+  }
+  /**
+   * The element tree of the app in front, read by the native helper when it is built, otherwise (or when it fails)
+   * by the driver. The simulator's app accessibility setting is turned on first, and an app that is still loading
+   * its accessibility support gets a moment to finish.
+   */
+  async describeUi(udid) {
+    const reader = this.treeReaderFor(udid);
+    const driverCanRead = this.activeBackend.capabilities.accessibilityTree;
+    if (!reader) return this.activeBackend.describeUi(udid);
+    try {
+      const settingOn = this.appAccessibilityWaker ? await this.appAccessibilityWaker(udid).catch(() => false) : false;
+      let tree = await reader.readTree();
+      const deadline = Date.now() + APP_ACCESSIBILITY_WAIT_MS;
+      while (settingOn && isUnloadedApp(tree) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        tree = await reader.readTree();
+      }
+      if (!isUnloadedApp(tree)) return tree;
+      if (!driverCanRead) {
+        throw new Error(
+          "The app in front has not made its accessibility elements available yet. Try again in a moment; if it persists, relaunch the app."
+        );
+      }
+    } catch (err) {
+      if (!driverCanRead) throw err;
+    }
+    return this.activeBackend.describeUi(udid);
+  }
+  /** The running tree reader for `udid`, starting one if needed; null when the native helper is not available. */
+  treeReaderFor(udid) {
+    if (this.demoMode || this.env.state !== "ready" || !this.nativeHelpers.simAx) return null;
+    const running = this.treeReaders.get(udid);
+    if (running && !running.ended) return running;
+    const reader = this.startTreeReader(udid);
+    if (reader) this.treeReaders.set(udid, reader);
+    return reader;
+  }
+  /** Starts the native tree reader (overridden in tests). */
+  startTreeReader(udid) {
+    const binary = this.nativeHelpers.simAx;
+    if (!binary) return null;
+    const reader = startSimAx(binary, udid, this.env.developerDir, {
+      onExit: () => {
+        if (this.treeReaders.get(udid) === reader) this.treeReaders.delete(udid);
+      }
+    });
+    return reader;
+  }
+  stopTreeReader(udid) {
+    const reader = this.treeReaders.get(udid);
+    this.treeReaders.delete(udid);
+    reader?.stop();
+  }
+  stopTreeReaders() {
+    for (const udid of [...this.treeReaders.keys()]) this.stopTreeReader(udid);
   }
   /** Records the orientation of the app on screen; returns true when the reported orientation changed. */
   setLiveOrientation(udid, orientation) {
@@ -35062,7 +35287,8 @@ var BackendManager = class {
     return this.activeBackend.startFrameStream(this.activeUdid, onFrame, onError);
   }
   setNativeHelpers(paths) {
-    this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput };
+    this.stopTreeReaders();
+    this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
   }
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
@@ -35086,11 +35312,13 @@ var BackendManager = class {
   }
   dispose() {
     this.stopLogStream();
+    this.stopTreeReaders();
     this.activeBackend.dispose();
   }
   /** Stops everything and waits for the driver's child processes (AXe) to exit. */
   async shutdown() {
     this.stopLogStream();
+    this.stopTreeReaders();
     if (this.activeBackend.disposeAndWait) await this.activeBackend.disposeAndWait();
     else this.activeBackend.dispose();
   }
@@ -35112,6 +35340,7 @@ function recipes(root) {
   const stream = path2.join(root, "native", "sim-stream", "sim-stream.m");
   const input2 = path2.join(root, "native", "sim-input", "sim-input.m");
   const entitlements = path2.join(root, "native", "sim-input", "entitlements.plist");
+  const ax = path2.join(root, "native", "sim-ax", "sim-ax.m");
   return [
     {
       name: "sim-stream",
@@ -35157,6 +35386,24 @@ function recipes(root) {
         input2
       ],
       sign: true
+    },
+    {
+      name: "sim-ax",
+      sources: [ax],
+      compile: (output2) => [
+        "clang",
+        "-fobjc-arc",
+        "-O2",
+        "-mmacosx-version-min=12.0",
+        "-framework",
+        "Foundation",
+        "-framework",
+        "AppKit",
+        "-o",
+        output2,
+        ax
+      ],
+      sign: false
     }
   ];
 }
@@ -35187,7 +35434,7 @@ async function buildOne(recipe, root, binDir) {
   }
 }
 async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
-  const result = { simStream: null, simInput: null, errors: [] };
+  const result = { simStream: null, simInput: null, simAx: null, errors: [] };
   if (process.platform !== "darwin") return result;
   const binDir = path2.join(dataDir, "bin");
   fs3.mkdirSync(binDir, { recursive: true });
@@ -35197,7 +35444,8 @@ async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
       const built = await buildOne(recipe, root, binDir);
       keep.add(built.folder);
       if (recipe.name === "sim-stream") result.simStream = built.path;
-      else result.simInput = built.path;
+      else if (recipe.name === "sim-input") result.simInput = built.path;
+      else result.simAx = built.path;
     } catch (err) {
       result.errors.push(`${recipe.name}: ${String(err?.stderr || err?.message || err).trim().slice(0, 2e3)}`);
     }
@@ -37247,7 +37495,9 @@ var CONTAINER_TYPES = /* @__PURE__ */ new Set([
   "Group",
   "Other",
   "Generic",
+  "GenericElement",
   "ScrollView",
+  "ScrollArea",
   "LayoutArea",
   "LayoutItem"
 ]);
@@ -37357,10 +37607,14 @@ function deepestHit(node2, x, y, ancestors) {
     return null;
   }
   const path5 = [...ancestors, node2];
+  let containerHit = null;
   for (let i = children.length - 1; i >= 0; i--) {
     const hit = deepestHit(children[i], x, y, path5);
-    if (hit) return hit;
+    if (!hit) continue;
+    if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
+    containerHit ??= hit;
   }
+  if (containerHit) return containerHit;
   return frameContains(node2, x, y) && hasSemanticContent(node2) ? { node: node2, ancestors } : null;
 }
 function hitTestAxNode(root, x, y) {
@@ -37695,7 +37949,7 @@ function createIosSimulatorMcpServer(deps) {
     const devices = await manager2.refreshDevices();
     return {
       env: manager2.getEnv(),
-      capabilities: manager2.getBackend().capabilities,
+      capabilities: manager2.getCapabilities(),
       demoMode: manager2.isDemoMode(),
       devices,
       activeUdid: manager2.getActiveUdid(),
@@ -37795,7 +38049,7 @@ function createIosSimulatorMcpServer(deps) {
       const state = {
         env: manager2.getEnv(),
         demoMode: manager2.isDemoMode(),
-        capabilities: manager2.getBackend().capabilities,
+        capabilities: manager2.getCapabilities(),
         activeDevice: manager2.getActiveDevice(),
         recentUserActions: manager2.coordinator.getRecentSteps(15),
         wsClients: hub2.getClientCount(),
@@ -37956,7 +38210,7 @@ function createIosSimulatorMcpServer(deps) {
     }
     if (name === "sim_inspect") {
       const target = await resolveTargetDevice(args.udid !== void 0 ? String(args.udid) : void 0);
-      const tree = await manager2.getBackend().describeUi(target.udid);
+      const tree = await manager2.describeUi(target.udid);
       const mode = String(args.mode || "tree");
       if (mode === "point") {
         const hit = hitTestAxNode(tree, Number(args.x ?? 0), Number(args.y ?? 0));
@@ -37996,7 +38250,7 @@ function createIosSimulatorMcpServer(deps) {
           if (!args.identifier && !args.label) {
             throw new Error("Provide either (x, y) coordinates or identifier/label for tap.");
           }
-          const tree = await backend.describeUi(udid);
+          const tree = await manager2.describeUi(udid);
           const match = findAxNodeByQuery(tree, {
             identifier: args.identifier ? String(args.identifier) : void 0,
             label: args.label ? String(args.label) : void 0
@@ -38181,7 +38435,7 @@ function createIosSimulatorMcpServer(deps) {
         }
       }
       const target = await resolveTargetDevice(expectedUdid || void 0);
-      const tree = await manager2.getBackend().describeUi(target.udid);
+      const tree = await manager2.describeUi(target.udid);
       if (args.all) {
         return { content: [{ type: "text", text: "ok" }], structuredContent: { udid: target.udid, tree } };
       }
@@ -38441,7 +38695,7 @@ var SimulatorWsHub = class {
       JSON.stringify({
         type: "hello",
         activeUdid: this.manager.getActiveUdid(),
-        capabilities: this.manager.getBackend().capabilities,
+        capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
         features: { touch: true }
       })
@@ -38802,6 +39056,23 @@ var SimulatorWsHub = class {
     await sleep(holdMs + 30);
     return true;
   }
+  /**
+   * Turns on the simulator's app accessibility setting through the in-simulator helper, starting it if no pane has,
+   * so apps load what the element-tree reader queries. Resolves to whether the setting is on; false when the helper
+   * is not available.
+   */
+  async enableAppAccessibility(udid) {
+    if (this.manager.getActiveUdid() !== udid) return false;
+    this.ensureSimInput();
+    const session = this.simInput?.udid === udid ? this.simInput : null;
+    if (!session) return false;
+    const settingOn = () => session.appAccessibility;
+    if (settingOn()) return true;
+    session.enableAppAccessibility();
+    const deadline = Date.now() + HELPER_READY_MS;
+    while (settingOn() === null && this.simInput === session && Date.now() < deadline) await sleep(25);
+    return settingOn() === true;
+  }
   /** The simulated device's orientation as the helper last reported it, or null without a report. */
   deviceOrientation(udid) {
     return this.simInput?.udid === udid ? this.simInput.deviceOrientation : null;
@@ -38998,6 +39269,7 @@ var store = new PluginStore(dataDirArg);
 var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
 var hub = new SimulatorWsHub(manager);
+manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 try {
   await hub.start();
 } catch (err) {
@@ -39014,6 +39286,7 @@ void prepareNativeHelpers(store.dataDir).then((helpers) => {
   for (const error62 of helpers.errors) console.error(`[antigravity-ios-simulator] Native helper unavailable: ${error62}`);
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
+  if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: "state_changed" });
 });
 var shuttingDown = false;
 async function shutdown() {

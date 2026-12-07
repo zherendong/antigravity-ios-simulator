@@ -246,7 +246,7 @@ export class SimulatorWsHub {
       JSON.stringify({
         type: 'hello',
         activeUdid: this.manager.getActiveUdid(),
-        capabilities: this.manager.getBackend().capabilities,
+        capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
         features: { touch: true },
       }),
@@ -631,6 +631,24 @@ export class SimulatorWsHub {
     session.pressButton(button, holdMs);
     await sleep(holdMs + 30);
     return true;
+  }
+
+  /**
+   * Turns on the simulator's app accessibility setting through the in-simulator helper, starting it if no pane has,
+   * so apps load what the element-tree reader queries. Resolves to whether the setting is on; false when the helper
+   * is not available.
+   */
+  async enableAppAccessibility(udid: string): Promise<boolean> {
+    if (this.manager.getActiveUdid() !== udid) return false;
+    this.ensureSimInput();
+    const session = this.simInput?.udid === udid ? this.simInput : null;
+    if (!session) return false;
+    const settingOn = () => session.appAccessibility;  // updated by the helper's reply
+    if (settingOn()) return true;
+    session.enableAppAccessibility();
+    const deadline = Date.now() + HELPER_READY_MS;
+    while (settingOn() === null && this.simInput === session && Date.now() < deadline) await sleep(25);
+    return settingOn() === true;
   }
 
   /** The simulated device's orientation as the helper last reported it, or null without a report. */

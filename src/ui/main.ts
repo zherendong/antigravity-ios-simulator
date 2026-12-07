@@ -720,14 +720,17 @@ function applySnapshot(next: PrivateAppSnapshot) {
   const badge = $('cap-badge');
   badge.className = `badge ${next.capabilities.kind}`;
   badge.textContent = next.capabilities.label;
-  badge.title =
-    next.capabilities.kind === 'simctl' ? 'Click for AXe interactive driver install command' : next.capabilities.label;
+  badge.title = !next.capabilities.accessibilityTree
+    ? 'Click for the AXe install command (needed for the element inspector)'
+    : next.capabilities.kind === 'native'
+      ? 'Input and the element inspector run through the plugin\'s own helpers'
+      : next.capabilities.label;
   $('btn-exit-demo').style.display = next.demoMode ? 'inline-flex' : 'none';
   $('menu-demo-btn').textContent = next.demoMode ? 'Exit Demo Mode' : 'Switch to Demo Mode';
 
   const paneIsStale = PANE_BUILD_ID !== 'dev' && Boolean(next.buildId) && next.buildId !== 'dev' && next.buildId !== PANE_BUILD_ID;
   $('update-banner').classList.toggle('visible', paneIsStale && !updateBannerDismissed);
-  const showAxeBanner = !next.demoMode && next.env.state === 'ready' && !next.env.axeInstalled && !axeBannerDismissed;
+  const showAxeBanner = !next.demoMode && next.env.state === 'ready' && !next.capabilities.accessibilityTree && !axeBannerDismissed;
   $('axe-banner').classList.toggle('visible', showAxeBanner);
   if (next.env.commands.installAxe) {
     $('axe-banner-copy').textContent = `📋 ${next.env.commands.installAxe}`;
@@ -1148,7 +1151,7 @@ function isScreenFrozen(): boolean {
 
 /**
  * The one logical screen size used for live taps, the inspect overlay and annotations. The server
- * fills `screenPoints` from the accessibility root when AXe is available, so it matches tap space.
+ * fills `screenPoints` from the element tree's root when it can read the tree, so it matches tap space.
  */
 function getOverlayDimensions(): { width: number; height: number } {
   const dev = snapshot?.activeDevice;
@@ -1163,7 +1166,7 @@ function getOverlayDimensions(): { width: number; height: number } {
  */
 function checkScreenGeometry() {
   const dev = snapshot?.activeDevice;
-  if (!dev || !displayedFrameSize || displayedFrameUdid !== dev.udid || snapshot?.capabilities.kind !== 'axe') return;
+  if (!dev || !displayedFrameSize || displayedFrameUdid !== dev.udid || !snapshot?.capabilities.accessibilityTree) return;
   const portraitRatio = (w: number, h: number) => Math.min(w, h) / Math.max(w, h);
   const frameRatio = portraitRatio(displayedFrameSize.width, displayedFrameSize.height);
   const pointsRatio = portraitRatio(dev.screenPoints.width, dev.screenPoints.height);
@@ -1292,7 +1295,8 @@ function drawInspectBadge(node: AxNode, selected: boolean) {
   const rawName = node.identifier ? `#${node.identifier}` : node.label ? `"${node.label}"` : '';
   const namePart = rawName.length > 60 ? `${rawName.slice(0, 59)}…` : rawName;
   const text = `${node.type}${namePart ? ` · ${namePart}` : ''} (${Math.round(node.frame.width)}×${Math.round(node.frame.height)})`;
-  const fontSize = Math.max(11, Math.round(overlayCanvas.width * 0.028));
+  // Sized by the screen's short side, so the tag stays the same size in landscape.
+  const fontSize = Math.max(11, Math.round(Math.min(overlayCanvas.width, overlayCanvas.height) * 0.028));
   overlayCtx.save();
   overlayCtx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
   const padX = 7;
@@ -1802,7 +1806,7 @@ $('axe-banner-dismiss').addEventListener('click', () => {
   $('axe-banner').classList.remove('visible');
 });
 $('cap-badge').addEventListener('click', () => {
-  if (snapshot && !snapshot.demoMode && snapshot.env.state === 'ready' && !snapshot.env.axeInstalled) {
+  if (snapshot && !snapshot.demoMode && snapshot.env.state === 'ready' && !snapshot.capabilities.accessibilityTree) {
     axeBannerDismissed = false;
     $('axe-banner').classList.add('visible');
   }

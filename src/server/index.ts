@@ -25,6 +25,7 @@ const store = new PluginStore(dataDirArg);
 const prefs = store.loadPrefs();
 const manager = new BackendManager(process.env.SIM_MOCK === '1' || Boolean(prefs.demoMode));
 const hub = new SimulatorWsHub(manager);
+manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 
 // Keep stdio MCP available even if the host denies listening loopback sockets
 try {
@@ -41,12 +42,13 @@ const server = createIosSimulatorMcpServer({
   build: readBuildInfo(),
 });
 
-// Compile the native helpers (first start of a plugin version only); until then video and input use their
-// fallbacks, then the streams restart on the native helpers.
+// Compile the native helpers (first start of a plugin version only); until then video, input and the element tree
+// use their fallbacks, then the streams restart on the native helpers and panes reload what the plugin can do.
 void prepareNativeHelpers(store.dataDir).then((helpers) => {
   for (const error of helpers.errors) console.error(`[antigravity-ios-simulator] Native helper unavailable: ${error}`);
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
+  if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: 'state_changed' });
 });
 
 let shuttingDown = false;

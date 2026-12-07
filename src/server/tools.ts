@@ -338,7 +338,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     const devices = await manager.refreshDevices();
     return {
       env: manager.getEnv(),
-      capabilities: manager.getBackend().capabilities,
+      capabilities: manager.getCapabilities(),
       demoMode: manager.isDemoMode(),
       devices,
       activeUdid: manager.getActiveUdid(),
@@ -456,7 +456,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const state = {
         env: manager.getEnv(),
         demoMode: manager.isDemoMode(),
-        capabilities: manager.getBackend().capabilities,
+        capabilities: manager.getCapabilities(),
         activeDevice: manager.getActiveDevice(),
         recentUserActions: manager.coordinator.getRecentSteps(15),
         wsClients: hub.getClientCount(),
@@ -652,7 +652,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     // 2. Model Tool: sim_inspect
     if (name === 'sim_inspect') {
       const target = await resolveTargetDevice(args.udid !== undefined ? String(args.udid) : undefined);
-      const tree = await manager.getBackend().describeUi(target.udid);
+      const tree = await manager.describeUi(target.udid);
       const mode = String(args.mode || 'tree');
 
       if (mode === 'point') {
@@ -700,7 +700,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
           if (!args.identifier && !args.label) {
             throw new Error('Provide either (x, y) coordinates or identifier/label for tap.');
           }
-          const tree = await backend.describeUi(udid);
+          const tree = await manager.describeUi(udid);
           const match = findAxNodeByQuery(tree, {
             identifier: args.identifier ? String(args.identifier) : undefined,
             label: args.label ? String(args.label) : undefined,
@@ -917,7 +917,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         }
       }
       const target = await resolveTargetDevice(expectedUdid || undefined);
-      const tree = await manager.getBackend().describeUi(target.udid);
+      const tree = await manager.describeUi(target.udid);
       if (args.all) {
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { udid: target.udid, tree } };
       }

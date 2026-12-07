@@ -158,6 +158,23 @@ describe('ax-format', () => {
     expect(hitTestAxNode(homeScreen, 220, 720)?.type).toBe('Image');
   });
 
+  it('reports an element under a container listed after it in a flat tree', () => {
+    // How the native reader lists Settings: the elements and the full-screen collection view as siblings.
+    const settings: AxNode = {
+      type: 'Application',
+      label: 'Settings',
+      frame: { x: 0, y: 0, width: 440, height: 956 },
+      children: [
+        { type: 'StaticText', label: 'No Results', frame: { x: 53, y: 233, width: 334, height: 86 }, children: [] },
+        { type: 'Group', identifier: 'com.apple.settings.sidebar.collectionView', frame: { x: 0, y: 0, width: 440, height: 956 }, children: [] },
+        { type: 'Button', label: 'q', frame: { x: 5, y: 660, width: 43, height: 56 }, children: [] },
+      ],
+    };
+    expect(hitTestAxNode(settings, 220, 300)?.label).toBe('No Results');
+    expect(hitTestAxNode(settings, 20, 680)?.label).toBe('q');
+    expect(hitTestAxNode(settings, 220, 500)?.identifier).toBe('com.apple.settings.sidebar.collectionView');
+  });
+
   it('finds element center by identifier or label', () => {
     const byId = findAxNodeByQuery(sampleTree, { identifier: 'sign_in_btn' });
     expect(byId?.center).toEqual({ x: 197, y: 525 });

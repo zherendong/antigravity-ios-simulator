@@ -7,14 +7,15 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-/** Where the two native helpers ended up, or null for one that could not be built (its fallback is used). */
+/** Where the native helpers ended up, or null for one that could not be built (its fallback is used). */
 export interface NativeHelperPaths {
   simStream: string | null;
   simInput: string | null;
+  simAx: string | null;
 }
 
 interface HelperRecipe {
-  name: 'sim-stream' | 'sim-input';
+  name: 'sim-stream' | 'sim-input' | 'sim-ax';
   sources: string[];
   /** Arguments after `xcrun`, ending with the output path. */
   compile: (output: string) => string[];
@@ -31,6 +32,7 @@ function recipes(root: string): HelperRecipe[] {
   const stream = path.join(root, 'native', 'sim-stream', 'sim-stream.m');
   const input = path.join(root, 'native', 'sim-input', 'sim-input.m');
   const entitlements = path.join(root, 'native', 'sim-input', 'entitlements.plist');
+  const ax = path.join(root, 'native', 'sim-ax', 'sim-ax.m');
   return [
     {
       name: 'sim-stream',
@@ -53,6 +55,16 @@ function recipes(root: string): HelperRecipe[] {
         '-o', output, input,
       ],
       sign: true,
+    },
+    {
+      name: 'sim-ax',
+      sources: [ax],
+      compile: (output) => [
+        'clang', '-fobjc-arc', '-O2', '-mmacosx-version-min=12.0',
+        '-framework', 'Foundation', '-framework', 'AppKit',
+        '-o', output, ax,
+      ],
+      sign: false,
     },
   ];
 }
@@ -94,7 +106,7 @@ async function buildOne(recipe: HelperRecipe, root: string, binDir: string): Pro
  * Builds left over from earlier plugin versions are removed.
  */
 export async function prepareNativeHelpers(dataDir: string, root = pluginRoot()): Promise<NativeHelperPaths & { errors: string[] }> {
-  const result: NativeHelperPaths & { errors: string[] } = { simStream: null, simInput: null, errors: [] };
+  const result: NativeHelperPaths & { errors: string[] } = { simStream: null, simInput: null, simAx: null, errors: [] };
   if (process.platform !== 'darwin') return result;
   const binDir = path.join(dataDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
@@ -104,7 +116,8 @@ export async function prepareNativeHelpers(dataDir: string, root = pluginRoot())
       const built = await buildOne(recipe, root, binDir);
       keep.add(built.folder);
       if (recipe.name === 'sim-stream') result.simStream = built.path;
-      else result.simInput = built.path;
+      else if (recipe.name === 'sim-input') result.simInput = built.path;
+      else result.simAx = built.path;
     } catch (err: any) {
       result.errors.push(`${recipe.name}: ${String(err?.stderr || err?.message || err).trim().slice(0, 2000)}`);
     }

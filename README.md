@@ -17,7 +17,7 @@ An Antigravity plugin that puts a live, interactive iOS Simulator in the side pa
 - macOS with Xcode and an iOS Simulator runtime. Tested with Xcode 27 and the iOS 27.2 simulator (iPhone 18 Pro Max).
 - Node.js 20 or later.
 - Antigravity App 2.34 or later for the side pane. The Antigravity IDE and CLI can use the agent tools.
-- Optional: [AXe](https://github.com/cameroncooke/AXe) (`brew install cameroncooke/axe/axe`) for the element inspector. Touch, gestures, typing, the Home, Lock and Siri buttons and rotation work without it.
+- [AXe](https://github.com/cameroncooke/AXe) is optional: if it is installed, the plugin uses it for input and the element tree where its own helpers cannot run.
 
 ## Install
 
@@ -41,13 +41,13 @@ Install again with the same `agy plugin install` command, or run `git pull` in y
 
 ## Known limitations
 
-- Live video, input and rotation use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots and AXe input where it can.
+- Live video, input, rotation and the element tree use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots, and to AXe for input and the element tree if it is installed.
 - Text a US keyboard can type is sent as key presses for the US layout, the simulator's default hardware keyboard; if you switch the simulator to another hardware keyboard layout, some letters come out differently. Other text (other scripts, emoji) is inserted as typed.
 - Real simulators need macOS; on other systems only demo mode works.
 
 ## Documentation
 
-- [How it works](./docs/architecture.md): the parts of the plugin, live video, input, rotation, logs, and updates.
+- [How it works](./docs/architecture.md): the parts of the plugin, live video, input, rotation, the element tree, logs, and updates.
 - [Development](./docs/development.md): building, testing, and releasing.
 
 ## License

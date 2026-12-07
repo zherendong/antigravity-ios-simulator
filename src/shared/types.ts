@@ -25,7 +25,8 @@ export interface EnvStatus {
   };
 }
 
-export type BackendKind = 'simctl' | 'axe' | 'mock';
+/** simctl alone; AXe for input and the element tree; the plugin's native helpers for both; or demo mode. */
+export type BackendKind = 'simctl' | 'axe' | 'native' | 'mock';
 export type Orientation = 'portrait' | 'landscape';
 export type Appearance = 'light' | 'dark';
 

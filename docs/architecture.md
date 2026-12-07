@@ -14,7 +14,8 @@ Antigravity (or another MCP Apps host)
                             dist/server/index.js (MCP server)
                               ├── SimulatorWsHub: pane connections, video or image frames, touch, logs
                               ├── sim-stream (macOS helper): screen buffer → H.264
-                              ├── sim-input (runs inside the simulator): touch, Home, rotation
+                              ├── sim-input (runs inside the simulator): touch, keys, buttons, rotation
+                              ├── sim-ax (macOS helper): the element tree
                               ├── InteractionCoordinator: keeps pane input and agent steps apart
                               └── SimulatorBackend
                                    ├── SimctlBackend: xcrun simctl only
@@ -28,7 +29,7 @@ Antigravity (or another MCP Apps host)
 ## Drivers
 
 - **`xcrun simctl`** (always available with Xcode): device lifecycle, app install and launch, deep links, appearance, status bar, location, screenshots and console logs.
-- **AXe** (optional): the accessibility tree, and input on a simulator where the native helper does not run, through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
+- **AXe** (optional): input and the element tree where the native helpers do not run, through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
 
 ## Live video
 
@@ -56,13 +57,23 @@ The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swi
 
 The screen buffer keeps the panel's portrait layout in every orientation; an app that rotates draws its picture sideways into it. So the pane turns the whole device with an animation by the device orientation and shows the buffer inside it unchanged: an app that supports the orientation appears upright, and one that does not (such as the iPhone home screen) appears sideways, as on a real phone. The inspect overlay and annotations are drawn in the app's own orientation within the turned screen, pointer positions are mapped back through both turns, and saved screenshots are upright for the app. Touches reach the touchscreen in portrait panel coordinates.
 
+## Element tree
+
+`native/sim-ax` is a macOS helper that reads the element tree of the app in front through macOS's private AccessibilityPlatformTranslation framework, which turns a simulator's iOS accessibility elements into macOS accessibility objects. The framework asks for each attribute through a delegate, and the helper passes each request to the simulator with CoreSimulator (`SimDevice -sendAccessibilityRequestAsync:completionQueue:completionHandler:`). One helper keeps running per simulator, so the first tree takes about a second and later ones tens of milliseconds.
+
+The tree holds what VoiceOver reaches (buttons, text, fields, images, each with its label, identifier, value and frame in the app's upright screen points) directly under the application element; AXe's tree also includes the layout containers between them. While a system alert is in front, the tree is the alert's, as VoiceOver would present it.
+
+An iOS app loads its accessibility support only while the system's application accessibility setting is on, as it is under VoiceOver, Accessibility Inspector or UI tests; an app started while the setting is off answers with an empty element. Before reading a tree, the server asks `sim-input` to turn the setting on (`_AXSApplicationAccessibilitySetEnabled` in the simulator's libAccessibility) and gives an app that is still loading a moment. `sim-input` turns the setting off again when it stops; apps keep what they loaded.
+
+The pane's inspector, `sim_inspect` and taps by label or identifier read the tree this way. AXe is used when the helper cannot run or does not answer.
+
 ## Console logs
 
 Logs come from `log stream --style ndjson`. A line counts as an app's when its process runs from the simulator's `data/Containers/Bundle/Application` folder (apps installed on it and their extensions); the pane and the agent tools show only those by default, because an idle simulator logs thousands of lines a minute from iOS itself, including many harmless errors from services the simulator does not have.
 
 ## Installation and updates
 
-Antigravity installs a plugin into a read-only folder and runs it as is, so the repository ships the built plugin: `dist/server/index.js` contains the server and all its dependencies, and `dist/ui/app.html` the pane. The two native helpers are compiled from `native/` on the user's Mac the first time a plugin version runs, into the plugin's writable data folder (`${PLUGIN_DATA}/bin`), and reused until their sources change. Until they are built, video and input use their fallbacks.
+Antigravity installs a plugin into a read-only folder and runs it as is, so the repository ships the built plugin: `dist/server/index.js` contains the server and all its dependencies, and `dist/ui/app.html` the pane. The native helpers are compiled from `native/` on the user's Mac the first time a plugin version runs, into the plugin's writable data folder (`${PLUGIN_DATA}/bin`), and reused until their sources change. Until they are built, video, input and the element tree use their fallbacks.
 
 Antigravity starts `scripts/launch.mjs`, a dependency-free launcher that runs the server as a child process and passes MCP messages between the two. It watches `dist/build-info.json`; when the build id changes (an update replaced the plugin folder, or a developer pulled or rebuilt), it lets requests in progress finish, stops the old server (which waits for its AXe processes to exit), starts the new one, replays the host's initialize handshake to it, and notifies the host that tools and resources may have changed. Messages that arrive meanwhile are queued. If the server exits unexpectedly, the launcher starts it again the same way. The host never sees the plugin's process exit.
 

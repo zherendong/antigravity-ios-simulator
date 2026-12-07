@@ -17,6 +17,7 @@ function fakeManager() {
     getActiveUdid: () => UDID,
     getActiveDevice: () => ({ udid: UDID, state: 'Booted' }),
     getDevicesCache: () => [],
+    getCapabilities: () => ({ kind: 'axe', label: 'test' }),
     getBackend: () => ({ capabilities: { kind: 'axe', label: 'test' } }),
     coordinator: { recordHumanStep() {} },
     ensureLogStream() {},

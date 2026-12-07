@@ -10,6 +10,8 @@ export interface SimInputSession {
   readonly keyboardReady: boolean;
   /** The simulator has the hardware-button service this helper presses Home, Lock and Siri through. */
   readonly buttonsReady: boolean;
+  /** Whether the simulator's app accessibility setting is on, once enableAppAccessibility has been answered. */
+  readonly appAccessibility: boolean | null;
   /** The orientation of the app on screen, once the helper has reported it. */
   readonly interfaceOrientation: UIKitOrientation | null;
   /** The orientation of the simulated device, once the helper has reported it. */
@@ -30,6 +32,11 @@ export interface SimInputSession {
   pressButton(button: 'home' | 'lock' | 'siri', holdMs?: number): void;
   /** Turns the simulated device; the app on screen follows if it supports that orientation. */
   orientDevice(to: UIKitOrientation): void;
+  /**
+   * Turns on the simulator's app accessibility setting, so apps load what element readers query; the helper turns
+   * it back off when it exits.
+   */
+  enableAppAccessibility(): void;
   stop(): void;
 }
 
@@ -40,10 +47,13 @@ export interface SimInputCallbacks {
 }
 
 export type SimInputStatus =
-  | { kind: 'touchscreen' | 'keyboard' | 'buttons'; ready: boolean }
+  | { kind: 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility'; ready: boolean }
   | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
 
-/** Reads the helper's status lines ("touchscreen yes", "buttons no", "device 3", "orientation 3", ...), which may arrive split across chunks. */
+/**
+ * Reads the helper's status lines ("touchscreen yes", "buttons no", "accessibility yes", "device 3", "orientation 3",
+ * ...), which may arrive split across chunks.
+ */
 export class SimInputStatusParser {
   private pending = '';
   constructor(private readonly onStatus: (status: SimInputStatus) => void) {}
@@ -54,9 +64,9 @@ export class SimInputStatusParser {
     this.pending = lines.pop() ?? '';
     for (const line of lines) {
       const trimmed = line.trim();
-      const service = /^(touchscreen|keyboard|buttons) (yes|no)$/.exec(trimmed);
+      const service = /^(touchscreen|keyboard|buttons|accessibility) (yes|no)$/.exec(trimmed);
       if (service) {
-        this.onStatus({ kind: service[1] as 'touchscreen' | 'keyboard' | 'buttons', ready: service[2] === 'yes' });
+        this.onStatus({ kind: service[1] as 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility', ready: service[2] === 'yes' });
         continue;
       }
       const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
@@ -70,13 +80,15 @@ export class SimInputStatusParser {
 export function startSimInput(binary: string, udid: string, callbacks: SimInputCallbacks = {}): SimInputSession {
   const child = spawn('xcrun', ['simctl', 'spawn', udid, binary], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ready = { touchscreen: false, keyboard: false, buttons: false };
+  let appAccessibility: boolean | null = null;
   let screen: UIKitOrientation | null = null;
   let device: UIKitOrientation | null = null;
   let ended = false;
   let stderrTail = '';
   const parser = new SimInputStatusParser((status) => {
     if ('ready' in status) {
-      ready[status.kind] = status.ready;
+      if (status.kind === 'accessibility') appAccessibility = status.ready;
+      else ready[status.kind] = status.ready;
       return;
     }
     if (status.kind === 'orientation') screen = status.orientation;
@@ -114,6 +126,9 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     get buttonsReady() {
       return ready.buttons && !ended;
     },
+    get appAccessibility() {
+      return ended ? null : appAccessibility;
+    },
     get interfaceOrientation() {
       return screen;
     },
@@ -127,6 +142,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     text: (text) => write(`text ${Buffer.from(text, 'utf8').toString('base64')}`),
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
+    enableAppAccessibility: () => write('accessibility on'),
     stop() {
       if (ended) return;
       ended = true;

@@ -26,23 +26,32 @@
 // so rotations made by other tools are reported too. Touch coordinates stay in the panel's portrait layout
 // whatever the orientation.
 //
+// Apps load their accessibility support, which element readers such as sim-ax query, only while the system's
+// application accessibility setting is on (as it is under VoiceOver, Accessibility Inspector or UI tests); an app
+// started while it is off answers with an empty element until it is turned on. "accessibility on" turns the
+// setting on through libAccessibility's _AXSApplicationAccessibilitySetEnabled, and the helper turns it back off
+// when it exits. Apps keep what they loaded. A preference in the helper's own domain records that the helper
+// turned the setting on, so a later run restores it if this one was killed.
+//
 // stdin:  one command per line: "down x y [edge]", "move x y", "up x y", with x and y normalized to 0..1 in the
 //         main display's portrait coordinates and "edge" marking a touch that starts at the screen's edge; "key U D" with U a keyboard-page HID usage and D 1 for down or 0 for
 //         up (sent at least 8 ms apart, in order); "text B64" with B64 the base64 of UTF-8 text to insert;
 //         "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
 //         Siri answers a press of about a second, as on a device); or "orient N" with N a
-//         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits
-//         when stdin closes.
+//         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right); or
+//         "accessibility on". The program exits when stdin closes or on SIGTERM.
 // stdout: "touchscreen yes|no", "keyboard yes|no" and "buttons yes|no" at start and whenever they change
 //         (re-checked every second), so the caller knows whether to send input here or use another path; and
 //         "device N" with N the UIDeviceOrientation and "orientation N" with N the UIInterfaceOrientation of
 //         the app on screen, at start and whenever they change. Both use UIKit's numbering: 1 portrait,
 //         2 upside down, 3 landscape with the top of the device on the left, 4 with the top on the right.
+//         "accessibility yes|no" answers "accessibility on": whether the setting is now on.
 
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <signal.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -216,9 +225,51 @@ static void sendTouch(double x, double y, uint32_t mask, BOOL touching) {
   CFRelease(collection);
 }
 
+static int (*AppAccessibilityEnabled)(void);
+static void (*SetAppAccessibilityEnabled)(int);
+static NSString *const kTurnedOnAccessibilityKey = @"TurnedOnApplicationAccessibility";
+static BOOL turnedOnAccessibility;
+
+static void enableAppAccessibility(void) {
+  if (!AppAccessibilityEnabled || !SetAppAccessibilityEnabled) {
+    printf("accessibility no\n");
+    return;
+  }
+  if (!AppAccessibilityEnabled()) {
+    SetAppAccessibilityEnabled(1);
+    turnedOnAccessibility = YES;
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:kTurnedOnAccessibilityKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+  }
+  printf("accessibility %s\n", AppAccessibilityEnabled() ? "yes" : "no");
+}
+
+// Turns the setting back off if this helper (or an earlier run that was killed) turned it on.
+static void restoreAppAccessibility(void) {
+  if (!turnedOnAccessibility) return;
+  turnedOnAccessibility = NO;
+  SetAppAccessibilityEnabled(0);
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:kTurnedOnAccessibilityKey];
+  [NSUserDefaults.standardUserDefaults synchronize];
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    void *libAccessibility = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
+    AppAccessibilityEnabled = libAccessibility ? dlsym(libAccessibility, "_AXSApplicationAccessibilityEnabled") : NULL;
+    SetAppAccessibilityEnabled = libAccessibility ? dlsym(libAccessibility, "_AXSApplicationAccessibilitySetEnabled") : NULL;
+    if (AppAccessibilityEnabled && SetAppAccessibilityEnabled && [NSUserDefaults.standardUserDefaults boolForKey:kTurnedOnAccessibilityKey]) {
+      turnedOnAccessibility = AppAccessibilityEnabled() != 0;
+      if (!turnedOnAccessibility) [NSUserDefaults.standardUserDefaults removeObjectForKey:kTurnedOnAccessibilityKey];
+    }
+    signal(SIGTERM, SIG_IGN);
+    dispatch_source_t terminate = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(terminate, ^{
+      restoreAppAccessibility();
+      exit(0);
+    });
+    dispatch_resume(terminate);
     void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
     dlopen("/System/Library/PrivateFrameworks/HID.framework/HID", RTLD_NOW);
     dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
@@ -307,6 +358,10 @@ int main(int argc, char **argv) {
           usleep(8000);  // keep keys apart, as a keyboard does
           continue;
         }
+        if (strncmp(line, "accessibility on", 16) == 0) {
+          dispatch_sync(dispatch_get_main_queue(), ^{ enableAppAccessibility(); });
+          continue;
+        }
         char button[16];
         unsigned holdMs = 50;
         if (sscanf(line, "button %15s %u", button, &holdMs) >= 1) {
@@ -335,6 +390,7 @@ int main(int argc, char **argv) {
           }
         });
       }
+      dispatch_sync(dispatch_get_main_queue(), ^{ restoreAppAccessibility(); });
       exit(0);  // the caller closed stdin or went away
     });
     CFRunLoopRun();  // services the HID clients' run-loop sources and the main queue

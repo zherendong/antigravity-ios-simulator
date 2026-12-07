@@ -1,0 +1,189 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { AxNode, EnvStatus } from '../src/shared/types.js';
+
+const readyEnv: EnvStatus = {
+  state: 'ready',
+  platform: 'darwin',
+  xcodeInstalled: true,
+  xcodePath: '/Applications/Xcode.app',
+  developerDir: '/Applications/Xcode.app/Contents/Developer',
+  iosRuntimesCount: 1,
+  iosRuntimes: ['iOS 27.2'],
+  axeInstalled: false,
+  axePath: null,
+  message: '',
+  commands: {},
+};
+const env = vi.hoisted(() => ({ current: null as EnvStatus | null }));
+vi.mock('../src/driver/env-check.js', () => ({ probeEnvironment: () => env.current }));
+
+const { isUnloadedApp, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
+const { BackendManager } = await import('../src/driver/manager.js');
+const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
+type SimAxSession = import('../src/driver/sim-ax.js').SimAxSession;
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-sim-ax.mjs');
+const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
+
+const node = (type: string, frame: AxNode['frame'], children: AxNode[] = [], label?: string): AxNode => ({ type, label, frame, children });
+const unloaded = node('Application', { x: 0, y: 0, width: 0, height: 0 });
+const loaded = node('Application', { x: 0, y: 0, width: 956, height: 440 }, [node('Button', { x: 1, y: 2, width: 3, height: 4 }, [], 'OK')], 'App');
+
+describe('sim-ax replies', () => {
+  it('gives nodes the server shape and leaves out empty text', () => {
+    expect(toAxNode({ type: 'Button', label: '', value: 'On', frame: { x: '1', y: null }, children: [{}] })).toEqual({
+      type: 'Button',
+      label: undefined,
+      identifier: undefined,
+      value: 'On',
+      enabled: true,
+      frame: { x: 1, y: 0, width: 0, height: 0 },
+      children: [{ type: 'Other', label: undefined, identifier: undefined, value: undefined, enabled: true, frame: { x: 0, y: 0, width: 0, height: 0 }, children: [] }],
+    });
+  });
+
+  it('recognizes an app that has not loaded its accessibility support', () => {
+    expect(isUnloadedApp(unloaded)).toBe(true);
+    expect(isUnloadedApp(loaded)).toBe(false);
+    expect(isUnloadedApp(node('Application', { x: 0, y: 0, width: 440, height: 956 }))).toBe(false);  // an empty screen
+  });
+});
+
+describe('startSimAx', () => {
+  let session: SimAxSession | null = null;
+  beforeAll(() => fs.chmodSync(FAKE, 0o755));
+  afterEach(() => {
+    session?.stop();
+    session = null;
+    delete process.env.FAKE_SIM_AX_MODE;
+  });
+
+  it('answers each request with its own tree', async () => {
+    session = startSimAx(FAKE, UDID, null);
+    const [first, second] = await Promise.all([session.readTree(), session.readTree()]);
+    expect(first.label).toBe(UDID);
+    expect(first.children?.[0]).toMatchObject({ type: 'Button', label: 'read 1', identifier: 'b', enabled: false, frame: { x: 10, y: 20, width: 30, height: 40 } });
+    expect(second.children?.[0].label).toBe('read 2');
+  });
+
+  it('rejects with the helper error', async () => {
+    process.env.FAKE_SIM_AX_MODE = 'error';
+    session = startSimAx(FAKE, UDID, null);
+    await expect(session.readTree()).rejects.toThrow('No app is in front');
+    expect(session.ended).toBe(false);
+  });
+
+  it('reports why the helper could not start', async () => {
+    process.env.FAKE_SIM_AX_MODE = 'fail-start';
+    const exited = new Promise<string>((resolve) => {
+      session = startSimAx(FAKE, UDID, null, { onExit: resolve });
+    });
+    await expect(session!.readTree()).rejects.toThrow('Simulator not found');
+    expect(await exited).toContain('Simulator not found');
+    expect(session!.ended).toBe(true);
+  });
+
+  it('stops a helper that does not answer in time', async () => {
+    process.env.FAKE_SIM_AX_MODE = 'silent';
+    session = startSimAx(FAKE, UDID, null);
+    await expect(session.readTree(200)).rejects.toThrow('did not answer within 200 ms');
+    expect(session.ended).toBe(true);
+    await expect(session.readTree()).rejects.toThrow('not running');
+  });
+});
+
+/** A manager whose native tree reader returns the given trees (or errors) in turn, repeating the last one. */
+class TestManager extends BackendManager {
+  reads = 0;
+  constructor(private readonly replies: Array<AxNode | Error>) {
+    super(false);
+    this.setNativeHelpers({ simStream: null, simInput: '/bin/sim-input', simAx: '/bin/sim-ax' });
+  }
+  protected override startTreeReader(udid: string): SimAxSession {
+    return {
+      udid,
+      ended: false,
+      readTree: async () => {
+        const reply = this.replies[Math.min(this.reads++, this.replies.length - 1)];
+        if (reply instanceof Error) throw reply;
+        return reply;
+      },
+      stop() {},
+    };
+  }
+}
+
+describe('BackendManager element tree', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    env.current = null;
+  });
+
+  it('reads through the native helper after turning on app accessibility', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([loaded]);
+    const waker = vi.fn(async () => true);
+    manager.setAppAccessibilityWaker(waker);
+    expect(await manager.describeUi(UDID)).toBe(loaded);
+    expect(waker).toHaveBeenCalledWith(UDID);
+  });
+
+  it('waits for an app that is still loading its accessibility support', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([unloaded, unloaded, loaded]);
+    manager.setAppAccessibilityWaker(async () => true);
+    expect(await manager.describeUi(UDID)).toBe(loaded);
+    expect(manager.reads).toBe(3);
+  });
+
+  it('explains an app without elements when nothing else can read the tree', async () => {
+    env.current = readyEnv;
+    const manager = new TestManager([unloaded]);
+    await expect(manager.describeUi(UDID)).rejects.toThrow('has not made its accessibility elements available');
+    expect(manager.reads).toBe(1);  // the setting could not be turned on, so there is nothing to wait for
+  });
+
+  it('falls back to AXe when the helper fails or the app has no elements', async () => {
+    env.current = { ...readyEnv, axeInstalled: true, axePath: '/nonexistent/axe' };
+    const fromAxe = node('Application', { x: 0, y: 0, width: 440, height: 956 }, [], 'from AXe');
+    for (const reply of [new Error('sim-ax stopped'), unloaded]) {
+      const manager = new TestManager([reply]);
+      const axe = vi.spyOn(manager.getBackend(), 'describeUi').mockResolvedValue(fromAxe);
+      expect(await manager.describeUi(UDID)).toBe(fromAxe);
+      expect(axe).toHaveBeenCalledWith(UDID);
+      manager.dispose();
+    }
+  });
+
+  it('reports native input and inspection once both helpers are built', () => {
+    env.current = readyEnv;
+    const manager = new TestManager([loaded]);
+    expect(manager.getCapabilities()).toMatchObject({ kind: 'native', label: 'Interactive', interactiveInput: true, accessibilityTree: true, rotation: true });
+    manager.setNativeHelpers({ simStream: null, simInput: null, simAx: null });
+    expect(manager.getCapabilities()).toEqual(manager.getBackend().capabilities);
+  });
+
+  it('measures the screen from the tree root when asked to re-measure', async () => {
+    env.current = readyEnv;
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      {
+        udid: UDID,
+        name: 'iPhone Next',
+        deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Next',
+        runtime: 'iOS 27.2',
+        state: 'Booted',
+        screenPoints: { width: 393, height: 852, scale: 3 },
+        orientation: 'landscape',
+      },
+    ]);
+    const manager = new TestManager([loaded]);
+    await manager.refreshDevices();
+    await manager.remeasureActiveScreen();
+    expect(manager.getActiveDevice()?.screenPoints).toEqual({ width: 440, height: 956, scale: 3 });
+    const [listedAgain] = await manager.refreshDevices();
+    expect(listedAgain.screenPoints).toEqual({ width: 440, height: 956, scale: 3 });
+  });
+});

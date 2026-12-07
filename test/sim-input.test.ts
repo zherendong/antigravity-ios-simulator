@@ -15,8 +15,10 @@ describe('SimInputStatusParser', () => {
     );
     parser.push('touchscreen y');
     parser.push('es\nnoise\nkeyboard yes\nbuttons yes\ndevice 3\norienta');
-    parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\n');
-    expect(seen).toEqual(['touchscreen true', 'keyboard true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false']);
+    parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\naccessibility yes\n');
+    expect(seen).toEqual([
+      'touchscreen true', 'keyboard true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false', 'accessibility true',
+    ]);
   });
 });
 
@@ -70,11 +72,17 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     text: (text: string) => void helperCalls.push(`text ${text}`),
     pressButton: (button: string, holdMs?: number) => void helperCalls.push(`button ${button} ${holdMs}`),
     stop: () => void helperCalls.push('stop'),
+    appAccessibility: null as boolean | null,
+    enableAppAccessibility: () => {
+      helperCalls.push('accessibility on');
+      setTimeout(() => (session.appAccessibility = true), 10);
+    },
   };
   const manager = {
     getActiveUdid: () => UDID,
     getActiveDevice: () => ({ udid: UDID, state: 'Booted', screenPoints: { width: 440, height: 956, scale: 3 } }),
     getDevicesCache: () => [],
+    getCapabilities: () => ({ kind: 'axe', label: 'test' }),
     getBackend: () => ({
       capabilities: { kind: 'axe', label: 'test' },
       tap: async (_u: string, x: number, y: number) => void backendCalls.push(`tap ${x},${y}`),
@@ -248,6 +256,15 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     await hub.start();
     expect(await hub.rotate('OTHER-UDID', 3)).toBeNull();
     expect(made.helperCalls).toEqual([]);
+  });
+
+  it('turns on app accessibility through the helper once, without a pane', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    expect(await hub.enableAppAccessibility(UDID)).toBe(true);
+    expect(await hub.enableAppAccessibility(UDID)).toBe(true);
+    expect(made.helperCalls).toEqual(['accessibility on']);
+    expect(await hub.enableAppAccessibility('OTHER-UDID')).toBe(false);
   });
 
   it('presses Home, Lock and Siri through the helper, holding Siri as on a device', async () => {

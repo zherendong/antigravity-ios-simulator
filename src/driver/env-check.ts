@@ -143,8 +143,8 @@ export function classifyEnvironment(inputs: EnvProbeInputs): EnvStatus {
     axeInstalled,
     axePath: inputs.axePath,
     message: axeInstalled
-      ? `Ready with ${inputs.iosRuntimes[0]} and AXe interactive driver.`
-      : `Ready with ${inputs.iosRuntimes[0]} (simctl baseline). Install AXe to unlock direct touch & UI tree inspection.`,
+      ? `Ready with ${inputs.iosRuntimes[0]}; AXe is installed as a fallback driver.`
+      : `Ready with ${inputs.iosRuntimes[0]}.`,
     commands: {
       installAxe: axeInstalled ? undefined : installAxeCmd,
     },

@@ -19,7 +19,9 @@ const CONTAINER_TYPES = new Set([
   'Group',
   'Other',
   'Generic',
+  'GenericElement',
   'ScrollView',
+  'ScrollArea',
   'LayoutArea',
   'LayoutItem',
 ]);
@@ -175,10 +177,16 @@ function deepestHit(node: AxNode, x: number, y: number, ancestors: AxNode[]): { 
     return null;
   }
   const path = [...ancestors, node];
+  // Later siblings are drawn on top. A container sibling (such as a full-screen collection view listed next to its
+  // cells in a flat tree) does not hide an element under the same point.
+  let containerHit: { node: AxNode; ancestors: AxNode[] } | null = null;
   for (let i = children.length - 1; i >= 0; i--) {
     const hit = deepestHit(children[i], x, y, path);
-    if (hit) return hit;
+    if (!hit) continue;
+    if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
+    containerHit ??= hit;
   }
+  if (containerHit) return containerHit;
   return frameContains(node, x, y) && hasSemanticContent(node) ? { node, ancestors } : null;
 }
 
