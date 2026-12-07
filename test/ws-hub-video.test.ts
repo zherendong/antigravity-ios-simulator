@@ -117,6 +117,26 @@ describe('SimulatorWsHub H.264 video', () => {
     expect(a.got.text.find((m) => m.type === 'stream_error')?.message).toMatch(/switching to image frames/);
   });
 
+  it('notices when the active simulator is shut down elsewhere and tells the panes', async () => {
+    const { manager, video } = fakeManager();
+    let state = 'Booted';
+    (manager as any).getActiveDevice = () => ({ udid: UDID, state });
+    (manager as any).refreshDevices = async () => [];
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    expect(video.starts).toBe(1);
+    state = 'Shutdown';
+    await (hub as any).checkActiveDevice();
+    await tick();
+    expect(video.stopped).toBe(1);
+    expect(a.got.text.some((m) => m.type === 'state_changed')).toBe(true);
+    state = 'Booted';
+    await (hub as any).checkActiveDevice();
+    expect(video.starts).toBe(2);
+  });
+
   it('honors a keyframe request from a viewer whose decoder lost sync', async () => {
     const { manager, video } = fakeManager();
     hub = new SimulatorWsHub(manager as any);

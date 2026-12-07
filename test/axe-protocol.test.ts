@@ -72,40 +72,36 @@ describe('AXe v2.2.0 protocol helpers', () => {
     session.close();
   });
 
-  it('prevents a timed-out child exiting late from cancelling its replacement child', async () => {
+  it('starts a replacement axe serve only after the timed-out child has exited, and its late exit does not cancel the replacement', async () => {
+    const events: string[] = [];
     let spawnCount = 0;
-    let firstChild: any = null;
-
     const spawnFn: SpawnAxeFn = () => {
       spawnCount++;
+      const n = spawnCount;
+      events.push(`spawn ${n}`);
       const fake = createFakeChild();
-      if (spawnCount === 1) {
-        firstChild = fake.child;
-        // Override kill so exit fires asynchronously AFTER the replacement spawns
+      setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
+      if (n === 1) {
+        // SIGTERM is honored a little later, as a real process would; the first command never answers.
         fake.child.kill = () => {
           fake.child.killed = true;
-        };
-        setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
-        // Never reply to first command -> forces timeout
-      } else {
-        setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
-        fake.stdin.on('data', () => {
           setTimeout(() => {
-            // Old child emits exit while replacement is active!
-            firstChild.exitCode = 143;
-            firstChild.emit('exit', 143);
-            fake.stdout.write('{"success":true,"data":{"ok":true}}\n');
-          }, 10);
-        });
+            events.push('exit 1');
+            fake.child.exitCode = 143;
+            fake.child.emit('exit', 143);
+          }, 30);
+        };
+      } else {
+        fake.stdin.on('data', () => setTimeout(() => fake.stdout.write('{"success":true,"data":{"ok":true}}\n'), 5));
       }
       return fake.child;
     };
 
     const session = new AxeDeviceSession('/opt/homebrew/bin/axe', 'TEST-UDID', { spawnFn });
     await expect(session.send('tap -x 1 -y 1', 35)).rejects.toThrow(/timed out/);
-
     const retryRes = await session.send('tap -x 2 -y 2', 500);
     expect((retryRes as any).data.ok).toBe(true);
+    expect(events).toEqual(['spawn 1', 'exit 1', 'spawn 2']);
     session.close();
   });
 

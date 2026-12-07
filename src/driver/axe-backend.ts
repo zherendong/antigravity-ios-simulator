@@ -189,14 +189,15 @@ export class AxeBackend extends SimctlBackend {
   override async listDevices(): Promise<DeviceInfo[]> {
     const devices = await super.listDevices();
     // The model table in inferScreenPoints is only a fallback: measure each booted simulator once so
-    // unknown models and foldables get their real size. A failed attempt waits 60 s before retrying,
-    // and the short timeout keeps a stuck `axe serve` from stalling every device listing.
+    // unknown models and foldables get their real size. A failed attempt waits 60 s before retrying. The normal
+    // command timeout is used on purpose: a shorter one could expire while `axe serve` is still starting and
+    // restart the session.
     for (const d of devices) {
       if (d.state !== 'Booted' || this.measuredScreens.has(d.udid)) continue;
       if (Date.now() - (this.lastMeasureAttempt.get(d.udid) ?? 0) < 60_000) continue;
       this.lastMeasureAttempt.set(d.udid, Date.now());
       try {
-        await this.readUiTree(d.udid, 5000);
+        await this.readUiTree(d.udid);
       } catch {}
     }
     return devices.map((d) => {

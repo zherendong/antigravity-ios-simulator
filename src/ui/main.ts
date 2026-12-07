@@ -47,6 +47,7 @@ let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
 let lastRemeasureKey: string | null = null;
+let prevActiveState: string | null = null;
 // H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
 let h264Supported = false;
 let videoDecoder: VideoDecoder | null = null;
@@ -586,6 +587,17 @@ function applySnapshot(next: PrivateAppSnapshot) {
   }
 
   const dev = next.activeDevice;
+  // Same device, new state (e.g. shut down from another tool): drop the stale picture and reconnect so the
+  // stream stops or starts with the device.
+  const activeStateChanged = !deviceChanged && prevActiveState !== null && dev?.state !== prevActiveState;
+  prevActiveState = dev?.state ?? null;
+  if (activeStateChanged) {
+    if (dev?.state !== 'Booted') {
+      screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+      displayedFrameUdid = null;
+    }
+    startTransport();
+  }
   const bootBtn = $('btn-boot');
   bootBtn.style.display = dev && dev.state !== 'Booted' ? 'inline-flex' : 'none';
 

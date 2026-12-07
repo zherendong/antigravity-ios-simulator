@@ -121,4 +121,19 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('treats shutting down an already shut down simulator as done, and still reports other failures', async () => {
+    const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
+    const backend = new SimctlBackend() as any;
+    backend.runSimctl = async () => {
+      throw Object.assign(new Error('simctl failed'), {
+        stderr: 'An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to shutdown device in current state: Shutdown',
+      });
+    };
+    await expect(backend.shutdown('UDID')).resolves.toBeUndefined();
+    backend.runSimctl = async () => {
+      throw Object.assign(new Error('simctl failed'), { stderr: 'Invalid device: UDID' });
+    };
+    await expect(backend.shutdown('UDID')).rejects.toThrow();
+  });
 });

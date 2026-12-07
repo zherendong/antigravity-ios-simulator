@@ -63,6 +63,11 @@ export class SimulatorWsHub {
   private lastVideoConfig: (VideoConfig & { udid: string }) | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
+  /** While panes are connected, the active device's state is re-read so outside changes (shut down in
+   * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
+  private deviceWatch: NodeJS.Timeout | null = null;
+  private deviceWatchBusy = false;
+  private lastDeviceKey: string | null = null;
   private port = 0;
 
   constructor(private readonly manager: BackendManager) {
@@ -147,6 +152,7 @@ export class SimulatorWsHub {
   restartStream(): void {
     this.stopFrameStream();
     this.videoFailedUdid = null;
+    this.lastDeviceKey = this.deviceKey();
     this.manager.stopLogStream();
     if (this.clients.size > 0) {
       this.ensureFrameStream();
@@ -172,6 +178,7 @@ export class SimulatorWsHub {
 
   private handleConnection(ws: WebSocket, h264: boolean): void {
     this.clients.add(ws);
+    this.startDeviceWatch();
     const state: ClientState = { h264, needsKeyframe: true, touch: null };
     this.clientState.set(ws, state);
     ws.send(
@@ -226,6 +233,7 @@ export class SimulatorWsHub {
       if (this.clients.size === 0) {
         this.stopFrameStream();
         this.manager.stopLogStream();
+        this.stopDeviceWatch();
       } else {
         this.ensureFrameStream();  // the remaining viewers may all decode H.264 now
       }
@@ -421,6 +429,38 @@ export class SimulatorWsHub {
     }
   }
 
+  private deviceKey(): string {
+    const device = this.manager.getActiveDevice();
+    return device ? `${device.udid}:${device.state}` : 'none';
+  }
+
+  private startDeviceWatch(): void {
+    if (this.deviceWatch) return;
+    this.lastDeviceKey = this.deviceKey();
+    this.deviceWatch = setInterval(() => void this.checkActiveDevice(), 3000);
+  }
+
+  private stopDeviceWatch(): void {
+    if (this.deviceWatch) clearInterval(this.deviceWatch);
+    this.deviceWatch = null;
+  }
+
+  private async checkActiveDevice(): Promise<void> {
+    if (this.deviceWatchBusy) return;
+    this.deviceWatchBusy = true;
+    try {
+      await this.manager.refreshDevices();
+    } catch {
+      return;
+    } finally {
+      this.deviceWatchBusy = false;
+    }
+    const key = this.deviceKey();
+    if (key === this.lastDeviceKey) return;
+    this.restartStream();  // stops streams for a device that went away, starts them for one that booted
+    this.broadcastJson({ type: 'state_changed' });
+  }
+
   /** Video only when every viewer can decode H.264; one viewer without it moves everyone to image frames. */
   private wantsVideo(udid: string): boolean {
     if (this.clientState.size === 0 || this.videoFailedUdid === udid) return false;
@@ -534,6 +574,7 @@ export class SimulatorWsHub {
   }
 
   close(): void {
+    this.stopDeviceWatch();
     this.stopFrameStream();
     for (const ws of this.clients) {
       try { ws.close(); } catch {}

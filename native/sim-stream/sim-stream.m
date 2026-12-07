@@ -275,6 +275,17 @@ int main(int argc, char **argv) {
         [NSUUID UUID], queue, ^{ frameArrived(); }, ^{ frameArrived(); }, ^{ frameArrived(); });
     dispatch_async(queue, frameArrived);  // a still screen still produces its first keyframe
 
+    // Exit once the simulator is no longer booted (shut down by another tool) so the caller can react.
+    dispatch_source_t stateCheck = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+    dispatch_source_set_timer(stateCheck, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(stateCheck, ^{
+      id state = call0(device, @"stateString");
+      if ([state isKindOfClass:NSString.class] && ![state isEqualToString:@"Booted"]) {
+        fail([NSString stringWithFormat:@"Simulator %@ is no longer booted (%@)", udid, state]);
+      }
+    });
+    dispatch_resume(stateCheck);
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char line[128];
       while (fgets(line, sizeof line, stdin)) {

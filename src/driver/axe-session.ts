@@ -55,6 +55,11 @@ export class AxeDeviceSession {
   private queue: Array<{ line: string; pending: PendingCommand }> = [];
   private active: PendingCommand | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
+  /**
+   * A child we asked to exit. Its replacement is not spawned until it has gone: AXe allows one command at a
+   * time per simulator across processes ("Another AXe command is using the simulator").
+   */
+  private exitingChild: ReturnType<SpawnAxeFn> | null = null;
 
   constructor(
     private readonly axeBin: string,
@@ -83,6 +88,7 @@ export class AxeDeviceSession {
     if (this.child && !this.child.killed && this.child.exitCode === null) {
       return;
     }
+    if (this.exitingChild) return;  // spawned when the previous child exits (see resetChild)
     this.isReady = false;
     this.buffer = '';
 
@@ -244,6 +250,20 @@ export class AxeDeviceSession {
     this.child = null;
     if (oldChild) {
       try { oldChild.kill('SIGTERM'); } catch {}
+      if (oldChild.exitCode === null) {
+        this.exitingChild = oldChild;
+        const gone = () => {
+          if (this.exitingChild !== oldChild) return;
+          this.exitingChild = null;
+          clearTimeout(forceKill);
+          this.flushNext();
+        };
+        const forceKill = setTimeout(() => {
+          try { oldChild.kill('SIGKILL'); } catch {}
+          gone();
+        }, 1000);
+        oldChild.on('exit', gone);
+      }
     }
   }
 

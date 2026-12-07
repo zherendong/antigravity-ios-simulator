@@ -201,7 +201,13 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   async shutdown(udid: string): Promise<void> {
-    await this.runSimctl(['shutdown', udid], 20000);
+    try {
+      await this.runSimctl(['shutdown', udid], 20000);
+    } catch (err: any) {
+      // Already off (e.g. shut down from Simulator.app or another tool): that is the requested state.
+      const msg = String(err?.stderr || err?.message || '');
+      if (!msg.includes('current state: Shutdown')) throw err;
+    }
   }
 
   async install(udid: string, appPath: string): Promise<void> {
