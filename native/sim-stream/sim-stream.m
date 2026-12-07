@@ -212,7 +212,13 @@ int main(int argc, char **argv) {
     NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:udid];
     id device = uuid ? MSG(id, id, SEL)(deviceSet, NSSelectorFromString(@"devicesByUDID"))[uuid] : nil;
     if (!device) fail([NSString stringWithFormat:@"Simulator %@ not found", udid]);
-    id screen = findMainScreen(device);
+    // A simulator that was just booted may not have its screen yet: wait for it (up to 30 s) while it is booting.
+    id screen = nil;
+    for (int attempt = 0; attempt < 120 && !(screen = findMainScreen(device)); attempt++) {
+      id state = call0(device, @"stateString");
+      if ([state isKindOfClass:NSString.class] && ![state isEqualToString:@"Booted"] && ![state isEqualToString:@"Booting"]) break;
+      usleep(250 * 1000);
+    }
     if (!screen) fail([NSString stringWithFormat:@"Simulator %@ has no main screen framebuffer (is it booted?)", udid]);
 
     dispatch_queue_t queue = dispatch_queue_create("sim-stream.capture", DISPATCH_QUEUE_SERIAL);

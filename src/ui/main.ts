@@ -1449,7 +1449,10 @@ $<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
 });
 
 $('btn-boot').addEventListener('click', async () => {
-  if (!snapshot?.activeUdid) return;
+  const button = $<HTMLButtonElement>('btn-boot');
+  if (!snapshot?.activeUdid || button.disabled) return;
+  button.disabled = true;  // one boot at a time; it takes several seconds
+  button.textContent = 'Booting…';
   displayedFrameUdid = null;
   showToast('Booting simulator…');
   try {
@@ -1460,6 +1463,9 @@ $('btn-boot').addEventListener('click', async () => {
     if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
   } catch (err: any) {
     showToast(String(err?.message || err));
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Boot';
   }
 });
 

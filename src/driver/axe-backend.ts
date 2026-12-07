@@ -1,15 +1,10 @@
-import { spawn } from 'node:child_process';
-import { StringDecoder } from 'node:string_decoder';
 import type {
   AxNode,
   BackendCapabilities,
   DeviceInfo,
-  FramePayload,
   HardwareButton,
   Orientation,
 } from '../shared/types.js';
-import type { FrameStreamHandle } from './backend.js';
-import { LengthPrefixedFrameParser } from './axe-framing.js';
 import { AxeSessionPool, formatAxeError } from './axe-session.js';
 import { SimctlBackend } from './simctl-backend.js';
 
@@ -80,14 +75,6 @@ export function buildAxeTypeCommands(text: string): string[] {
   }
   flush();
   return commands;
-}
-
-/** Filters benign AXe `stream-video` stderr progress/FPS status lines from real errors. */
-export function isBenignAxeStreamStderr(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed) return true;
-  if (/\b(error|failed|fatal|exception|denied|unable)\b/i.test(trimmed)) return false;
-  return /\b(fps|frames?|captured|streaming|starting|started|connected|format|resolution|bitrate)\b/i.test(trimmed);
 }
 
 function normalizeAxeNode(raw: any): AxNode {
@@ -161,6 +148,21 @@ export function extractTouchScreen(response: unknown): { id: number; uuid: strin
   return Number.isInteger(id) && typeof uuid === 'string' && /^[A-Fa-f0-9-]{36}$/.test(uuid) ? { id, uuid } : null;
 }
 
+/**
+ * One session pool per AXe binary for the whole server. AXe runs one command at a time per simulator across
+ * processes, so a new driver instance (after an environment refresh) must reuse the existing sessions, which
+ * only start a replacement `axe serve` after the previous one has exited.
+ */
+const sharedPools = new Map<string, AxeSessionPool>();
+function sessionPoolFor(axeBin: string): AxeSessionPool {
+  let pool = sharedPools.get(axeBin);
+  if (!pool) {
+    pool = new AxeSessionPool(axeBin);
+    sharedPools.set(axeBin, pool);
+  }
+  return pool;
+}
+
 export class AxeBackend extends SimctlBackend {
   override readonly capabilities: BackendCapabilities = {
     kind: 'axe',
@@ -174,7 +176,6 @@ export class AxeBackend extends SimctlBackend {
   };
 
   private readonly pool: AxeSessionPool;
-  private readonly streamStops = new Set<() => void>();
   private readonly confirmedOrientations = new Map<string, Orientation>();
   /** Portrait-normalized logical size read from the accessibility root, which is the point space AXe taps use. */
   private readonly measuredScreens = new Map<string, { width: number; height: number }>();
@@ -183,7 +184,7 @@ export class AxeBackend extends SimctlBackend {
 
   constructor(private readonly axeBin: string) {
     super();
-    this.pool = new AxeSessionPool(axeBin);
+    this.pool = sessionPoolFor(axeBin);
   }
 
   override async listDevices(): Promise<DeviceInfo[]> {
@@ -265,85 +266,6 @@ export class AxeBackend extends SimctlBackend {
       );
     }
     this.confirmedOrientations.set(udid, observed);
-  }
-
-  override startFrameStream(
-    udid: string,
-    onFrame: (frame: FramePayload) => void,
-    onError: (err: Error) => void,
-  ): FrameStreamHandle {
-    let stopped = false;
-    let seq = 0;
-    let fallbackHandle: FrameStreamHandle | null = null;
-    let stderrBuf = '';
-    const stderrDecoder = new StringDecoder('utf8');
-
-    const child = spawn(
-      this.axeBin,
-      ['stream-video', '--udid', udid, '--fps', '30', '--quality', '65', '--scale', '0.5', '--format', 'raw'],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-
-    const startFallback = (reason: string) => {
-      if (stopped || fallbackHandle) return;
-      onError(new Error(`${reason}; falling back to simctl screenshot stream.`));
-      fallbackHandle = super.startFrameStream(udid, onFrame, onError);
-    };
-
-    const parser = new LengthPrefixedFrameParser((jpeg) => {
-      if (stopped) return;
-      seq++;
-      onFrame({ seq, mimeType: 'image/jpeg', width: 0, height: 0, data: jpeg });
-    });
-
-    child.on('error', (err) => {
-      startFallback(`axe stream-video spawn failed (${err.message})`);
-    });
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      try {
-        parser.push(chunk);
-      } catch (err: any) {
-        onError(err instanceof Error ? err : new Error(String(err)));
-        parser.reset();
-      }
-    });
-
-    // Buffer complete stderr lines before classifying progress vs errors
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (stopped) return;
-      stderrBuf += stderrDecoder.write(chunk);
-      const lines = stderrBuf.split('\n');
-      stderrBuf = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!isBenignAxeStreamStderr(line)) {
-          onError(new Error(`axe stream-video: ${line.trim()}`));
-        }
-      }
-    });
-
-    child.on('exit', (code, signal) => {
-      const tail = (stderrBuf + stderrDecoder.end()).trim();
-      stderrBuf = '';
-      if (!stopped && tail && !isBenignAxeStreamStderr(tail)) {
-        onError(new Error(`axe stream-video: ${tail}`));
-      }
-      if (!stopped) {
-        startFallback(`axe stream-video stopped unexpectedly (code=${code ?? 'null'}, signal=${signal ?? 'none'})`);
-      }
-    });
-
-    const stop = () => {
-      stopped = true;
-      try { child.kill('SIGTERM'); } catch {}
-      if (fallbackHandle) {
-        fallbackHandle.stop();
-        fallbackHandle = null;
-      }
-      this.streamStops.delete(stop);
-    };
-    this.streamStops.add(stop);
-    return { stop };
   }
 
   // Live touch through `axe serve`: with --input-mode selected, a down returns a contact token; repeating
@@ -454,7 +376,6 @@ export class AxeBackend extends SimctlBackend {
   }
 
   override dispose(): void {
-    for (const stop of [...this.streamStops]) stop();
     this.pool.dispose();
     super.dispose();
   }

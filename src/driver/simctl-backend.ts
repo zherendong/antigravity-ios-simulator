@@ -181,7 +181,19 @@ export class SimctlBackend implements SimulatorBackend {
     }));
   }
 
-  async boot(udid: string): Promise<DeviceInfo> {
+  private readonly bootsInFlight = new Map<string, Promise<DeviceInfo>>();
+
+  /** Concurrent boot requests for one simulator (repeated clicks, agent and pane together) share one boot. */
+  boot(udid: string): Promise<DeviceInfo> {
+    let pending = this.bootsInFlight.get(udid);
+    if (!pending) {
+      pending = this.bootOnce(udid).finally(() => this.bootsInFlight.delete(udid));
+      this.bootsInFlight.set(udid, pending);
+    }
+    return pending;
+  }
+
+  private async bootOnce(udid: string): Promise<DeviceInfo> {
     try {
       await this.runSimctl(['boot', udid], 30000);
     } catch (err: any) {

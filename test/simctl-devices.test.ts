@@ -136,4 +136,20 @@ describe('simctl device metadata, lease loop, and store security/sync', () => {
     };
     await expect(backend.shutdown('UDID')).rejects.toThrow();
   });
+
+  it('shares one boot between concurrent boot requests for the same simulator', async () => {
+    const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
+    const backend = new SimctlBackend() as any;
+    let boots = 0;
+    backend.bootOnce = async (udid: string) => {
+      boots++;
+      await new Promise((r) => setTimeout(r, 20));
+      return { udid, state: 'Booted' };
+    };
+    const [a, b] = await Promise.all([backend.boot('U1'), backend.boot('U1')]);
+    expect(boots).toBe(1);
+    expect(a).toBe(b);
+    await backend.boot('U1'); // a later request boots again
+    expect(boots).toBe(2);
+  });
 });

@@ -292,16 +292,13 @@ export class AxeSessionPool {
     return this.getSession(udid).send(commandLine, timeoutMs);
   }
 
+  // Sessions are closed but kept: a session remembers a child that is still exiting, and its replacement
+  // waits for it. Dropping the session would let a fresh one start a second `axe serve` at once.
   closeDevice(udid: string): void {
-    const session = this.sessions.get(udid);
-    if (session) {
-      session.close();
-      this.sessions.delete(udid);
-    }
+    this.sessions.get(udid)?.close();
   }
 
   dispose(): void {
-    for (const s of this.sessions.values()) s.close();
-    this.sessions.clear();
+    for (const session of this.sessions.values()) session.close();
   }
 }

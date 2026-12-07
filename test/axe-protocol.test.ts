@@ -5,7 +5,6 @@ import { formatAxTree } from '../src/shared/ax-format.js';
 import {
   buildAxeTypeCommands,
   extractAxeUiTree,
-  isBenignAxeStreamStderr,
   resolveAxeHidKeyCode,
 } from '../src/driver/axe-backend.js';
 import { AxeDeviceSession, formatAxeError, type SpawnAxeFn } from '../src/driver/axe-session.js';
@@ -105,6 +104,34 @@ describe('AXe v2.2.0 protocol helpers', () => {
     session.close();
   });
 
+  it('after an explicit close, the same session starts its next axe serve only once the old one has exited', async () => {
+    const events: string[] = [];
+    let spawnCount = 0;
+    const spawnFn: SpawnAxeFn = () => {
+      const n = ++spawnCount;
+      events.push(`spawn ${n}`);
+      const fake = createFakeChild();
+      setTimeout(() => fake.stdout.write('{"success":true,"data":{"result":{"ready":true}}}\n'), 5);
+      fake.stdin.on('data', () => setTimeout(() => fake.stdout.write('{"success":true,"data":{"ok":true}}\n'), 5));
+      fake.child.kill = () => {
+        fake.child.killed = true;
+        setTimeout(() => {
+          events.push(`exit ${n}`);
+          fake.child.exitCode = 143;
+          fake.child.emit('exit', 143);
+        }, 30);
+      };
+      return fake.child;
+    };
+    const session = new AxeDeviceSession('/opt/homebrew/bin/axe', 'TEST-UDID', { spawnFn });
+    await session.send('ping', 500);
+    session.close(); // e.g. the simulator was shut down
+    const res = await session.send('ping', 500);
+    expect((res as any).data.ok).toBe(true);
+    expect(events).toEqual(['spawn 1', 'exit 1', 'spawn 2']);
+    session.close();
+  });
+
   it('formats structured AXe error objects cleanly without [object Object]', () => {
     expect(
       formatAxeError({
@@ -140,11 +167,6 @@ describe('AXe v2.2.0 protocol helpers', () => {
       "type -- 'it'\\''s'",
     ]);
     expect(() => buildAxeTypeCommands('bad\x07bell')).toThrow(/Unsupported control character/);
-  });
-
-  it('filters benign AXe stream-video stderr progress while keeping real errors', () => {
-    expect(isBenignAxeStreamStderr('Streaming 24.0 fps (120 frames sent)')).toBe(true);
-    expect(isBenignAxeStreamStderr('Error: failed to attach framebuffer')).toBe(false);
   });
 
   it('rejects incomplete JSON reply when AXe child exits with error code', async () => {
