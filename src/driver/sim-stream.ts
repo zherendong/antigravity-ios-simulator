@@ -58,9 +58,11 @@ export function startSimStream(
   udid: string,
   developerDir: string | null,
   callbacks: VideoStreamCallbacks,
+  display: 'cover' | 'inner' = 'cover',
 ): VideoStreamHandle {
   const args = ['--udid', udid];
   if (developerDir) args.push('--developer-dir', developerDir);
+  if (display === 'inner') args.push('--display', 'inner');  // a foldable's inner screen, while it is open
   const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   let ended = false;
   let stderrTail = '';

@@ -14,7 +14,7 @@ Antigravity (or another MCP Apps host)
                             dist/server/index.js (MCP server)
                               ├── SimulatorWsHub: pane connections, video or image frames, touch, logs
                               ├── sim-stream (macOS helper): screen buffer → H.264
-                              ├── sim-input (runs inside the simulator): touch, keys, buttons, rotation
+                              ├── sim-input (runs inside the simulator): touch, keys, buttons, rotation, folding
                               ├── sim-ax (macOS helper): the element tree, screenshots, each model's screen and frame
                               ├── InteractionCoordinator: keeps pane input and agent steps apart
                               └── SimulatorBackend
@@ -78,7 +78,15 @@ iPhone and iPad simulators are listed. Each model's screen size in points comes 
 
 The pane draws each model's frame from Xcode's own device artwork (DeviceKit chrome under `/Library/Developer/DeviceKit`), as the Simulator does: `sim-ax --render-chrome` draws the model's composite picture when it has one for its screen size, otherwise its nine pieces (corners at their size, edges stretched), with the side buttons, into a PNG kept in the plugin's data folder. The screen takes the model's shape from its framebuffer mask (`SimDeviceType framebufferMaskURL`). Without the artwork, a drawn frame stands in, with smaller corners for an iPad.
 
-The iPhone Duo has two displays of the main class. The video, screenshots and touches all use the simulator's main display: `sim-stream` and `sim-ax` pick the screen buffer with the model's main screen size, and `sim-input` the touchscreen of the main display (`CADisplay mainDisplay`).
+## Foldables
+
+The iPhone Duo has two displays of the main class: a cover screen (466×678 pt), the model's main screen, and an inner screen (669×951 pt), which the system shows in landscape. The pane shows Closed and Open buttons for it, and the agent folds it with `sim_interact` `action: "fold"`; both go fully closed or fully open.
+
+- **Folding**: `sim-input` sets the hinge angle the way the simulator's own hinge control does: a vendor-defined HID event (usage page 0xFF61, usage 0x5B) from its session's `CoreDevice avpCustom` service, carrying a binary-serialized dictionary `{provider: "com.apple.Virtualization.VirtualMachines", type: "range", source: "hinge-slider-control", value: <degrees>}`, from 0 (closed) to 180 (open). It sweeps from the current angle to the target over half a second, in steps about 15 ms apart; CoreMotion turns the angle into the device's hinge state, and SpringBoard moves to the other screen.
+- **Reading the hinge**: CoreMotion's hinge relay service (`CoreMotion_DeviceStateRelay_Crane`) reports the angle as hinge events. `sim-input` reads the latest one when it starts and follows them after that, and reports the display in use: the cover screen up to 90°, the inner screen beyond.
+- **Video, screenshots and touches** follow that display: `sim-stream` and `sim-ax` pick the screen buffer by size (the cover's is the model's main screen size), the server restarts the video when the display changes, and `sim-input` touches through the touchscreen of the display in use.
+- **Orientation**: the open device reports no device orientation of its own, so the pane turns the whole device the way the inner screen's content is turned. The frame artwork belongs to the cover screen, so the open device is drawn with a plain frame.
+- **Element tree**: on the inner screen an app reports its elements in the upright screen, but SpringBoard's home screen measures against the cover screen and reports its elements in the inner panel's portrait coordinates; the server turns those upright. For about three seconds after a fold, SpringBoard lists the home screen it left next to the new one; the agent's fold waits, up to 5 s, until it drops it.
 
 ## Console logs
 

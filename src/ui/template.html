@@ -641,6 +641,13 @@
         <button class="icon-btn" id="pill-home" title="Home Button">⌂</button>
         <button class="icon-btn" id="pill-rotate-left" title="Rotate Left">⟲</button>
         <button class="icon-btn" id="pill-rotate-right" title="Rotate Right">⟳</button>
+        <!-- A foldable's position (see updateFoldControls in main.ts); hidden for other devices. -->
+        <button class="icon-btn fold-btn" id="pill-fold-closed" title="Closed (cover screen)" style="display:none">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="1.5" width="6" height="11" rx="1.2"/></svg>
+        </button>
+        <button class="icon-btn fold-btn" id="pill-fold-open" title="Open (inner screen)" style="display:none">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="11" height="9" rx="1.2"/><path d="M7 2.5v9" stroke-dasharray="1.4 1.2"/></svg>
+        </button>
         <button class="icon-btn" id="pill-shot" title="Screenshot &amp; Attach to Chat">📷</button>
         <button class="icon-btn" id="pill-inspect" title="DevTools Element Inspector">⌖</button>
         <button class="icon-btn" id="pill-annotate" title="Annotate Screenshot &amp; Send">✎</button>

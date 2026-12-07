@@ -749,12 +749,51 @@ export class SimulatorWsHub {
       },
       onOrientation: (device, screen) => {
         if (this.simInput !== session) return;
-        if (screen) this.manager.setLiveOrientation(udid, toPortraitOrLandscape(screen));
-        this.lastOrientation = { udid, device, screen };
-        this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
+        if (screen) this.manager.setLiveOrientation(udid, screen);
+        this.reportOrientation(udid, device, screen);
+      },
+      onDisplay: (display) => {
+        if (this.simInput !== session) return;
+        if (this.manager.setFoldDisplay(udid, display)) {
+          if (this.manager.getActiveUdid() === udid) this.restartVideo();  // stream the display now in use
+          this.reportOrientation(udid, session!.deviceOrientation, session!.interfaceOrientation);
+          this.broadcastJson({ type: 'state_changed' });
+        }
       },
     });
     this.simInput = session;
+  }
+
+  /**
+   * Tells the panes how the device and the app on screen are turned. An open foldable is held the way its inner
+   * screen's content is turned (it reports no device orientation of its own), so the pane turns the whole device.
+   */
+  private reportOrientation(udid: string, device: UIKitOrientation | null, screen: UIKitOrientation | null): void {
+    const held = this.manager.foldDisplay(udid) === 'inner' ? screen : device;
+    this.lastOrientation = { udid, device: held, screen };
+    this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
+  }
+
+  /** Restarts only the video (a foldable switched displays), keeping the input helper and its session. */
+  private restartVideo(): void {
+    this.stopFrameStream();
+    this.videoFailedUdid = null;
+    if (this.clients.size > 0) this.ensureFrameStream();
+  }
+
+  /**
+   * Folds the active foldable closed or open through the in-simulator helper and resolves once SpringBoard has moved
+   * to the matching display (or after 3 s) to the position it ends in; null when the simulator does not fold or the
+   * helper is not available.
+   */
+  async fold(udid: string, open: boolean): Promise<'closed' | 'open' | null> {
+    const session = await this.helperFor(udid, 'touchscreen');
+    if (!session || !session.foldReady) return null;
+    session.setHinge(open ? 180 : 0, 500);
+    const wanted = open ? 'inner' : 'cover';
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && session.display?.name !== wanted && this.simInput === session) await sleep(50);
+    return session.display?.name === 'inner' ? 'open' : 'closed';
   }
 
   private stopSimInput(): void {

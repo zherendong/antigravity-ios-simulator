@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { SimInputStatusParser } from '../src/driver/sim-input.js';
-import { toPanelPoint, turnDevice, type UIKitOrientation } from '../src/shared/orientation.js';
+import { fromPanelRect, isLandscape, toPanelPoint, turnDevice, type UIKitOrientation } from '../src/shared/orientation.js';
 import { SimulatorWsHub } from '../src/server/ws-hub.js';
 
 const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
@@ -11,13 +11,20 @@ describe('SimInputStatusParser', () => {
   it('reports services and orientation from split lines and ignores anything else', () => {
     const seen: string[] = [];
     const parser = new SimInputStatusParser((status) =>
-      seen.push('ready' in status ? `${status.kind} ${status.ready}` : `${status.kind} ${status.orientation}`),
+      seen.push(
+        'ready' in status
+          ? `${status.kind} ${status.ready}`
+          : 'display' in status
+            ? `display ${status.display.name} ${status.display.width}x${status.display.height}`
+            : `${status.kind} ${status.orientation}`,
+      ),
     );
     parser.push('touchscreen y');
     parser.push('es\nnoise\nkeyboard yes\nbuttons yes\ndevice 3\norienta');
-    parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\naccessibility yes\n');
+    parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\naccessibility yes\nfold yes\nhinge 87\ndisplay inner 2007x2853\n');
     expect(seen).toEqual([
       'touchscreen true', 'keyboard true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false', 'accessibility true',
+      'fold true', 'display inner 2007x2853',
     ]);
   });
 });
@@ -53,10 +60,36 @@ describe('toPanelPoint', () => {
   }
 });
 
+describe('fromPanelRect', () => {
+  const panel = { width: 669, height: 951 };
+  for (const orientation of [null, 1, 2, 3, 4] as const) {
+    it(`brings back a rectangle that toPanelPoint put on the panel in orientation ${orientation}`, () => {
+      const upright = isLandscape(orientation) ? { width: panel.height, height: panel.width } : panel;
+      const rect = { x: 100, y: 40, width: 60, height: 20 };
+      const corners = [
+        toPanelPoint(rect.x / upright.width, rect.y / upright.height, orientation),
+        toPanelPoint((rect.x + rect.width) / upright.width, (rect.y + rect.height) / upright.height, orientation),
+      ].map((p) => ({ x: p.x * panel.width, y: p.y * panel.height }));
+      const onPanel = {
+        x: Math.min(corners[0].x, corners[1].x),
+        y: Math.min(corners[0].y, corners[1].y),
+        width: Math.abs(corners[0].x - corners[1].x),
+        height: Math.abs(corners[0].y - corners[1].y),
+      };
+      const back = fromPanelRect(onPanel, orientation, panel);
+      for (const key of ['x', 'y', 'width', 'height'] as const) expect(back[key]).toBeCloseTo(rect[key]);
+    });
+  }
+});
+
 function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
-  let callbacks: { onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void } = {};
+  let callbacks: {
+    onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
+    onDisplay?: (display: { name: 'cover' | 'inner'; width: number; height: number }) => void;
+  } = {};
+  let foldDisplay: 'cover' | 'inner' = 'cover';
   const session = {
     udid: UDID,
     touchscreenReady: ready,
@@ -74,6 +107,16 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     text: (text: string) => void helperCalls.push(`text ${text}`),
     pressButton: (button: string, holdMs?: number) => void helperCalls.push(`button ${button} ${holdMs}`),
     stop: () => void helperCalls.push('stop'),
+    foldReady: false,
+    display: null as { name: 'cover' | 'inner'; width: number; height: number } | null,
+    setHinge: (degrees: number, ms?: number) => {
+      helperCalls.push(`hinge ${degrees} ${ms}`);
+      const display = degrees > 90 ? { name: 'inner' as const, width: 2007, height: 2853 } : { name: 'cover' as const, width: 1398, height: 2034 };
+      setTimeout(() => {
+        session.display = display;
+        callbacks.onDisplay?.(display);
+      }, 10);
+    },
     appAccessibility: null as boolean | null,
     enableAppAccessibility: () => {
       helperCalls.push('accessibility on');
@@ -93,15 +136,19 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       typeText: async (_u: string, text: string) => void backendCalls.push(`type ${text}`),
       pressKey: async (_u: string, key: string) => void backendCalls.push(`key ${key}`),
     }),
-    setLiveOrientation: (_u: string, o: string) => {
-      backendCalls.push(`live ${o}`);
-      return true;
-    },
+    setLiveOrientation: (_u: string, o: number) => void backendCalls.push(`live ${o}`),
     coordinator: { recordHumanStep() {} },
     ensureLogStream() {},
     stopLogStream() {},
     refreshDevices: async () => [],
     startVideoStream: () => null,
+    foldDisplay: () => foldDisplay,
+    setFoldDisplay: (_u: string, display: { name: 'cover' | 'inner' }) => {
+      const changed = display.name !== foldDisplay;
+      foldDisplay = display.name;
+      backendCalls.push(`fold display ${display.name}`);
+      return changed;
+    },
     startFrameStream: () => ({ stop() {} }),
     startSimInput: (c: typeof callbacks) => {
       callbacks = c;
@@ -113,7 +160,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report };
+  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session };
 }
 
 async function connect(hub: SimulatorWsHub) {
@@ -210,7 +257,7 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     setTimeout(() => made.report(3, 3), 60);
     expect(await rotated).toBe('landscape');
     expect(made.helperCalls).toEqual(['orient 3']);
-    expect(made.backendCalls).toEqual(['live landscape']);
+    expect(made.backendCalls).toEqual(['live 3']);
     expect(hub.deviceOrientation(UDID)).toBe(3);
     await tick();
     expect(seen).toEqual([{ type: 'orientation', udid: UDID, device: 3, screen: 3 }]);
@@ -293,6 +340,42 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     // The screen's short side is 440 pt, so the fingers end 440/3 pt from the center; turned 90 degrees, vertically.
     expect(made.helperCalls[0]).toBe('down2 0.333,0.500 0.667,0.500');
     expect(made.helperCalls.at(-1)).toBe('up2 0.500,0.347 0.500,0.653');
+  });
+
+  it('folds a foldable open and closed, waiting until it uses the matching display', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    expect(await hub.fold(UDID, true)).toBe('open');
+    expect(await hub.fold(UDID, false)).toBe('closed');
+    expect(made.helperCalls).toEqual(['hinge 180 500', 'hinge 0 500']);
+    expect(made.backendCalls).toEqual(['fold display inner', 'fold display cover']);
+  });
+
+  it('does not fold a simulator that has no hinge', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    expect(await hub.fold(UDID, true)).toBeNull();
+    expect(made.helperCalls).toEqual([]);
+  });
+
+  it('turns the whole device in the pane while a foldable is open', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    const seen: any[] = [];
+    ws.on('message', (data) => {
+      const m = JSON.parse(String(data));
+      if (m.type === 'orientation') seen.push([m.device, m.screen]);
+    });
+    made.session.foldReady = true;
+    made.session.deviceOrientation = null as any;
+    made.session.interfaceOrientation = 4;
+    await hub.fold(UDID, true);
+    await tick();
+    expect(seen.at(-1)).toEqual([4, 4]);  // held the way the inner screen's content is turned
+    ws.close();
   });
 
   it('turns on app accessibility through the helper once, without a pane', async () => {

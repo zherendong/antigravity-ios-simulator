@@ -1,4 +1,4 @@
-import type { Orientation } from './types.js';
+import type { Orientation, Rect } from './types.js';
 
 /**
  * UIKit's numbering for the four upright orientations, on which UIDeviceOrientation and UIInterfaceOrientation
@@ -46,5 +46,23 @@ export function toPanelPoint(x: number, y: number, orientation: UIKitOrientation
       return { x: y, y: 1 - x };
     default:
       return { x, y };
+  }
+}
+
+/**
+ * The reverse of toPanelPoint for a rectangle in points: `rect` lies in the panel's portrait coordinates, on a panel
+ * `panel` points in size, and comes back in the upright interface (landscape-sized when the interface is landscape).
+ */
+export function fromPanelRect(rect: Rect, orientation: UIKitOrientation | null, panel: { width: number; height: number }): Rect {
+  const { x, y, width, height } = rect;
+  switch (orientation) {
+    case 2:
+      return { x: panel.width - x - width, y: panel.height - y - height, width, height };
+    case 3:
+      return { x: y, y: panel.width - x - width, width: height, height: width };
+    case 4:
+      return { x: panel.height - y - height, y: x, width: height, height: width };
+    default:
+      return { ...rect };
   }
 }

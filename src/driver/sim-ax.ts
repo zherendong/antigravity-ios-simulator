@@ -51,7 +51,7 @@ export interface SimAxSession {
    * A JPEG of the main screen, turned clockwise by `turn` degrees (the screen buffer keeps the panel's portrait
    * layout; the caller passes the turn that makes it upright for the app).
    */
-  screenshot(turn: number, timeoutMs?: number): Promise<FramePayload>;
+  screenshot(turn: number, timeoutMs?: number, inner?: boolean): Promise<FramePayload>;
   stop(): void;
 }
 
@@ -202,8 +202,8 @@ export function startSimAx(
       if (!reply.tree) throw new SimAxError('sim-ax sent no tree', false);
       return toAxNode(reply.tree);
     },
-    async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS) {
-      const reply = await request('shot', String(Math.round(turn)), timeoutMs);
+    async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS, inner = false) {
+      const reply = await request('shot', `${Math.round(turn)}${inner ? ' inner' : ''}`, timeoutMs);
       const data = typeof reply.image === 'string' ? Buffer.from(reply.image, 'base64') : Buffer.alloc(0);
       if (data.length === 0) throw new SimAxError('sim-ax sent no image', false);
       return { seq: 0, mimeType: 'image/jpeg', width: Number(reply.width) || 0, height: Number(reply.height) || 0, data };

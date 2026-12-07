@@ -58,6 +58,8 @@ export interface DeviceInfo {
   appearance?: Appearance;
   /** iPhone or iPad (from the device type); the pane draws the matching frame. */
   family?: DeviceFamily;
+  /** A foldable's position, once the in-simulator helper has reported it: closed shows the cover screen, open the inner one. */
+  fold?: 'closed' | 'open';
 }
 
 export type DeviceFamily = 'iphone' | 'ipad';
@@ -98,7 +100,7 @@ export interface AxNode {
 
 export interface UserStep {
   ts: string;
-  kind: 'tap' | 'swipe' | 'pinch' | 'type' | 'key' | 'button' | 'rotate';
+  kind: 'tap' | 'swipe' | 'pinch' | 'type' | 'key' | 'button' | 'rotate' | 'fold';
   summary: string;
   x?: number;
   y?: number;

@@ -1,5 +1,5 @@
-import { clockwiseDegrees, type UIKitOrientation } from '../shared/orientation.js';
-import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FramePayload, Orientation } from '../shared/types.js';
+import { clockwiseDegrees, fromPanelRect, isLandscape, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
+import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FramePayload } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -10,7 +10,7 @@ import type {
 import type { NativeHelperPaths } from './native-helpers.js';
 import { renderDeviceFrame } from './device-frames.js';
 import { isUnloadedApp, SimAxError, startSimAx, type DeviceTypeScreen, type SimAxSession } from './sim-ax.js';
-import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
+import { startSimInput, type FoldDisplay, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
@@ -23,6 +23,8 @@ import { SimctlBackend } from './simctl-backend.js';
  * front yet (right after a boot).
  */
 const TREE_RETRY_MS = 5000;
+/** The longest a fold waits for SpringBoard to drop the screen it left, which takes it about three seconds. */
+const SETTLE_TREE_MS = 5000;
 
 /**
  * Turns on the simulator's app accessibility setting (through the in-simulator helper); resolves to whether it is
@@ -37,10 +39,12 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
+  /** A foldable's display in use, as the in-simulator helper reports it; its size replaces the cover screen's. */
+  private foldDisplays = new Map<string, FoldDisplay>();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
   private booting = new Set<string>();
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
-  private liveOrientations = new Map<string, Orientation>();
+  private liveOrientations = new Map<string, UIKitOrientation>();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
   private nativeHelpers: NativeHelperPaths = { simStream: null, simInput: null, simAx: null };
   /** Set once the native helpers have been built (or failed to build); until then the AXe driver does not measure. */
@@ -149,7 +153,7 @@ export class BackendManager {
         this.stopTreeReader(device.udid);
       }
       const live = this.liveOrientations.get(device.udid);
-      if (live) device.orientation = live;
+      if (live) device.orientation = toPortraitOrLandscape(live);
       const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
       if (type) {
         device.screenPoints = { ...type.screenPoints };
@@ -157,6 +161,7 @@ export class BackendManager {
       }
       const measured = this.measuredScreens.get(device.udid);
       if (measured) device.screenPoints = { ...device.screenPoints, ...measured };
+      this.applyFold(device);
     }
     if (this.activeUdid && !this.devicesCache.some((d) => d.udid === this.activeUdid)) {
       this.activeUdid = null;
@@ -196,6 +201,7 @@ export class BackendManager {
 
   /** The application element covers the whole screen; one not anchored at the origin is not used. */
   private recordScreen(udid: string, root: AxNode): void {
+    if (this.foldDisplay(udid) === 'inner') return;  // an open foldable's tree root still has the cover screen's size
     const { x, y, width, height } = root.frame;
     if (x !== 0 || y !== 0 || width <= 0 || height <= 0) return;
     const measured = { width: Math.min(width, height), height: Math.max(width, height) };
@@ -220,6 +226,46 @@ export class BackendManager {
     const type = device?.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
     if (this.demoMode || !type || !this.nativeHelpers.simAx || !this.frameCacheDir) return null;
     return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
+  }
+
+  /**
+   * Records a foldable's display in use (from its in-simulator helper); returns true when it changed. While it is
+   * open the device's screen is the inner one.
+   */
+  setFoldDisplay(udid: string, display: FoldDisplay): boolean {
+    const changed = this.foldDisplays.get(udid)?.name !== display.name;
+    this.foldDisplays.set(udid, display);
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    if (device) {
+      if (changed && display.name === 'cover') {
+        // Back to the cover screen: the model's own screen, as when listed.
+        const type = device.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
+        if (type) device.screenPoints = { ...type.screenPoints };
+      }
+      this.applyFold(device);
+    }
+    return changed;
+  }
+
+  /** The display a foldable uses now (`cover` for any other device). */
+  foldDisplay(udid: string): 'cover' | 'inner' {
+    return this.foldDisplays.get(udid)?.name ?? 'cover';
+  }
+
+  private applyFold(device: DeviceInfo): void {
+    if (device.state !== 'Booted') {
+      this.foldDisplays.delete(device.udid);
+      return;
+    }
+    const display = this.foldDisplays.get(device.udid);
+    if (!display) return;
+    device.fold = display.name === 'inner' ? 'open' : 'closed';
+    if (display.name === 'inner') {
+      const scale = device.screenPoints.scale || 1;
+      const width = Math.round(Math.min(display.width, display.height) / scale);
+      const height = Math.round(Math.max(display.width, display.height) / scale);
+      device.screenPoints = { width, height, scale };
+    }
   }
 
   /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */
@@ -250,7 +296,7 @@ export class BackendManager {
         }
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      if (!isUnloadedApp(tree)) return tree;
+      if (!isUnloadedApp(tree)) return this.uprightTree(udid, tree);
       if (!driverCanRead) {
         throw new Error(
           'The app in front has not made its accessibility elements available yet. Try again in a moment; if it persists, relaunch the app.',
@@ -263,6 +309,48 @@ export class BackendManager {
   }
 
   /**
+   * On an open foldable's inner screen, an app reports its elements in the upright screen and its root in the panel's
+   * portrait size, while SpringBoard (home screen, lock screen) measures against the cover screen: its root has the
+   * cover's size and its elements are in the inner panel's portrait coordinates. This turns SpringBoard's elements
+   * upright and gives either root the upright screen's size, the space taps, swipes and screenshots use.
+   */
+  private uprightTree(udid: string, tree: AxNode): AxNode {
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    if (!device || this.foldDisplay(udid) !== 'inner') return tree;
+    const orientation = this.liveOrientations.get(udid) ?? null;
+    const panel = { width: device.screenPoints.width, height: device.screenPoints.height };
+    const upright = isLandscape(orientation) ? { width: panel.height, height: panel.width } : panel;
+    const rootOnPanel = Math.abs(tree.frame.width - panel.width) <= 1 && Math.abs(tree.frame.height - panel.height) <= 1;
+    const turn = (node: AxNode): AxNode => ({
+      ...node,
+      frame: fromPanelRect(node.frame, orientation, panel),
+      children: node.children?.map(turn),
+    });
+    const children = rootOnPanel ? tree.children : tree.children?.map(turn);
+    return { ...tree, frame: { x: 0, y: 0, ...upright }, children };
+  }
+
+  /**
+   * For a few seconds after a foldable closes, SpringBoard lists the inner screen's home screen next to the cover's,
+   * so a label could resolve to an element that is not on screen. Waits, up to timeoutMs, until the system UI's tree
+   * (a root without an app name) has no element entirely outside the screen; an app's tree is used as it is.
+   */
+  async waitForSettledTree(udid: string, timeoutMs = SETTLE_TREE_MS): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const tree = await this.describeUi(udid).catch(() => null);
+      const device = this.devicesCache.find((d) => d.udid === udid);
+      if (!tree || !device || tree.label) return;
+      const short = Math.min(device.screenPoints.width, device.screenPoints.height);
+      const long = Math.max(device.screenPoints.width, device.screenPoints.height);
+      const screen = device.orientation === 'landscape' ? { width: long, height: short } : { width: short, height: long };
+      const offScreen = (f: AxNode['frame']) => f.x >= screen.width || f.y >= screen.height || f.x + f.width <= 0 || f.y + f.height <= 0;
+      if (!tree.children?.some((child) => offScreen(child.frame)) || Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  /**
    * A screenshot upright for the app on screen. With the native helper and the app's orientation known, a JPEG read
    * straight from the screen buffer (tens of milliseconds); otherwise simctl's PNG.
    */
@@ -270,7 +358,7 @@ export class BackendManager {
     const reader = onScreen ? this.treeReaderFor(udid) : null;
     if (reader && onScreen) {
       try {
-        return await reader.screenshot(clockwiseDegrees(onScreen));
+        return await reader.screenshot(clockwiseDegrees(onScreen), undefined, this.foldDisplay(udid) === 'inner');
       } catch {}  // simctl below
     }
     return this.activeBackend.screenshot(udid);
@@ -308,13 +396,11 @@ export class BackendManager {
     for (const udid of [...this.treeReaders.keys()]) this.stopTreeReader(udid);
   }
 
-  /** Records the orientation of the app on screen; returns true when the reported orientation changed. */
-  setLiveOrientation(udid: string, orientation: Orientation): boolean {
-    const device = this.devicesCache.find((d) => d.udid === udid);
-    const changed = (this.liveOrientations.get(udid) ?? device?.orientation) !== orientation;
+  /** Records the interface orientation of the app on screen, as the in-simulator helper reports it. */
+  setLiveOrientation(udid: string, orientation: UIKitOrientation): void {
     this.liveOrientations.set(udid, orientation);
-    if (device) device.orientation = orientation;
-    return changed;
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    if (device) device.orientation = toPortraitOrLandscape(orientation);
   }
 
   getActiveUdid(): string | null {
@@ -373,7 +459,7 @@ export class BackendManager {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks);
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldDisplay(this.activeUdid));
   }
 
   /**

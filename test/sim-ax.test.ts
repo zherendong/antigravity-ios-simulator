@@ -291,6 +291,70 @@ describe('BackendManager element tree', () => {
     expect(manager.getDevicesCache()[0].state).toBe('Booted');
   });
 
+  it("uses a foldable's inner screen while it is open, and its cover screen when closed", async () => {
+    env.current = readyEnv;
+    const duo = 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo';
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      { udid: UDID, name: 'iPhone Duo', deviceTypeIdentifier: duo, runtime: 'iOS 27.2', state: 'Booted', screenPoints: { width: 393, height: 852, scale: 3 }, orientation: 'portrait' },
+    ]);
+    const manager = new TestManager([loaded]);
+    manager.setDeviceTypes(new Map([[duo, { screenPoints: { width: 466, height: 678, scale: 3 }, family: 'iphone' as const }]]));
+    await manager.refreshDevices();
+    expect(manager.setFoldDisplay(UDID, { name: 'inner', width: 2007, height: 2853 })).toBe(true);
+    expect(manager.getActiveDevice()).toMatchObject({ fold: 'open', screenPoints: { width: 669, height: 951, scale: 3 } });
+    expect(manager.foldDisplay(UDID)).toBe('inner');
+    const [listed] = await manager.refreshDevices();  // kept across a device list refresh
+    expect(listed).toMatchObject({ fold: 'open', screenPoints: { width: 669, height: 951 } });
+    expect(manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 })).toBe(true);
+    expect(manager.getActiveDevice()).toMatchObject({ fold: 'closed', screenPoints: { width: 466, height: 678, scale: 3 } });
+  });
+
+  it("puts an open foldable's element frames in the upright screen, from the home screen and from apps", async () => {
+    env.current = readyEnv;
+    const duo = 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo';
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      { udid: UDID, name: 'iPhone Duo', deviceTypeIdentifier: duo, runtime: 'iOS 27.2', state: 'Booted', screenPoints: { width: 466, height: 678, scale: 3 }, orientation: 'portrait' },
+    ]);
+    // As read on the open inner screen. The home screen: root in the cover screen's size, elements in panel coordinates.
+    const icon = node('Button', { x: 346, y: 153, width: 87, height: 68 }, [], 'Settings');
+    const homeScreen = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [icon]);
+    // An app: root in the inner panel's portrait size, elements already upright.
+    const row = node('Button', { x: 340, y: 304, width: 527, height: 52 }, [], 'About');
+    const app = node('Application', { x: 0, y: 0, width: 669, height: 951 }, [row], 'Settings');
+    const manager = new TestManager([homeScreen, app, homeScreen]);
+    await manager.refreshDevices();
+    manager.setFoldDisplay(UDID, { name: 'inner', width: 2007, height: 2853 });
+    manager.setLiveOrientation(UDID, 4);
+    const home = await manager.describeUi(UDID);
+    expect(home.frame).toEqual({ x: 0, y: 0, width: 951, height: 669 });
+    expect(home.children?.[0].frame).toEqual({ x: 730, y: 346, width: 68, height: 87 });
+    const settings = await manager.describeUi(UDID);
+    expect(settings.frame).toEqual({ x: 0, y: 0, width: 951, height: 669 });
+    expect(settings.children?.[0].frame).toEqual(row.frame);
+    manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 });
+    expect(await manager.describeUi(UDID)).toBe(homeScreen);
+  });
+
+  it('waits after a fold until the home screen no longer lists the screen it left', async () => {
+    env.current = readyEnv;
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      { udid: UDID, name: 'iPhone Duo', runtime: 'iOS 27.2', state: 'Booted', screenPoints: { width: 466, height: 678, scale: 3 }, orientation: 'portrait' },
+    ]);
+    const cover = node('Button', { x: 287, y: 348, width: 68, height: 87 }, [], 'Settings');
+    const left = node('Button', { x: 248, y: 720, width: 185, height: 162 }, [], 'Reminders');  // below the cover screen
+    const both = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [left, cover]);
+    const settled = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [cover]);
+    const manager = new TestManager([both, both, settled]);
+    await manager.refreshDevices();
+    await manager.waitForSettledTree(UDID);
+    expect(manager.reads).toBe(3);
+
+    const app = new TestManager([node('Application', { x: 0, y: 0, width: 466, height: 678 }, [left], 'Maps')]);
+    await app.refreshDevices();
+    await app.waitForSettledTree(UDID);  // an app's elements may lie off screen; its tree is not waited on
+    expect(app.reads).toBe(1);
+  });
+
   it('measures the screen from the tree root when asked to re-measure', async () => {
     env.current = readyEnv;
     vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([

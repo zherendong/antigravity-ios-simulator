@@ -6,10 +6,10 @@ An Antigravity plugin that puts a live, interactive iOS Simulator in the side pa
 
 ## What you get
 
-- **The simulator in the side pane**: an iPhone or iPad simulator as hardware-encoded video at up to 120 fps, touch and drag with the mouse (including the system gestures from the screen's edges: drag up from the bottom to go home or open the app switcher), two-finger pinches with Option-drag, the hardware buttons, and rotation that turns the whole device.
+- **The simulator in the side pane**: an iPhone or iPad simulator as hardware-encoded video at up to 120 fps, touch and drag with the mouse (including the system gestures from the screen's edges: drag up from the bottom to go home or open the app switcher), two-finger pinches with Option-drag, the hardware buttons, rotation that turns the whole device, and folding a foldable such as the iPhone Duo closed or open.
 - **Inspect and annotate**: click any element to see its accessibility details, or draw on a frozen screenshot, and attach either to the chat.
 - **Console logs**: logs from the apps you install on the simulator, with iOS's own system logs one toggle away.
-- **Agent tools**: `sim_device`, `sim_inspect`, `sim_interact` and `sim_capture` let the agent boot simulators, read the screen's element tree, tap, swipe, pinch, type, rotate, and capture screenshots and logs.
+- **Agent tools**: `sim_device`, `sim_inspect`, `sim_interact` and `sim_capture` let the agent boot simulators, read the screen's element tree, tap, swipe, pinch, type, rotate, fold, and capture screenshots and logs.
 - **Demo mode**: a mock iPhone for trying the pane and the tools without Xcode.
 
 ## Requirements
@@ -41,14 +41,14 @@ Install again with the same `agy plugin install` command, or run `git pull` in y
 
 ## Known limitations
 
-- Live video, input, rotation and the element tree use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots, and to AXe for input and the element tree if it is installed.
+- Live video, input, rotation, folding and the element tree use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots, and to AXe for input and the element tree if it is installed.
 - Text a US keyboard can type is sent as key presses for the US layout, the simulator's default hardware keyboard; if you switch the simulator to another hardware keyboard layout, some letters come out differently. Other text (other scripts, emoji) is inserted as typed.
-- The iPhone Duo has two displays; the plugin shows and drives the simulator's main display.
+- A foldable folds fully closed (the cover screen) or fully open (the inner screen); the positions in between are not offered.
 - Real simulators need macOS; on other systems only demo mode works.
 
 ## Documentation
 
-- [How it works](./docs/architecture.md): the parts of the plugin, live video, input, rotation, the element tree, logs, and updates.
+- [How it works](./docs/architecture.md): the parts of the plugin, live video, input, rotation, the element tree, devices and foldables, logs, and updates.
 - [Development](./docs/development.md): building, testing, and releasing.
 
 ## License

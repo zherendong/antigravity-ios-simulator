@@ -108,13 +108,13 @@ const MODEL_TOOLS = [
     name: 'sim_interact',
     title: 'Interact with Simulator',
     description:
-      'Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), or rotation to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
+      'Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), rotation, or folding (a foldable such as the iPhone Duo, closed or open) to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['tap', 'swipe', 'pinch', 'type', 'key', 'button', 'rotate'],
+          enum: ['tap', 'swipe', 'pinch', 'type', 'key', 'button', 'rotate', 'fold'],
         },
         x: { type: 'number', description: 'Logical X point (tap, or the center of a pinch).' },
         y: { type: 'number', description: 'Logical Y point (tap, or the center of a pinch).' },
@@ -141,6 +141,11 @@ const MODEL_TOOLS = [
           type: 'string',
           enum: ['portrait', 'landscape'],
           description: 'Target orientation (action="rotate").',
+        },
+        state: {
+          type: 'string',
+          enum: ['closed', 'open'],
+          description: 'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen, open the inner screen.',
         },
         udid: { type: 'string' },
       },
@@ -285,7 +290,7 @@ const APP_ONLY_TOOLS = [
   {
     name: 'app_control',
     title: 'App-Only Device Control',
-    description: 'Executes UI toolbar actions (rotate, appearance, statusBar, shutdown, button, prefs).',
+    description: 'Executes UI toolbar actions (rotate, fold, appearance, statusBar, shutdown, button, prefs).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -548,7 +553,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const snapshot = await buildPublicSnapshot(action === 'open');
         const dev = snapshot.activeDevice;
         const summary = dev
-          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}), backend=${snapshot.capabilities.label}.`
+          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, folded ${dev.fold}` : ''}), backend=${snapshot.capabilities.label}.`
           : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} — ${snapshot.env.message}`;
         return {
           content: [{ type: 'text', text: summary }],
@@ -781,6 +786,27 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const btn = String(args.button || 'home') as HardwareButton;
         if (!(await hub.buttonDirect(udid, btn))) await backend.pressButton(udid, btn);
         return { content: [{ type: 'text', text: `Pressed hardware button "${btn}".` }] };
+      }
+
+      if (action === 'fold') {
+        const want = args.state === 'closed' ? 'closed' : args.state === 'open' ? 'open' : null;
+        if (!want) throw new Error('action="fold" needs state: "closed" or "open".');
+        const result = await hub.fold(udid, want === 'open');
+        if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
+        await manager.refreshDevices();
+        hub.broadcastJson({ type: 'state_changed' });
+        if (result === want) await manager.waitForSettledTree(udid);
+        const device = manager.getActiveDevice();
+        const short = device ? Math.min(device.screenPoints.width, device.screenPoints.height) : 0;
+        const long = device ? Math.max(device.screenPoints.width, device.screenPoints.height) : 0;
+        const size = !device
+          ? ''
+          : device.orientation === 'landscape'
+            ? ` The screen is now ${long}x${short} pt (landscape).`
+            : ` The screen is now ${short}x${long} pt (portrait).`;
+        return {
+          content: [{ type: 'text', text: result === want ? `Folded ${target.name} ${want}.${size}` : `Asked to fold ${target.name} ${want}, but it is still ${result}.` }],
+        };
       }
 
       if (action === 'rotate') {
@@ -1024,6 +1050,11 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const onScreen = await hub.rotate(target.udid, to, false);
         if (onScreen === null) await backend.setOrientation(target.udid, next);
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
+      } else if (action === 'fold') {
+        const open = payload.state === 'open';
+        const result = await hub.fold(target.udid, open);
+        if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
+        manager.coordinator.recordHumanStep({ kind: 'fold', summary: `Folded ${result}` });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
         await backend.setAppearance(target.udid, appearance);

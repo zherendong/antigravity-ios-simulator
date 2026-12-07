@@ -12,6 +12,10 @@ export interface SimInputSession {
   readonly buttonsReady: boolean;
   /** Whether the simulator's app accessibility setting is on, once enableAppAccessibility has been answered. */
   readonly appAccessibility: boolean | null;
+  /** A foldable (two built-in displays) whose hinge this helper can move. */
+  readonly foldReady: boolean;
+  /** A foldable's display in use (cover while closed, inner while open), with its size in pixels. */
+  readonly display: FoldDisplay | null;
   /** The orientation of the app on screen, once the helper has reported it. */
   readonly interfaceOrientation: UIKitOrientation | null;
   /** The orientation of the simulated device, once the helper has reported it. */
@@ -39,17 +43,29 @@ export interface SimInputSession {
    * it back off when it exits.
    */
   enableAppAccessibility(): void;
+  /** Folds a foldable to `degrees` (0 closed, 180 open) over `ms` milliseconds. */
+  setHinge(degrees: number, ms?: number): void;
   stop(): void;
+}
+
+/** Which of a foldable's displays is in use, and its size in pixels. */
+export interface FoldDisplay {
+  name: 'cover' | 'inner';
+  width: number;
+  height: number;
 }
 
 export interface SimInputCallbacks {
   onExit?: (reason: string) => void;
   /** Either orientation changed (or was first reported). */
   onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
+  /** A foldable's display in use changed (or was first reported). */
+  onDisplay?: (display: FoldDisplay) => void;
 }
 
 export type SimInputStatus =
-  | { kind: 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility'; ready: boolean }
+  | { kind: 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility' | 'fold'; ready: boolean }
+  | { kind: 'display'; display: FoldDisplay }
   | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
 
 /**
@@ -66,9 +82,14 @@ export class SimInputStatusParser {
     this.pending = lines.pop() ?? '';
     for (const line of lines) {
       const trimmed = line.trim();
-      const service = /^(touchscreen|keyboard|buttons|accessibility) (yes|no)$/.exec(trimmed);
+      const service = /^(touchscreen|keyboard|buttons|accessibility|fold) (yes|no)$/.exec(trimmed);
       if (service) {
-        this.onStatus({ kind: service[1] as 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility', ready: service[2] === 'yes' });
+        this.onStatus({ kind: service[1] as 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility' | 'fold', ready: service[2] === 'yes' });
+        continue;
+      }
+      const display = /^display (cover|inner) (\d+)x(\d+)$/.exec(trimmed);
+      if (display) {
+        this.onStatus({ kind: 'display', display: { name: display[1] as 'cover' | 'inner', width: Number(display[2]), height: Number(display[3]) } });
         continue;
       }
       const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
@@ -83,13 +104,22 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
   const child = spawn('xcrun', ['simctl', 'spawn', udid, binary], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ready = { touchscreen: false, keyboard: false, buttons: false };
   let appAccessibility: boolean | null = null;
+  let foldReady = false;
+  let foldDisplay: FoldDisplay | null = null;
   let screen: UIKitOrientation | null = null;
   let device: UIKitOrientation | null = null;
   let ended = false;
   let stderrTail = '';
   const parser = new SimInputStatusParser((status) => {
+    if (status.kind === 'display') {
+      const changed = foldDisplay?.name !== status.display.name;
+      foldDisplay = status.display;
+      if (changed && !ended) callbacks.onDisplay?.(status.display);
+      return;
+    }
     if ('ready' in status) {
       if (status.kind === 'accessibility') appAccessibility = status.ready;
+      else if (status.kind === 'fold') foldReady = status.ready;
       else ready[status.kind] = status.ready;
       return;
     }
@@ -131,6 +161,12 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     get appAccessibility() {
       return ended ? null : appAccessibility;
     },
+    get foldReady() {
+      return foldReady && !ended;
+    },
+    get display() {
+      return ended ? null : foldDisplay;
+    },
     get interfaceOrientation() {
       return screen;
     },
@@ -146,6 +182,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
     enableAppAccessibility: () => write('accessibility on'),
+    setHinge: (degrees, ms) => write(`hinge ${Math.round(Math.max(0, Math.min(180, degrees)))}${ms !== undefined ? ` ${Math.round(ms)}` : ''}`),
     stop() {
       if (ended) return;
       ended = true;

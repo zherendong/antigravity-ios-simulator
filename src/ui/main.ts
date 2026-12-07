@@ -788,6 +788,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     }
   }
   updateScreenBoxSize();
+  updateFoldControls();
   applyZoom();
   updateDeviceRotation();  // the server's portrait/landscape counts when the helper has not reported
 }
@@ -826,7 +827,8 @@ function loadDeviceFrame(dev: DeviceInfo) {
 function layoutDeviceFrame() {
   const bezel = $('bezel');
   const box = $('screen-box');
-  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid ? deviceFrame : null;
+  // Xcode's artwork shows a foldable closed; open, it gets the drawn frame.
+  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid && snapshot?.activeDevice?.fold !== 'open' ? deviceFrame : null;
   bezel.classList.toggle('chrome', Boolean(frame));
   if (!frame) {
     framePadding = null;
@@ -848,6 +850,22 @@ function layoutDeviceFrame() {
   const mask = frame.screenMask ? `url("${frame.screenMask}")` : '';
   box.style.maskImage = mask;
   box.style.webkitMaskImage = mask;
+}
+
+/** Closed and Open buttons for a foldable (shown once its helper has reported it), the current position highlighted. */
+function updateFoldControls() {
+  const fold = snapshot?.activeDevice?.state === 'Booted' ? snapshot.activeDevice.fold : undefined;
+  for (const [id, state] of [['pill-fold-closed', 'closed'], ['pill-fold-open', 'open']] as const) {
+    $(id).style.display = fold ? 'inline-flex' : 'none';
+    $(id).classList.toggle('active', fold === state);
+  }
+}
+
+async function foldDevice(state: 'closed' | 'open') {
+  if (snapshot?.activeDevice?.fold === state) return;
+  showToast(state === 'open' ? 'Opening…' : 'Closing…');
+  await runControl('fold', { state });
+  void refreshState(false).catch(() => {});
 }
 
 function updateScreenBoxSize() {
@@ -1987,6 +2005,8 @@ $('cap-badge').addEventListener('click', () => {
 $('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
 $('pill-rotate-left').addEventListener('click', () => rotateDevice('left'));
 $('pill-rotate-right').addEventListener('click', () => rotateDevice('right'));
+$('pill-fold-closed').addEventListener('click', () => void foldDevice('closed'));
+$('pill-fold-open').addEventListener('click', () => void foldDevice('open'));
 $('pill-shot').addEventListener('click', () => void attachScreenshotOrAnnotation('screenshots', false));
 $('pill-inspect').addEventListener('click', () => setUiMode(uiMode === 'inspect' ? 'live' : 'inspect'));
 $('pill-annotate').addEventListener('click', () => setUiMode(uiMode === 'annotate' ? 'live' : 'annotate'));
