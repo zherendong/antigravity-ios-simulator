@@ -78,9 +78,10 @@ export interface SimulatorBackend {
   /** Re-reads the simulator's real logical screen size (drivers that can measure it). */
   measureScreen?(udid: string): Promise<void>;
 
+  /** Logs from apps installed on the simulator, plus iOS system processes when includeSystem is set. */
   getRecentLogs(
     udid: string,
-    options?: { sinceSeconds?: number; processFilter?: string; limit?: number },
+    options?: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean },
   ): Promise<LogEntry[]>;
   startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle;
 

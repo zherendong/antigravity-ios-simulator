@@ -440,6 +440,17 @@
       user-select: text;
     }
     .log-line { white-space: pre-wrap; word-break: break-word; }
+    .log-empty { color: var(--color-text-secondary, #737373); font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px; }
+    .log-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      white-space: nowrap;
+      color: var(--color-text-secondary, #525252);
+      cursor: pointer;
+    }
+    .log-toggle input { margin: 0; }
     .log-line.error, .log-line.fault { color: #dc2626; }
     .log-line.info { color: #2563eb; }
   </style>
@@ -554,6 +565,9 @@
       <div class="log-header">
         <strong>Console Logs</strong>
         <input id="log-filter" type="text" placeholder="Filter process or text…" />
+        <label class="log-toggle" title="Also show iOS system processes; by default only apps installed on the simulator">
+          <input id="log-show-system" type="checkbox" /> All processes
+        </label>
         <button class="chip-btn" id="btn-attach-logs">Attach to Chat</button>
         <button class="icon-btn" id="btn-close-logs">✕</button>
       </div>

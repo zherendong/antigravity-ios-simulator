@@ -79,6 +79,7 @@ export class MockBackend implements SimulatorBackend {
       level,
       process: proc,
       message,
+      source: proc === 'DemoApp' ? 'app' : 'system',  // the demo's "installed app"
     };
     this.logs.push(entry);
     if (this.logs.length > 300) this.logs.splice(0, this.logs.length - 300);
@@ -415,11 +416,11 @@ export class MockBackend implements SimulatorBackend {
 
   async getRecentLogs(
     _udid: string,
-    options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean } = {},
   ): Promise<LogEntry[]> {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
-    let entries = this.logs;
+    let entries = options.includeSystem ? this.logs : this.logs.filter((e) => e.source === 'app');
     if (options.processFilter) {
       const needle = options.processFilter.toLowerCase();
       entries = entries.filter(

@@ -89,6 +89,8 @@ export interface LogEntry {
   level: 'debug' | 'info' | 'default' | 'error' | 'fault';
   process: string;
   message: string;
+  /** 'app' for apps installed on the simulator (and their extensions), 'system' for iOS's own processes. */
+  source: 'app' | 'system';
 }
 
 /** Hardware buttons supported cleanly across AXe and Mock backends. */
@@ -133,6 +135,8 @@ export interface PluginPrefs {
   zoom?: number | 'fit';
   showBezel?: boolean;
   demoMode?: boolean;
+  /** The log drawer also shows iOS system processes, not only apps installed on the simulator. */
+  showSystemLogs?: boolean;
 }
 
 /** Public snapshot safe for model-visible results and clipboard export (no WS bearer token). */

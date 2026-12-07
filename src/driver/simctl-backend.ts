@@ -112,21 +112,44 @@ export function parseSimctlDevices(jsonText: string): DeviceInfo[] {
   return devices;
 }
 
-function parseLogLine(line: string): LogEntry | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('Filtering the log data') || trimmed.startsWith('Timestamp')) {
+/** Apps installed on a simulator (and their extensions) run from its data/Containers/Bundle/Application folder. */
+const INSTALLED_APP_PATH = '/data/Containers/Bundle/Application/';
+const LOG_LEVELS: Record<string, LogEntry['level']> = { Debug: 'debug', Info: 'info', Default: 'default', Error: 'error', Fault: 'fault' };
+
+/** Parses one line of `log stream|show --style ndjson`; anything but a log message gives null. */
+export function parseLogJsonLine(line: string): LogEntry | null {
+  if (!line.startsWith('{')) return null;
+  let event: any;
+  try {
+    event = JSON.parse(line);
+  } catch {
     return null;
   }
-  const m = trimmed.match(
-    /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([A-Za-z]{1,2})\s+([^\s\[]+)(?:\[\d+:[^\]]+\])?\s*(.*)$/,
-  );
-  if (m) {
-    const code = m[2];
-    const level: LogEntry['level'] =
-      code === 'E' ? 'error' : code === 'F' ? 'fault' : code === 'I' ? 'info' : code === 'Db' ? 'debug' : 'default';
-    return { ts: m[1], level, process: m[3], message: m[4] };
-  }
-  return { ts: new Date().toISOString(), level: 'default', process: 'simulator', message: trimmed };
+  if (event?.eventType !== 'logEvent' || typeof event.eventMessage !== 'string') return null;
+  const imagePath = String(event.processImagePath ?? '');
+  const subsystem = event.subsystem ? `[${event.subsystem}${event.category ? `:${event.category}` : ''}] ` : '';
+  return {
+    ts: String(event.timestamp ?? '').slice(0, 23),  // "2026-12-06 21:08:26.406"
+    level: LOG_LEVELS[event.messageType] ?? 'default',
+    process: imagePath.slice(imagePath.lastIndexOf('/') + 1) || 'unknown',
+    message: `${subsystem}${event.eventMessage}`,
+    source: imagePath.includes(INSTALLED_APP_PATH) ? 'app' : 'system',
+  };
+}
+
+/** Recent log lines kept per simulator: app lines separately, so iOS's own chatter does not push them out. */
+interface LogRings {
+  app: LogEntry[];
+  all: LogEntry[];
+}
+const APP_RING = 500;
+const ALL_RING = 1000;
+
+function recentFrom(rings: LogRings, includeSystem: boolean): LogEntry[] {
+  if (!includeSystem) return rings.app;
+  const inAll = new Set(rings.all);
+  const olderAppLines = rings.app.filter((e) => !inAll.has(e) && (rings.all.length === 0 || e.ts < rings.all[0].ts));
+  return [...olderAppLines, ...rings.all];
 }
 
 export class SimctlBackend implements SimulatorBackend {
@@ -141,7 +164,7 @@ export class SimctlBackend implements SimulatorBackend {
     lifecycle: true,
   };
 
-  private readonly logsByUdid = new Map<string, LogEntry[]>();
+  private readonly logsByUdid = new Map<string, LogRings>();
   private readonly liveLogStreamCounts = new Map<string, number>();
   private readonly liveLogStartedAt = new Map<string, number>();
   private readonly activeStreams = new Set<() => void>();
@@ -352,28 +375,31 @@ export class SimctlBackend implements SimulatorBackend {
 
   async getRecentLogs(
     udid: string,
-    options: { sinceSeconds?: number; processFilter?: string; limit?: number } = {},
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean } = {},
   ): Promise<LogEntry[]> {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
+    const includeSystem = options.includeSystem === true;
 
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
     const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
     const liveCoversDefaultWindow = hasLiveStream && startedAt > 0 && Date.now() - startedAt >= 60_000;
     let entries: LogEntry[];
 
-    if (liveCoversDefaultWindow && options.sinceSeconds === undefined) {
-      entries = this.logsByUdid.get(udid) ?? [];
+    const rings = this.logsByUdid.get(udid);
+    if (liveCoversDefaultWindow && options.sinceSeconds === undefined && rings) {
+      entries = recentFrom(rings, includeSystem);
     } else {
       // Query fresh logs on demand when disconnected, newly reconnected, or explicit lookback requested
       const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
+      const appsOnly = includeSystem ? [] : ['--predicate', `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
       const out = await this.runSimctl(
-        ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'compact'],
+        ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'ndjson', ...appsOnly],
         12000,
       );
       entries = out
         .split('\n')
-        .map(parseLogLine)
+        .map(parseLogJsonLine)
         .filter((e): e is LogEntry => e !== null);
     }
 
@@ -387,7 +413,7 @@ export class SimctlBackend implements SimulatorBackend {
   }
 
   startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle {
-    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'stream', '--style', 'compact'], {
+    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'stream', '--style', 'ndjson'], {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let pending = '';
@@ -395,10 +421,10 @@ export class SimctlBackend implements SimulatorBackend {
     const prevCount = this.liveLogStreamCounts.get(udid) ?? 0;
     if (prevCount === 0) {
       // Reset stale pre-disconnect ring and record fresh coverage start time
-      this.logsByUdid.set(udid, []);
+      this.logsByUdid.set(udid, { app: [], all: [] });
       this.liveLogStartedAt.set(udid, Date.now());
     }
-    const ring = this.logsByUdid.get(udid)!;
+    const rings = this.logsByUdid.get(udid)!;
     this.liveLogStreamCounts.set(udid, prevCount + 1);
 
     const decrementCount = () => {
@@ -422,10 +448,14 @@ export class SimctlBackend implements SimulatorBackend {
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
       for (const line of lines) {
-        const entry = parseLogLine(line);
+        const entry = parseLogJsonLine(line);
         if (!entry) continue;
-        ring.push(entry);
-        if (ring.length > 500) ring.splice(0, ring.length - 500);
+        rings.all.push(entry);
+        if (rings.all.length > ALL_RING) rings.all.splice(0, rings.all.length - ALL_RING);
+        if (entry.source === 'app') {
+          rings.app.push(entry);
+          if (rings.app.length > APP_RING) rings.app.splice(0, rings.app.length - APP_RING);
+        }
         onEntry(entry);
       }
     });

@@ -74,7 +74,13 @@ let videoStream: { gen: number; udid: string; config: VideoDecoderConfig } | nul
 let videoNeedsKey = true;
 let videoErrorTimes: number[] = [];
 const INSPECT_IDLE_LABEL = 'Inspect (paused) — hover & click';
+/** Recent log lines of the active simulator: all of them, and those from installed apps kept apart. */
 let logs: LogEntry[] = [];
+let appLogs: LogEntry[] = [];
+/** The drawer shows iOS system processes too, not only apps installed on the simulator. */
+let showSystemLogs = false;
+const APP_LOG_LIMIT = 500;
+const ALL_LOG_LIMIT = 1000;
 let logsUdid: string | null = null;
 let logsRequestSeq = 0;
 let axeBannerDismissed = false;
@@ -669,7 +675,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     resetLivePointer();
     // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
     if (uiMode !== 'live') setUiMode('live');
-    logs = [];
+    setLogs([]);
     logsUdid = null;
     logsRequestSeq++;
     renderLogs();
@@ -679,6 +685,8 @@ function applySnapshot(next: PrivateAppSnapshot) {
     prefsHydrated = true;
     if (next.prefs.zoom !== undefined) zoomFactor = next.prefs.zoom;
     if (next.prefs.showBezel !== undefined) showBezel = next.prefs.showBezel;
+    if (next.prefs.showSystemLogs !== undefined) showSystemLogs = next.prefs.showSystemLogs;
+    $<HTMLInputElement>('log-show-system').checked = showSystemLogs;
   }
 
   const badge = $('cap-badge');
@@ -1462,20 +1470,32 @@ $('mode-exit').addEventListener('click', () => setUiMode('live'));
 // --- Logs Drawer (strictly attributed to activeUdid) ---
 function getFilteredLogs(): LogEntry[] {
   const filter = ($<HTMLInputElement>('log-filter').value || '').toLowerCase();
+  const base = showSystemLogs ? logs : appLogs;
   const filtered = filter
-    ? logs.filter((l) => l.process.toLowerCase().includes(filter) || l.message.toLowerCase().includes(filter))
-    : logs;
-  return filtered.slice(-120);
+    ? base.filter((l) => l.process.toLowerCase().includes(filter) || l.message.toLowerCase().includes(filter))
+    : base;
+  return filtered.slice(-200);
+}
+
+function setLogs(entries: LogEntry[]) {
+  logs = entries.slice(-ALL_LOG_LIMIT);
+  appLogs = entries.filter((e) => e.source === 'app').slice(-APP_LOG_LIMIT);
 }
 
 function appendLog(udid: string, entry: LogEntry) {
   if (!snapshot?.activeUdid || udid !== snapshot.activeUdid) return;
   if (logsUdid !== udid) {
-    logs = [];
+    setLogs([]);
     logsUdid = udid;
   }
   logs.push(entry);
-  if (logs.length > 300) logs.splice(0, logs.length - 300);
+  if (logs.length > ALL_LOG_LIMIT) logs.splice(0, logs.length - ALL_LOG_LIMIT);
+  if (entry.source === 'app') {
+    appLogs.push(entry);
+    if (appLogs.length > APP_LOG_LIMIT) appLogs.splice(0, appLogs.length - APP_LOG_LIMIT);
+  } else if (!showSystemLogs) {
+    return;  // nothing changes on screen
+  }
   if ($('log-drawer').classList.contains('open')) {
     renderLogs();
   }
@@ -1483,7 +1503,18 @@ function appendLog(udid: string, entry: LogEntry) {
 
 function renderLogs() {
   const body = $('log-body');
-  body.innerHTML = getFilteredLogs()
+  const lines = getFilteredLogs();
+  if (lines.length === 0) {
+    const filtered = Boolean(($<HTMLInputElement>('log-filter').value || '').trim());
+    const hint = filtered
+      ? 'No log lines match the filter.'
+      : showSystemLogs
+        ? 'No log lines yet.'
+        : 'No logs yet from apps installed on this simulator. Turn on “All processes” to see iOS system logs, which are mostly harmless errors from services the simulator does not have.';
+    body.innerHTML = `<div class="log-empty">${escapeHtml(hint)}</div>`;
+    return;
+  }
+  body.innerHTML = lines
     .map((l) => `<div class="log-line ${l.level}">${escapeHtml(`${l.ts} [${l.process}] ${l.message}`)}</div>`)
     .join('');
   body.scrollTop = body.scrollHeight;
@@ -1492,20 +1523,20 @@ function renderLogs() {
 async function loadInitialLogs() {
   const expectedUdid = snapshot?.activeUdid;
   if (!expectedUdid) {
-    logs = [];
+    setLogs([]);
     logsUdid = null;
     renderLogs();
     return;
   }
   const reqSeq = ++logsRequestSeq;
   try {
-    const res: any = await app.callServerTool({ name: 'app_logs', arguments: { limit: 100 } });
+    const res: any = await app.callServerTool({ name: 'app_logs', arguments: { limit: ALL_LOG_LIMIT, includeSystem: true } });
     const sc = res?.structuredContent;
     if (reqSeq !== logsRequestSeq || snapshot?.activeUdid !== expectedUdid || sc?.udid !== expectedUdid) {
       return; // Ignore stale out-of-order response from a previous device
     }
     if (Array.isArray(sc?.entries)) {
-      logs = sc.entries;
+      setLogs(sc.entries);
       logsUdid = expectedUdid;
       renderLogs();
     }
@@ -1513,6 +1544,11 @@ async function loadInitialLogs() {
 }
 
 $('log-filter').addEventListener('input', renderLogs);
+$<HTMLInputElement>('log-show-system').addEventListener('change', (e) => {
+  showSystemLogs = (e.target as HTMLInputElement).checked;
+  renderLogs();
+  void runControl('save_prefs', { showSystemLogs });
+});
 $('btn-close-logs').addEventListener('click', () => {
   $('log-drawer').classList.remove('open');
   $('pill-logs').classList.remove('active');
@@ -1530,7 +1566,7 @@ $('btn-attach-logs').addEventListener('click', async () => {
     const lines = getFilteredLogs().map((l) => `${l.ts} [${l.level}] ${l.process}: ${l.message}`);
     const body =
       lines.length > 0
-        ? `# Simulator: ${devName} (${activeUdid})${filter ? ` (filter: ${filter})` : ''}\n${lines.join('\n')}`
+        ? `# Simulator: ${devName} (${activeUdid}), ${showSystemLogs ? 'all processes' : 'apps installed on the simulator'}${filter ? ` (filter: ${filter})` : ''}\n${lines.join('\n')}`
         : `# Simulator: ${devName} (${activeUdid})\n(no log lines matched current view)`;
 
     const saved: any = await app.callServerTool({ name: 'app_save_logs', arguments: { text: body } });

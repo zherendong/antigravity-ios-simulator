@@ -157,6 +157,11 @@ const MODEL_TOOLS = [
           description: 'Capture screenshot or recent console logs (default "screenshot").',
         },
         processFilter: { type: 'string', description: 'Optional process or substring filter for logs.' },
+        includeSystem: {
+          type: 'boolean',
+          description:
+            'Also return logs from iOS system processes (many lines per second, mostly harmless errors from services the simulator lacks). By default only apps installed on the simulator are returned.',
+        },
         sinceSeconds: { type: 'number', description: 'Lookback window in seconds when querying on-demand logs (default 60).' },
         limit: { type: 'number', description: 'Max log lines to return (default 80).' },
         udid: { type: 'string' },
@@ -287,7 +292,7 @@ const APP_ONLY_TOOLS = [
     description: 'Returns recent simulator console logs tagged with their source UDID.',
     inputSchema: {
       type: 'object',
-      properties: { processFilter: { type: 'string' }, limit: { type: 'number' } },
+      properties: { processFilter: { type: 'string' }, limit: { type: 'number' }, includeSystem: { type: 'boolean' } },
     },
     _meta: { ui: { visibility: ['app'] } },
   },
@@ -468,7 +473,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const text =
         entries.length > 0
           ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join('\n')
-          : '(no simulator logs recorded yet)';
+          : '(no logs yet from apps installed on this simulator; sim_capture with action "logs" and includeSystem: true also returns iOS system logs)';
       return {
         contents: [{ uri: LOGS_URI, mimeType: 'text/plain', text }],
       };
@@ -784,11 +789,14 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
           sinceSeconds: args.sinceSeconds !== undefined ? Number(args.sinceSeconds) : undefined,
           processFilter: args.processFilter ? String(args.processFilter) : undefined,
           limit: args.limit !== undefined ? Number(args.limit) : 80,
+          includeSystem: args.includeSystem === true,
         });
         const text =
           entries.length > 0
             ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join('\n')
-            : '(no recent logs matching filter)';
+            : args.includeSystem === true
+              ? '(no recent logs matching filter)'
+              : '(no recent logs from apps installed on this simulator matching the filter; pass includeSystem: true to include iOS system processes)';
         return { content: [{ type: 'text', text }], structuredContent: { udid, count: entries.length, entries } };
       }
 
@@ -999,6 +1007,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         ? await manager.getBackend().getRecentLogs(udid, {
             processFilter: args.processFilter ? String(args.processFilter) : undefined,
             limit: args.limit !== undefined ? Number(args.limit) : 100,
+            includeSystem: args.includeSystem === true,
           })
         : [];
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: { udid, entries } };
