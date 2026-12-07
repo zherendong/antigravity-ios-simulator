@@ -33091,7 +33091,7 @@ var SimInputStatusParser = class {
     this.pending = lines.pop() ?? "";
     for (const line of lines) {
       const trimmed = line.trim();
-      const service = /^(touchscreen|buttons) (yes|no)$/.exec(trimmed);
+      const service = /^(touchscreen|keyboard|buttons) (yes|no)$/.exec(trimmed);
       if (service) {
         this.onStatus({ kind: service[1], ready: service[2] === "yes" });
         continue;
@@ -33104,7 +33104,7 @@ var SimInputStatusParser = class {
 };
 function startSimInput(binary, udid, callbacks = {}) {
   const child = spawn("xcrun", ["simctl", "spawn", udid, binary], { stdio: ["pipe", "pipe", "pipe"] });
-  const ready = { touchscreen: false, buttons: false };
+  const ready = { touchscreen: false, keyboard: false, buttons: false };
   let screen = null;
   let device = null;
   let ended = false;
@@ -33145,6 +33145,9 @@ function startSimInput(binary, udid, callbacks = {}) {
     get touchscreenReady() {
       return ready.touchscreen && !ended;
     },
+    get keyboardReady() {
+      return ready.keyboard && !ended;
+    },
     get buttonsReady() {
       return ready.buttons && !ended;
     },
@@ -33157,7 +33160,8 @@ function startSimInput(binary, udid, callbacks = {}) {
     down: (x, y) => write(`down ${point(x, y)}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
-    pressHome: () => write("button home"),
+    key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
+    pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
     stop() {
       if (ended) return;
@@ -33562,6 +33566,83 @@ var AxeSessionPool = class {
   }
 };
 
+// src/driver/hid-keys.ts
+var NAMED_KEYS = {
+  enter: 40,
+  return: 40,
+  escape: 41,
+  esc: 41,
+  backspace: 42,
+  tab: 43,
+  space: 44,
+  delete: 76,
+  arrowright: 79,
+  right: 79,
+  arrowleft: 80,
+  left: 80,
+  arrowdown: 81,
+  down: 81,
+  arrowup: 82,
+  up: 82
+};
+function resolveHidKey(key) {
+  const trimmed = key.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const code = Number(trimmed);
+    if (code >= 0 && code <= 255) return code;
+  }
+  const mapped = NAMED_KEYS[trimmed.toLowerCase()];
+  if (mapped !== void 0) return mapped;
+  throw new Error(
+    `Unsupported key "${key}". Supported names: Enter, Return, Backspace, Tab, Escape, Space, Delete, ArrowUp/Down/Left/Right, or an integer HID usage code (0-255).`
+  );
+}
+var LEFT_SHIFT = 225;
+var US_LAYOUT = [
+  [30, "1", "!"],
+  [31, "2", "@"],
+  [32, "3", "#"],
+  [33, "4", "$"],
+  [34, "5", "%"],
+  [35, "6", "^"],
+  [36, "7", "&"],
+  [37, "8", "*"],
+  [38, "9", "("],
+  [39, "0", ")"],
+  [40, "\n", ""],
+  [43, "	", ""],
+  [44, " ", ""],
+  [45, "-", "_"],
+  [46, "=", "+"],
+  [47, "[", "{"],
+  [48, "]", "}"],
+  [49, "\\", "|"],
+  [51, ";", ":"],
+  [52, "'", '"'],
+  [53, "`", "~"],
+  [54, ",", "<"],
+  [55, ".", ">"],
+  [56, "/", "?"]
+];
+var CHAR_TO_STROKE = /* @__PURE__ */ new Map();
+for (let i = 0; i < 26; i++) {
+  CHAR_TO_STROKE.set(String.fromCharCode(97 + i), { usage: 4 + i, shift: false });
+  CHAR_TO_STROKE.set(String.fromCharCode(65 + i), { usage: 4 + i, shift: true });
+}
+for (const [usage, plain, shifted] of US_LAYOUT) {
+  CHAR_TO_STROKE.set(plain, { usage, shift: false });
+  if (shifted) CHAR_TO_STROKE.set(shifted, { usage, shift: true });
+}
+function textToKeyStrokes(text) {
+  const strokes = [];
+  for (const char of text.replace(/\r\n?/g, "\n")) {
+    const stroke = CHAR_TO_STROKE.get(char);
+    if (!stroke) return null;
+    strokes.push(stroke);
+  }
+  return strokes;
+}
+
 // src/driver/simctl-backend.ts
 import fs from "node:fs";
 import os from "node:os";
@@ -33926,36 +34007,6 @@ var SimctlBackend = class {
 };
 
 // src/driver/axe-backend.ts
-var NAMED_KEY_TO_HID = {
-  enter: 40,
-  return: 40,
-  escape: 41,
-  esc: 41,
-  backspace: 42,
-  tab: 43,
-  space: 44,
-  delete: 76,
-  arrowright: 79,
-  right: 79,
-  arrowleft: 80,
-  left: 80,
-  arrowdown: 81,
-  down: 81,
-  arrowup: 82,
-  up: 82
-};
-function resolveAxeHidKeyCode(key) {
-  const trimmed = key.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const code = Number(trimmed);
-    if (code >= 0 && code <= 255) return code;
-  }
-  const mapped = NAMED_KEY_TO_HID[trimmed.toLowerCase()];
-  if (mapped !== void 0) return mapped;
-  throw new Error(
-    `Unsupported key "${key}" for AXe. Supported names: Enter, Return, Backspace, Tab, Escape, Space, Delete, ArrowUp/Down/Left/Right, or an integer HID usage code (0-255).`
-  );
-}
 function shellSingleQuote(text) {
   return `'${text.replace(/'/g, "'\\''")}'`;
 }
@@ -34198,7 +34249,7 @@ var AxeBackend = class extends SimctlBackend {
     }
   }
   async pressKey(udid, key) {
-    const hidCode = resolveAxeHidKeyCode(key);
+    const hidCode = resolveHidKey(key);
     await this.pool.send(udid, `key ${hidCode}`);
   }
   async pressButton(udid, button) {
@@ -34421,6 +34472,7 @@ function findXcodeApp(selectedDeveloperDir, exists = fs2.existsSync, readdir = f
   return null;
 }
 function findAxeBinary() {
+  if (process.env.IOS_SIMULATOR_DISABLE_AXE === "1") return null;
   const fromPath = tryExec("which", ["axe"], 1500);
   if (fromPath) return fromPath;
   for (const p2 of ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"]) {
@@ -37938,7 +37990,7 @@ function createIosSimulatorMcpServer(deps) {
           ty = match.center.y;
           matchedLabel = match.node.label || match.node.identifier || match.node.type;
         }
-        await backend.tap(udid, tx, ty);
+        if (!await hub2.tapDirect(udid, tx, ty)) await backend.tap(udid, tx, ty);
         return {
           content: [
             {
@@ -37949,14 +38001,8 @@ function createIosSimulatorMcpServer(deps) {
         };
       }
       if (action === "swipe") {
-        await backend.swipe(
-          udid,
-          Number(args.fromX),
-          Number(args.fromY),
-          Number(args.toX),
-          Number(args.toY),
-          args.durationMs ? Number(args.durationMs) : 250
-        );
+        const swipe = [Number(args.fromX), Number(args.fromY), Number(args.toX), Number(args.toY), args.durationMs ? Number(args.durationMs) : 250];
+        if (!await hub2.swipeDirect(udid, ...swipe)) await backend.swipe(udid, ...swipe);
         return {
           content: [
             {
@@ -37967,16 +38013,18 @@ function createIosSimulatorMcpServer(deps) {
         };
       }
       if (action === "type") {
-        await backend.typeText(udid, String(args.text ?? ""));
+        const text = String(args.text ?? "");
+        if (!await hub2.typeDirect(udid, text)) await backend.typeText(udid, text);
         return { content: [{ type: "text", text: `Typed ${String(args.text ?? "").length} characters.` }] };
       }
       if (action === "key") {
-        await backend.pressKey(udid, String(args.key ?? ""));
+        const key = String(args.key ?? "");
+        if (!await hub2.keyDirect(udid, key)) await backend.pressKey(udid, key);
         return { content: [{ type: "text", text: `Pressed key "${args.key}".` }] };
       }
       if (action === "button") {
         const btn = String(args.button || "home");
-        await backend.pressButton(udid, btn);
+        if (!await hub2.buttonDirect(udid, btn)) await backend.pressButton(udid, btn);
         return { content: [{ type: "text", text: `Pressed hardware button "${btn}".` }] };
       }
       if (action === "rotate") {
@@ -38180,7 +38228,7 @@ function createIosSimulatorMcpServer(deps) {
       } else if (action === "button") {
         const btn = String(payload.button || "home");
         manager2.coordinator.recordHumanStep({ kind: "button", summary: `Pressed ${btn}` });
-        await backend.pressButton(target.udid, btn);
+        if (!await hub2.buttonDirect(target.udid, btn)) await backend.pressButton(target.udid, btn);
       } else if (action === "open_url" && payload.url) {
         await backend.openUrl(target.udid, String(payload.url));
       }
@@ -38227,10 +38275,20 @@ var MIME_TAG = {
 };
 var VIDEO_TAG = 4;
 var MAX_BUFFERED_BYTES = 512 * 1024;
+function directRoute(session, device) {
+  const orientation = session.interfaceOrientation;
+  const short = Math.min(device.screenPoints.width, device.screenPoints.height);
+  const long = Math.max(device.screenPoints.width, device.screenPoints.height);
+  const landscape = isLandscape(orientation);
+  return { session, orientation, width: landscape ? long : short, height: landscape ? short : long };
+}
 function sendDirect(route, phase, x, y) {
   const p2 = toPanelPoint(x / route.width, y / route.height, route.orientation);
   route.session[phase](p2.x, p2.y);
 }
+var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var HELPER_READY_MS = 2e3;
+var KEY_GAP_MS = 8;
 var ROTATE_WAIT_MS = 1e3;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
@@ -38444,11 +38502,7 @@ var SimulatorWsHub = class {
       };
       const device = this.manager.getActiveDevice();
       if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
-        const orientation = this.simInput.interfaceOrientation;
-        const short = Math.min(device.screenPoints.width, device.screenPoints.height);
-        const long = Math.max(device.screenPoints.width, device.screenPoints.height);
-        const landscape = isLandscape(orientation);
-        gesture2.direct = { session: this.simInput, orientation, width: landscape ? long : short, height: landscape ? short : long };
+        gesture2.direct = directRoute(this.simInput, device);
         sendDirect(gesture2.direct, "down", x, y);
       } else if (this.manager.getBackend().touchDown) {
         gesture2.holdTimer = setTimeout(() => this.goLive(gesture2), LIVE_AFTER_MS);
@@ -38561,43 +38615,33 @@ var SimulatorWsHub = class {
           x: Math.round(msg.x),
           y: Math.round(msg.y)
         });
-        await backend.tap(udid, Number(msg.x), Number(msg.y));
+        if (!await this.tapDirect(udid, Number(msg.x), Number(msg.y))) await backend.tap(udid, Number(msg.x), Number(msg.y));
       } else if (msg.type === "swipe") {
         this.manager.coordinator.recordHumanStep({
           kind: "swipe",
           summary: `Swiped (${Math.round(msg.fromX)},${Math.round(msg.fromY)}) -> (${Math.round(msg.toX)},${Math.round(msg.toY)})`
         });
-        await backend.swipe(
-          udid,
-          Number(msg.fromX),
-          Number(msg.fromY),
-          Number(msg.toX),
-          Number(msg.toY),
-          msg.durationMs ? Number(msg.durationMs) : 200
-        );
+        const swipe = [Number(msg.fromX), Number(msg.fromY), Number(msg.toX), Number(msg.toY), msg.durationMs ? Number(msg.durationMs) : 200];
+        if (!await this.swipeDirect(udid, ...swipe)) await backend.swipe(udid, ...swipe);
       } else if (msg.type === "type") {
         this.manager.coordinator.recordHumanStep({
           kind: "type",
           summary: `Typed ${String(msg.text).length} chars`
         });
-        await backend.typeText(udid, String(msg.text));
+        if (!await this.typeDirect(udid, String(msg.text))) await backend.typeText(udid, String(msg.text));
       } else if (msg.type === "key") {
         this.manager.coordinator.recordHumanStep({
           kind: "key",
           summary: `Pressed key ${msg.key}`
         });
-        await backend.pressKey(udid, String(msg.key));
+        if (!await this.keyDirect(udid, String(msg.key))) await backend.pressKey(udid, String(msg.key));
       } else if (msg.type === "button") {
         const button = String(msg.button);
         this.manager.coordinator.recordHumanStep({
           kind: "button",
           summary: `Pressed ${button} button`
         });
-        if (button === "home" && this.simInput?.udid === udid && this.simInput.buttonsReady) {
-          this.simInput.pressHome();
-        } else {
-          await backend.pressButton(udid, button);
-        }
+        if (!await this.buttonDirect(udid, button)) await backend.pressButton(udid, button);
       }
       ws.send(JSON.stringify({ type: "ack", seq: msg.seq, ok: true, clientTs: msg.clientTs }));
     } catch (err) {
@@ -38631,6 +38675,90 @@ var SimulatorWsHub = class {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return onScreen() ?? wanted;
+  }
+  /**
+   * The in-simulator helper for `udid` once the service it needs is ready, starting the helper if no pane has
+   * (it then opens its own input session, which takes a moment). Null when it is not available, in which case
+   * the caller uses the driver.
+   */
+  async helperFor(udid, need) {
+    if (this.manager.getActiveUdid() !== udid) return null;
+    this.ensureSimInput();
+    const deadline = Date.now() + HELPER_READY_MS;
+    for (; ; ) {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return null;
+      const ready = need === "touchscreen" ? session.touchscreenReady : need === "keyboard" ? session.keyboardReady : session.buttonsReady;
+      if (ready) return session;
+      if (Date.now() >= deadline) return null;
+      await sleep(50);
+    }
+  }
+  // Input through the in-simulator helper. Each returns false when the helper cannot do it, so the caller uses
+  // the driver; coordinates are points in the app's upright screen, like the driver's.
+  async tapDirect(udid, x, y) {
+    const session = await this.helperFor(udid, "touchscreen");
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    sendDirect(route, "down", x, y);
+    await sleep(60);
+    sendDirect(route, "up", x, y);
+    return true;
+  }
+  async swipeDirect(udid, fromX, fromY, toX, toY, durationMs) {
+    const session = await this.helperFor(udid, "touchscreen");
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    const steps = Math.max(2, Math.round(durationMs / 16));
+    sendDirect(route, "down", fromX, fromY);
+    for (let i = 1; i <= steps; i++) {
+      await sleep(durationMs / steps);
+      sendDirect(route, "move", fromX + (toX - fromX) * i / steps, fromY + (toY - fromY) * i / steps);
+    }
+    sendDirect(route, "up", toX, toY);
+    return true;
+  }
+  /** Types text that the US keyboard layout covers; other text (other scripts, emoji) is left to the driver. */
+  async typeDirect(udid, text) {
+    const strokes = textToKeyStrokes(text);
+    if (!strokes) return false;
+    const session = await this.helperFor(udid, "keyboard");
+    if (!session) return false;
+    let events = 0;
+    for (const stroke of strokes) {
+      if (stroke.shift) session.key(LEFT_SHIFT, true);
+      session.key(stroke.usage, true);
+      session.key(stroke.usage, false);
+      if (stroke.shift) session.key(LEFT_SHIFT, false);
+      events += stroke.shift ? 4 : 2;
+    }
+    await sleep(events * KEY_GAP_MS + 30);
+    return true;
+  }
+  async keyDirect(udid, key) {
+    let usage;
+    try {
+      usage = resolveHidKey(key);
+    } catch {
+      return false;
+    }
+    const session = await this.helperFor(udid, "keyboard");
+    if (!session) return false;
+    session.key(usage, true);
+    session.key(usage, false);
+    await sleep(2 * KEY_GAP_MS + 30);
+    return true;
+  }
+  async buttonDirect(udid, button) {
+    if (button !== "home" && button !== "lock" && button !== "siri") return false;
+    const session = await this.helperFor(udid, "buttons");
+    if (!session) return false;
+    const holdMs = button === "siri" ? 1e3 : 50;
+    session.pressButton(button, holdMs);
+    await sleep(holdMs + 30);
+    return true;
   }
   /** The simulated device's orientation as the helper last reported it, or null without a report. */
   deviceOrientation(udid) {

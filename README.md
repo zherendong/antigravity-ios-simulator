@@ -17,7 +17,7 @@ An Antigravity plugin that puts a live, interactive iOS Simulator in the side pa
 - macOS with Xcode and an iOS Simulator runtime. Tested with Xcode 27 and the iOS 27.2 simulator (iPhone 18 Pro Max).
 - Node.js 20 or later.
 - Antigravity App 2.34 or later for the side pane. The Antigravity IDE and CLI can use the agent tools.
-- [AXe](https://github.com/cameroncooke/AXe) for the element inspector, keyboard input and the Lock and Siri buttons: `brew install cameroncooke/axe/axe`.
+- Optional: [AXe](https://github.com/cameroncooke/AXe) (`brew install cameroncooke/axe/axe`) for the element inspector and for typing characters outside the US keyboard layout. Touch, typing, the Home, Lock and Siri buttons and rotation work without it.
 
 ## Install
 
@@ -41,8 +41,8 @@ Install again with the same `agy plugin install` command, or run `git pull` in y
 
 ## Known limitations
 
-- Live video, touch and rotation use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots and AXe input where it can.
-- Touch goes through the simulator's own touchscreen service, which appears after AXe has sent the first input. Without AXe there is no touch input.
+- Live video, input and rotation use undocumented simulator interfaces. They are tested only with the versions above, and another Xcode release may break them; the plugin then falls back to `simctl` screenshots and AXe input where it can.
+- Typing sends keys of the US keyboard layout, so text comes out as typed when the simulator's hardware keyboard layout is US (the default); characters outside that layout go through AXe.
 - Real simulators need macOS; on other systems only demo mode works.
 
 ## Documentation

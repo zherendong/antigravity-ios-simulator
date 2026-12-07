@@ -215,6 +215,7 @@ export function findXcodeApp(
 }
 
 function findAxeBinary(): string | null {
+  if (process.env.IOS_SIMULATOR_DISABLE_AXE === '1') return null;  // run as if AXe were not installed
   const fromPath = tryExec('which', ['axe'], 1500);
   if (fromPath) return fromPath;
   for (const p of ['/opt/homebrew/bin/axe', '/usr/local/bin/axe']) {

@@ -6,7 +6,9 @@ export interface SimInputSession {
   readonly udid: string;
   /** The simulator has a touchscreen this helper can deliver touches to (otherwise use another input path). */
   readonly touchscreenReady: boolean;
-  /** The simulator has the hardware-button service this helper presses Home through. */
+  /** The simulator has the keyboard service this helper types through. */
+  readonly keyboardReady: boolean;
+  /** The simulator has the hardware-button service this helper presses Home, Lock and Siri through. */
   readonly buttonsReady: boolean;
   /** The orientation of the app on screen, once the helper has reported it. */
   readonly interfaceOrientation: UIKitOrientation | null;
@@ -16,7 +18,10 @@ export interface SimInputSession {
   down(x: number, y: number): void;
   move(x: number, y: number): void;
   up(x: number, y: number): void;
-  pressHome(): void;
+  /** One keyboard-page HID usage going down or up; keys are delivered in order, at least 8 ms apart. */
+  key(usage: number, down: boolean): void;
+  /** A hardware button pressed and held for holdMs (Siri answers about a second, as on a device). */
+  pressButton(button: 'home' | 'lock' | 'siri', holdMs?: number): void;
   /** Turns the simulated device; the app on screen follows if it supports that orientation. */
   orientDevice(to: UIKitOrientation): void;
   stop(): void;
@@ -29,7 +34,7 @@ export interface SimInputCallbacks {
 }
 
 export type SimInputStatus =
-  | { kind: 'touchscreen' | 'buttons'; ready: boolean }
+  | { kind: 'touchscreen' | 'keyboard' | 'buttons'; ready: boolean }
   | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
 
 /** Reads the helper's status lines ("touchscreen yes", "buttons no", "device 3", "orientation 3", ...), which may arrive split across chunks. */
@@ -43,9 +48,9 @@ export class SimInputStatusParser {
     this.pending = lines.pop() ?? '';
     for (const line of lines) {
       const trimmed = line.trim();
-      const service = /^(touchscreen|buttons) (yes|no)$/.exec(trimmed);
+      const service = /^(touchscreen|keyboard|buttons) (yes|no)$/.exec(trimmed);
       if (service) {
-        this.onStatus({ kind: service[1] as 'touchscreen' | 'buttons', ready: service[2] === 'yes' });
+        this.onStatus({ kind: service[1] as 'touchscreen' | 'keyboard' | 'buttons', ready: service[2] === 'yes' });
         continue;
       }
       const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
@@ -58,7 +63,7 @@ export class SimInputStatusParser {
 /** Starts the helper inside the simulator with `xcrun simctl spawn`; it exits when its stdin closes. */
 export function startSimInput(binary: string, udid: string, callbacks: SimInputCallbacks = {}): SimInputSession {
   const child = spawn('xcrun', ['simctl', 'spawn', udid, binary], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const ready = { touchscreen: false, buttons: false };
+  const ready = { touchscreen: false, keyboard: false, buttons: false };
   let screen: UIKitOrientation | null = null;
   let device: UIKitOrientation | null = null;
   let ended = false;
@@ -97,6 +102,9 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     get touchscreenReady() {
       return ready.touchscreen && !ended;
     },
+    get keyboardReady() {
+      return ready.keyboard && !ended;
+    },
     get buttonsReady() {
       return ready.buttons && !ended;
     },
@@ -109,7 +117,8 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     down: (x, y) => write(`down ${point(x, y)}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
-    pressHome: () => write('button home'),
+    key: (usage, down) => write(`key ${Math.round(usage)} ${down ? 1 : 0}`),
+    pressButton: (button, holdMs) => write(holdMs ? `button ${button} ${Math.round(holdMs)}` : `button ${button}`),
     orientDevice: (to) => write(`orient ${to}`),
     stop() {
       if (ended) return;

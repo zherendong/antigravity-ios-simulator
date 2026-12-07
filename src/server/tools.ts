@@ -712,7 +712,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
           ty = match.center.y;
           matchedLabel = match.node.label || match.node.identifier || match.node.type;
         }
-        await backend.tap(udid, tx, ty);
+        if (!(await hub.tapDirect(udid, tx, ty))) await backend.tap(udid, tx, ty);
         return {
           content: [
             {
@@ -724,14 +724,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       if (action === 'swipe') {
-        await backend.swipe(
-          udid,
-          Number(args.fromX),
-          Number(args.fromY),
-          Number(args.toX),
-          Number(args.toY),
-          args.durationMs ? Number(args.durationMs) : 250,
-        );
+        const swipe = [Number(args.fromX), Number(args.fromY), Number(args.toX), Number(args.toY), args.durationMs ? Number(args.durationMs) : 250] as const;
+        if (!(await hub.swipeDirect(udid, ...swipe))) await backend.swipe(udid, ...swipe);
         return {
           content: [
             {
@@ -743,18 +737,20 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       if (action === 'type') {
-        await backend.typeText(udid, String(args.text ?? ''));
+        const text = String(args.text ?? '');
+        if (!(await hub.typeDirect(udid, text))) await backend.typeText(udid, text);
         return { content: [{ type: 'text', text: `Typed ${String(args.text ?? '').length} characters.` }] };
       }
 
       if (action === 'key') {
-        await backend.pressKey(udid, String(args.key ?? ''));
+        const key = String(args.key ?? '');
+        if (!(await hub.keyDirect(udid, key))) await backend.pressKey(udid, key);
         return { content: [{ type: 'text', text: `Pressed key "${args.key}".` }] };
       }
 
       if (action === 'button') {
         const btn = String(args.button || 'home') as HardwareButton;
-        await backend.pressButton(udid, btn);
+        if (!(await hub.buttonDirect(udid, btn))) await backend.pressButton(udid, btn);
         return { content: [{ type: 'text', text: `Pressed hardware button "${btn}".` }] };
       }
 
@@ -994,7 +990,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       } else if (action === 'button') {
         const btn = String(payload.button || 'home') as HardwareButton;
         manager.coordinator.recordHumanStep({ kind: 'button', summary: `Pressed ${btn}` });
-        await backend.pressButton(target.udid, btn);
+        if (!(await hub.buttonDirect(target.udid, btn))) await backend.pressButton(target.udid, btn);
       } else if (action === 'open_url' && payload.url) {
         await backend.openUrl(target.udid, String(payload.url));
       }

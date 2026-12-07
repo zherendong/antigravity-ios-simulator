@@ -28,7 +28,7 @@ Antigravity (or another MCP Apps host)
 ## Drivers
 
 - **`xcrun simctl`** (always available with Xcode): device lifecycle, app install and launch, deep links, appearance, status bar, location, screenshots and console logs.
-- **AXe** (optional): tap, swipe and keyboard input, hardware buttons, and the accessibility tree, through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
+- **AXe** (optional): the accessibility tree, and input when the native helper cannot deliver it (text outside the US keyboard layout, or a simulator where the helper does not run), through one persistent `axe serve` process per simulator. AXe runs one command at a time per simulator across processes, so the plugin never runs a second AXe process for the same simulator. AXe is a separate GPL program used through a subprocess boundary.
 
 ## Live video
 
@@ -40,10 +40,14 @@ Without the helper or a decoder, the pane shows `simctl` screenshot frames; when
 
 ## Input
 
-`native/sim-input` is an iOS Simulator executable started with `xcrun simctl spawn`. Its entitlements (embedded in its `__TEXT,__entitlements` section) let it dispatch HID events through an admin event-system client:
+`native/sim-input` is an iOS Simulator executable started with `xcrun simctl spawn`. Its entitlements (embedded in its `__TEXT,__entitlements` section) let it dispatch HID events through an admin event-system client, attributed to the simulator's "CoreDevice" input services, which the system trusts:
 
-- **Touch**: a finger collection event attributed to the simulator's "CoreDevice touchscreen" service. An event takes well under a millisecond; AXe's finger-down takes about 300 ms. The service exists once the simulator's input daemon has served a CoreDevice input client, so until then the pane's gestures go through AXe, which wakes it.
-- **Home**: a consumer-page Menu key press attributed to the "CoreDevice mainScreenButtons" service. The other hardware buttons and the keyboard go through AXe.
+- **The services**: the simulator's `dtuhidd`, an on-demand launchd daemon, creates them (a touchscreen per display, a keyboard, the main screen's buttons) for each client session on its `com.apple.coredevice.feature.remote.hid.digitizer` service and removes them when the session ends. The helper opens a session when it starts and keeps it, so no other input tool is needed.
+- **Touch**: a finger collection event from the touchscreen service. An event takes well under a millisecond; AXe's finger-down takes about 300 ms.
+- **Keys**: keyboard-page events from the keyboard service. Text is turned into key presses of the US keyboard layout (with Shift for capitals and symbols); text outside that layout goes through AXe.
+- **Home, Lock and Siri**: consumer-page keys (Menu, Power, Voice Command) from the buttons service, marked as built in; Siri answers a press held for about a second, as on a device.
+
+The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver.
 
 ## Rotation
 

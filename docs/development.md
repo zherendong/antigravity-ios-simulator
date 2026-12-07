@@ -23,6 +23,8 @@ With the clone linked as above, `npm run build` is enough: the running plugin's 
 
 Changes to `scripts/launch.mjs` itself take effect only when Antigravity starts the plugin again.
 
+Set `IOS_SIMULATOR_DISABLE_AXE=1` in the server's environment to run it as if AXe were not installed, for example to check that input works through the native helper alone.
+
 The native helpers (`native/`) are compiled into the plugin's data folder on the first start after their sources change; their build errors are written to the server's stderr.
 
 ## Releasing

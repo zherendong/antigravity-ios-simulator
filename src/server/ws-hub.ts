@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { DeviceInfo, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
+import { LEFT_SHIFT, resolveHidKey, textToKeyStrokes } from '../driver/hid-keys.js';
 import type { SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
@@ -46,10 +47,25 @@ interface DirectTouchRoute {
   orientation: UIKitOrientation | null;
 }
 
+function directRoute(session: SimInputSession, device: DeviceInfo): DirectTouchRoute {
+  const orientation = session.interfaceOrientation;
+  const short = Math.min(device.screenPoints.width, device.screenPoints.height);
+  const long = Math.max(device.screenPoints.width, device.screenPoints.height);
+  const landscape = isLandscape(orientation);
+  return { session, orientation, width: landscape ? long : short, height: landscape ? short : long };
+}
+
 function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number): void {
   const p = toPanelPoint(x / route.width, y / route.height, route.orientation);
   route.session[phase](p.x, p.y);
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How long input waits for a just-started helper's input session before using the driver instead. */
+const HELPER_READY_MS = 2000;
+/** The helper delivers keys this far apart (see sim-input.m). */
+const KEY_GAP_MS = 8;
 
 /** How long rotate() waits for the app on screen to follow a device rotation. */
 const ROTATE_WAIT_MS = 1000;
@@ -309,11 +325,7 @@ export class SimulatorWsHub {
       };
       const device = this.manager.getActiveDevice();
       if (this.simInput?.udid === udid && this.simInput.touchscreenReady && device) {
-        const orientation = this.simInput.interfaceOrientation;
-        const short = Math.min(device.screenPoints.width, device.screenPoints.height);
-        const long = Math.max(device.screenPoints.width, device.screenPoints.height);
-        const landscape = isLandscape(orientation);
-        gesture.direct = { session: this.simInput, orientation, width: landscape ? long : short, height: landscape ? short : long };
+        gesture.direct = directRoute(this.simInput, device);
         sendDirect(gesture.direct, 'down', x, y);
       } else if (this.manager.getBackend().touchDown) {
         gesture.holdTimer = setTimeout(() => this.goLive(gesture), LIVE_AFTER_MS);
@@ -436,43 +448,33 @@ export class SimulatorWsHub {
           x: Math.round(msg.x),
           y: Math.round(msg.y),
         });
-        await backend.tap(udid, Number(msg.x), Number(msg.y));
+        if (!(await this.tapDirect(udid, Number(msg.x), Number(msg.y)))) await backend.tap(udid, Number(msg.x), Number(msg.y));
       } else if (msg.type === 'swipe') {
         this.manager.coordinator.recordHumanStep({
           kind: 'swipe',
           summary: `Swiped (${Math.round(msg.fromX)},${Math.round(msg.fromY)}) -> (${Math.round(msg.toX)},${Math.round(msg.toY)})`,
         });
-        await backend.swipe(
-          udid,
-          Number(msg.fromX),
-          Number(msg.fromY),
-          Number(msg.toX),
-          Number(msg.toY),
-          msg.durationMs ? Number(msg.durationMs) : 200,
-        );
+        const swipe = [Number(msg.fromX), Number(msg.fromY), Number(msg.toX), Number(msg.toY), msg.durationMs ? Number(msg.durationMs) : 200] as const;
+        if (!(await this.swipeDirect(udid, ...swipe))) await backend.swipe(udid, ...swipe);
       } else if (msg.type === 'type') {
         this.manager.coordinator.recordHumanStep({
           kind: 'type',
           summary: `Typed ${String(msg.text).length} chars`,
         });
-        await backend.typeText(udid, String(msg.text));
+        if (!(await this.typeDirect(udid, String(msg.text)))) await backend.typeText(udid, String(msg.text));
       } else if (msg.type === 'key') {
         this.manager.coordinator.recordHumanStep({
           kind: 'key',
           summary: `Pressed key ${msg.key}`,
         });
-        await backend.pressKey(udid, String(msg.key));
+        if (!(await this.keyDirect(udid, String(msg.key)))) await backend.pressKey(udid, String(msg.key));
       } else if (msg.type === 'button') {
         const button = String(msg.button) as HardwareButton;
         this.manager.coordinator.recordHumanStep({
           kind: 'button',
           summary: `Pressed ${button} button`,
         });
-        if (button === 'home' && this.simInput?.udid === udid && this.simInput.buttonsReady) {
-          this.simInput.pressHome();
-        } else {
-          await backend.pressButton(udid, button);
-        }
+        if (!(await this.buttonDirect(udid, button))) await backend.pressButton(udid, button);
       }
       ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: true, clientTs: msg.clientTs }));
     } catch (err: any) {
@@ -507,6 +509,97 @@ export class SimulatorWsHub {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return onScreen() ?? wanted;
+  }
+
+  /**
+   * The in-simulator helper for `udid` once the service it needs is ready, starting the helper if no pane has
+   * (it then opens its own input session, which takes a moment). Null when it is not available, in which case
+   * the caller uses the driver.
+   */
+  private async helperFor(udid: string, need: 'touchscreen' | 'keyboard' | 'buttons'): Promise<SimInputSession | null> {
+    if (this.manager.getActiveUdid() !== udid) return null;
+    this.ensureSimInput();
+    const deadline = Date.now() + HELPER_READY_MS;
+    for (;;) {
+      const session = this.simInput?.udid === udid ? this.simInput : null;
+      if (!session) return null;
+      const ready = need === 'touchscreen' ? session.touchscreenReady : need === 'keyboard' ? session.keyboardReady : session.buttonsReady;
+      if (ready) return session;
+      if (Date.now() >= deadline) return null;
+      await sleep(50);
+    }
+  }
+
+  // Input through the in-simulator helper. Each returns false when the helper cannot do it, so the caller uses
+  // the driver; coordinates are points in the app's upright screen, like the driver's.
+
+  async tapDirect(udid: string, x: number, y: number): Promise<boolean> {
+    const session = await this.helperFor(udid, 'touchscreen');
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    sendDirect(route, 'down', x, y);
+    await sleep(60);
+    sendDirect(route, 'up', x, y);
+    return true;
+  }
+
+  async swipeDirect(udid: string, fromX: number, fromY: number, toX: number, toY: number, durationMs: number): Promise<boolean> {
+    const session = await this.helperFor(udid, 'touchscreen');
+    const device = this.manager.getActiveDevice();
+    if (!session || !device) return false;
+    const route = directRoute(session, device);
+    const steps = Math.max(2, Math.round(durationMs / 16));
+    sendDirect(route, 'down', fromX, fromY);
+    for (let i = 1; i <= steps; i++) {
+      await sleep(durationMs / steps);
+      sendDirect(route, 'move', fromX + ((toX - fromX) * i) / steps, fromY + ((toY - fromY) * i) / steps);
+    }
+    sendDirect(route, 'up', toX, toY);
+    return true;
+  }
+
+  /** Types text that the US keyboard layout covers; other text (other scripts, emoji) is left to the driver. */
+  async typeDirect(udid: string, text: string): Promise<boolean> {
+    const strokes = textToKeyStrokes(text);
+    if (!strokes) return false;
+    const session = await this.helperFor(udid, 'keyboard');
+    if (!session) return false;
+    let events = 0;
+    for (const stroke of strokes) {
+      if (stroke.shift) session.key(LEFT_SHIFT, true);
+      session.key(stroke.usage, true);
+      session.key(stroke.usage, false);
+      if (stroke.shift) session.key(LEFT_SHIFT, false);
+      events += stroke.shift ? 4 : 2;
+    }
+    await sleep(events * KEY_GAP_MS + 30);  // so a step after this one sees the text
+    return true;
+  }
+
+  async keyDirect(udid: string, key: string): Promise<boolean> {
+    let usage: number;
+    try {
+      usage = resolveHidKey(key);
+    } catch {
+      return false;  // the driver reports unsupported keys
+    }
+    const session = await this.helperFor(udid, 'keyboard');
+    if (!session) return false;
+    session.key(usage, true);
+    session.key(usage, false);
+    await sleep(2 * KEY_GAP_MS + 30);
+    return true;
+  }
+
+  async buttonDirect(udid: string, button: HardwareButton): Promise<boolean> {
+    if (button !== 'home' && button !== 'lock' && button !== 'siri') return false;
+    const session = await this.helperFor(udid, 'buttons');
+    if (!session) return false;
+    const holdMs = button === 'siri' ? 1000 : 50;  // Siri answers a held press, as on a device
+    session.pressButton(button, holdMs);
+    await sleep(holdMs + 30);
+    return true;
   }
 
   /** The simulated device's orientation as the helper last reported it, or null without a report. */

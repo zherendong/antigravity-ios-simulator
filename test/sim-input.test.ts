@@ -14,9 +14,9 @@ describe('SimInputStatusParser', () => {
       seen.push('ready' in status ? `${status.kind} ${status.ready}` : `${status.kind} ${status.orientation}`),
     );
     parser.push('touchscreen y');
-    parser.push('es\nnoise\nbuttons yes\ndevice 3\norienta');
+    parser.push('es\nnoise\nkeyboard yes\nbuttons yes\ndevice 3\norienta');
     parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\n');
-    expect(seen).toEqual(['touchscreen true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false']);
+    expect(seen).toEqual(['touchscreen true', 'keyboard true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false']);
   });
 });
 
@@ -51,7 +51,7 @@ describe('toPanelPoint', () => {
   }
 });
 
-function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1) {
+function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
   let callbacks: { onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void } = {};
@@ -65,7 +65,9 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     down: (x: number, y: number) => void helperCalls.push(`down ${x.toFixed(3)},${y.toFixed(3)}`),
     move: (x: number, y: number) => void helperCalls.push(`move ${x.toFixed(3)},${y.toFixed(3)}`),
     up: (x: number, y: number) => void helperCalls.push(`up ${x.toFixed(3)},${y.toFixed(3)}`),
-    pressHome: () => void helperCalls.push('home'),
+    keyboardReady,
+    key: (usage: number, down: boolean) => void helperCalls.push(`key ${usage} ${down ? 'down' : 'up'}`),
+    pressButton: (button: string, holdMs?: number) => void helperCalls.push(`button ${button} ${holdMs}`),
     stop: () => void helperCalls.push('stop'),
   };
   const manager = {
@@ -77,6 +79,8 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       tap: async (_u: string, x: number, y: number) => void backendCalls.push(`tap ${x},${y}`),
       swipe: async () => void backendCalls.push('swipe'),
       pressButton: async (_u: string, button: string) => void backendCalls.push(`button ${button}`),
+      typeText: async (_u: string, text: string) => void backendCalls.push(`type ${text}`),
+      pressKey: async (_u: string, key: string) => void backendCalls.push(`key ${key}`),
     }),
     setLiveOrientation: (_u: string, o: string) => {
       backendCalls.push(`live ${o}`);
@@ -110,6 +114,7 @@ const touch = (ws: WebSocket, phase: string, x: number, y: number) =>
   ws.send(JSON.stringify({ type: 'touch', phase, x, y, expectedUdid: UDID, seq: 1 }));
 const press = (ws: WebSocket, button: string) =>
   ws.send(JSON.stringify({ type: 'button', button, expectedUdid: UDID, seq: 2 }));
+const send = (ws: WebSocket, message: object) => ws.send(JSON.stringify({ ...message, expectedUdid: UDID, seq: 3 }));
 
 describe('SimulatorWsHub with the in-simulator touch helper', () => {
   let hub: SimulatorWsHub | null = null;
@@ -221,28 +226,62 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls).toEqual([]);
   });
 
-  it('presses Home through the helper and leaves other buttons to AXe', async () => {
+  it('presses Home, Lock and Siri through the helper, holding Siri as on a device', async () => {
     const made = setup(true);
     hub = made.hub;
     await hub.start();
     const ws = await connect(hub);
     press(ws, 'home');
+    await tick(120);
     press(ws, 'lock');
-    await tick();
-    expect(made.helperCalls).toEqual(['home']);
-    expect(made.backendCalls).toEqual(['button lock']);
+    await tick(120);
+    press(ws, 'siri');
+    await tick(1100);
+    expect(made.helperCalls).toEqual(['button home 50', 'button lock 50', 'button siri 1000']);
+    expect(made.backendCalls).toEqual([]);
     ws.close();
   });
 
-  it('presses Home through AXe while the helper has no button service yet', async () => {
+  it('presses buttons through the driver while the helper has no button service', async () => {
     const made = setup(true, false);
     hub = made.hub;
     await hub.start();
     const ws = await connect(hub);
     press(ws, 'home');
-    await tick();
+    await tick(2300);  // the helper gets a moment to open its input session first
     expect(made.helperCalls).toEqual([]);
     expect(made.backendCalls).toEqual(['button home']);
+    ws.close();
+  }, 5000);
+
+  it('types text as key presses, with Shift around capitals and symbols', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    send(ws, { type: 'type', text: 'aB!' });
+    await tick(200);
+    send(ws, { type: 'key', key: 'Enter' });
+    await tick(120);
+    expect(made.helperCalls).toEqual([
+      'key 4 down', 'key 4 up',
+      'key 225 down', 'key 5 down', 'key 5 up', 'key 225 up',
+      'key 225 down', 'key 30 down', 'key 30 up', 'key 225 up',
+      'key 40 down', 'key 40 up',
+    ]);
+    expect(made.backendCalls).toEqual([]);
+    ws.close();
+  });
+
+  it('leaves text the US layout cannot type to the driver', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    send(ws, { type: 'type', text: '你好' });
+    await tick(100);
+    expect(made.helperCalls).toEqual([]);
+    expect(made.backendCalls).toEqual(['type 你好']);
     ws.close();
   });
 

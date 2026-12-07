@@ -6,39 +6,8 @@ import type {
   Orientation,
 } from '../shared/types.js';
 import { AxeSessionPool, formatAxeError } from './axe-session.js';
+import { resolveHidKey } from './hid-keys.js';
 import { SimctlBackend } from './simctl-backend.js';
-
-const NAMED_KEY_TO_HID: Record<string, number> = {
-  enter: 40,
-  return: 40,
-  escape: 41,
-  esc: 41,
-  backspace: 42,
-  tab: 43,
-  space: 44,
-  delete: 76,
-  arrowright: 79,
-  right: 79,
-  arrowleft: 80,
-  left: 80,
-  arrowdown: 81,
-  down: 81,
-  arrowup: 82,
-  up: 82,
-};
-
-export function resolveAxeHidKeyCode(key: string): number {
-  const trimmed = key.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const code = Number(trimmed);
-    if (code >= 0 && code <= 255) return code;
-  }
-  const mapped = NAMED_KEY_TO_HID[trimmed.toLowerCase()];
-  if (mapped !== undefined) return mapped;
-  throw new Error(
-    `Unsupported key "${key}" for AXe. Supported names: Enter, Return, Backspace, Tab, Escape, Space, Delete, ArrowUp/Down/Left/Right, or an integer HID usage code (0-255).`,
-  );
-}
 
 function shellSingleQuote(text: string): string {
   return `'${text.replace(/'/g, "'\\''")}'`;
@@ -330,7 +299,7 @@ export class AxeBackend extends SimctlBackend {
   }
 
   override async pressKey(udid: string, key: string): Promise<void> {
-    const hidCode = resolveAxeHidKeyCode(key);
+    const hidCode = resolveHidKey(key);
     await this.pool.send(udid, `key ${hidCode}`);
   }
 

@@ -1,16 +1,17 @@
-// sim-input: delivers touches, the Home button and rotation to a booted iOS Simulator from inside it.
+// sim-input: delivers touches, keys, hardware buttons and rotation to a booted iOS Simulator from inside it.
 //
 // Built for the iOS Simulator and started with `xcrun simctl spawn <udid> <path>/sim-input`. Simulator programs
 // carry their entitlements in a __TEXT,__entitlements section; this one embeds the HID client entitlements
 // (entitlements.plist) that allow it to dispatch events into the simulator's HID event system.
 //
-// Touches are dispatched through an admin HID event system client and attributed to the main display's
-// "CoreDevice touchscreen" service, which the simulator's dtuhidd creates once a CoreDevice input client (for
-// example AXe's input broker) has used it: the system delivers touches only from a touchscreen it trusts. Each
-// touch has the same structure dtuhidd sends: a finger collection event with one finger contact.
-//
-// The Home button works the same way: a consumer-page Menu key (page 0x0C, usage 0x40) pressed and released,
-// attributed to the simulator's "CoreDevice mainScreenButtons" service.
+// Events are dispatched through an admin HID event system client and attributed to the simulator's
+// "CoreDevice" services (a touchscreen per display, a keyboard, and the main screen's buttons): the system
+// accepts input only from services it trusts. The simulator's dtuhidd (an on-demand launchd daemon) creates those
+// services for each client session on its com.apple.coredevice.feature.remote.hid.digitizer service and removes
+// them when the session ends, so this program keeps a session open for as long as it runs; no other input
+// tool is needed. Each touch has the structure dtuhidd sends: a finger collection event with one finger contact.
+// Keys are keyboard-page (0x07) events from the keyboard service; Home, Lock and Siri are consumer-page (0x0C)
+// keys (Menu 0x40, Power 0x30, Voice Command 0xCF) from the buttons service.
 //
 // Rotation sets the simulated device orientation with BackBoardServices'
 // BKSHIDServicesSetDeviceOrientationForAutomation (allowed by the com.apple.backboardd.setDeviceOrientation
@@ -21,10 +22,13 @@
 // whatever the orientation.
 //
 // stdin:  one command per line: "down x y", "move x y", "up x y", with x and y normalized to 0..1 in the main
-//         display's portrait coordinates; "button home"; or "orient N" with N a UIDeviceOrientation
-//         (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits when stdin closes.
-// stdout: "touchscreen yes|no" and "buttons yes|no" at start and whenever they change (re-checked every
-//         second), so the caller knows whether to send input here or use another input path; and
+//         display's portrait coordinates; "key U D" with U a keyboard-page HID usage and D 1 for down or 0 for
+//         up (sent at least 8 ms apart, in order); "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
+//         Siri answers a press of about a second, as on a device); or "orient N" with N a
+//         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits
+//         when stdin closes.
+// stdout: "touchscreen yes|no", "keyboard yes|no" and "buttons yes|no" at start and whenever they change
+//         (re-checked every second), so the caller knows whether to send input here or use another path; and
 //         "device N" with N the UIDeviceOrientation and "orientation N" with N the UIInterfaceOrientation of
 //         the app on screen, at start and whenever they change. Both use UIKit's numbering: 1 portrait,
 //         2 upside down, 3 landscape with the top of the device on the left, 4 with the top on the right.
@@ -33,6 +37,8 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <unistd.h>
+#include <xpc/xpc.h>
 
 #define MSG(ret, ...) ((ret(*)(__VA_ARGS__))objc_msgSend)
 
@@ -67,7 +73,32 @@ static id monitor;
 static NSString *mainDisplay;
 static uint64_t touchscreen;  // sender ID of the main display's CoreDevice touchscreen, 0 if none
 static uint64_t buttons;      // sender ID of the CoreDevice mainScreenButtons service, 0 if none
-static int reportedTouchscreen = -1, reportedButtons = -1;
+static uint64_t keyboard;     // sender ID of the CoreDevice keyboard service, 0 if none
+static int reportedTouchscreen = -1, reportedButtons = -1, reportedKeyboard = -1;
+
+// --- the dtuhidd session that keeps the CoreDevice services alive ---
+
+static const char *kSessionService = "com.apple.coredevice.feature.remote.hid.digitizer";
+static xpc_connection_t (*CreateMachService)(const char *, dispatch_queue_t, uint64_t);  // unavailable in iOS headers
+static xpc_connection_t session;
+
+static void openSession(void) {
+  if (!CreateMachService) return;
+  xpc_connection_t connection = CreateMachService(kSessionService, dispatch_get_main_queue(), 0);
+  session = connection;
+  xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
+    if (connection != session || xpc_get_type(event) != XPC_TYPE_ERROR) return;
+    if (event == XPC_ERROR_CONNECTION_INTERRUPTED) {
+      // dtuhidd exited (it is launched on demand); a message reconnects and starts a new session.
+      xpc_connection_send_message(connection, xpc_dictionary_create(NULL, NULL, 0));
+    } else {
+      session = NULL;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ openSession(); });
+    }
+  });
+  xpc_connection_resume(connection);
+  xpc_connection_send_message(connection, xpc_dictionary_create(NULL, NULL, 0));  // the first message starts the session
+}
 static void (*SetDeviceOrientation)(int);  // NULL if BackBoardServices lacks it
 static id orientationObserver;             // FBSOrientationObserver, nil if unavailable
 static long long reportedOrientation = -1, reportedDeviceOrientation = -1;
@@ -99,41 +130,51 @@ static void pollDeviceOrientation(void) {
 @end
 static SimInputAccelerometerDelegate *accelerometerDelegate;
 
+static void report(const char *name, uint64_t sender, int *reported) {
+  int now = sender ? 1 : 0;
+  if (now == *reported) return;
+  *reported = now;
+  printf("%s %s\n", name, now ? "yes" : "no");
+}
+
+// Several sessions (this one, other input tools) can each have a set of services; the oldest is kept, since
+// this program's own session lasts while short-lived ones come and go.
 static void refreshServices(void) {
-  uint64_t foundTouchscreen = 0, foundButtons = 0;
+  uint64_t foundTouchscreen = 0, foundButtons = 0, foundKeyboard = 0;
   NSString *wantedTouchscreen = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", mainDisplay];
   for (id service in MSG(id, id, SEL)(monitor, NSSelectorFromString(@"services"))) {
     NSString *product = [MSG(id, id, SEL, id)(service, NSSelectorFromString(@"propertyForKey:"), @"Product") description];
     uint64_t sid = MSG(unsigned long long, id, SEL)(service, NSSelectorFromString(@"serviceID"));
-    // The newest one if dtuhidd registered several.
-    if ([product isEqualToString:wantedTouchscreen] && sid > foundTouchscreen) foundTouchscreen = sid;
-    if ([product isEqualToString:@"CoreDevice mainScreenButtons"] && sid > foundButtons) foundButtons = sid;
+    uint64_t *slot = [product isEqualToString:wantedTouchscreen] ? &foundTouchscreen
+                     : [product isEqualToString:@"CoreDevice mainScreenButtons"] ? &foundButtons
+                     : [product isEqualToString:@"CoreDevice keyboard"] ? &foundKeyboard : NULL;
+    if (slot && (*slot == 0 || sid < *slot)) *slot = sid;
   }
   touchscreen = foundTouchscreen;
   buttons = foundButtons;
-  int nowTouchscreen = touchscreen ? 1 : 0, nowButtons = buttons ? 1 : 0;
-  if (nowTouchscreen != reportedTouchscreen) {
-    reportedTouchscreen = nowTouchscreen;
-    printf("touchscreen %s\n", nowTouchscreen ? "yes" : "no");
-  }
-  if (nowButtons != reportedButtons) {
-    reportedButtons = nowButtons;
-    printf("buttons %s\n", nowButtons ? "yes" : "no");
-  }
+  keyboard = foundKeyboard;
+  report("touchscreen", touchscreen, &reportedTouchscreen);
+  report("keyboard", keyboard, &reportedKeyboard);
+  report("buttons", buttons, &reportedButtons);
 }
 
-static void dispatchKey(uint32_t page, uint32_t usage, BOOL down) {
-  IOHIDEventRef key = CreateKeyboard(kCFAllocatorDefault, mach_absolute_time(), page, usage, down, 0);
-  SetSenderID(key, buttons);
+// options: kIOHIDEventOptionIsBuiltIn (0x10) marks the main screen's buttons as built in, as dtuhidd does;
+// Siri ignores a button press without it.
+static void dispatchKey(uint64_t sender, uint32_t page, uint32_t usage, BOOL down, uint32_t options) {
+  if (!sender) return;
+  IOHIDEventRef key = CreateKeyboard(kCFAllocatorDefault, mach_absolute_time(), page, usage, down, options);
+  SetSenderID(key, sender);
   ClientDispatch(dispatcher, key);
   CFRelease(key);
 }
 
-static void pressButton(uint32_t page, uint32_t usage) {
-  if (!buttons) refreshServices();
-  if (!buttons) return;
-  dispatchKey(page, usage, YES);
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ dispatchKey(page, usage, NO); });
+static void pressButton(uint32_t usage, unsigned holdMs) {
+  refreshServices();
+  uint64_t sender = buttons;
+  dispatchKey(sender, 0x0C, usage, YES, 0x10);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)holdMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    dispatchKey(sender, 0x0C, usage, NO, 0x10);
+  });
 }
 
 static void sendTouch(double x, double y, uint32_t mask, BOOL touching) {
@@ -164,6 +205,7 @@ int main(int argc, char **argv) {
     dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
     CreateFinger = dlsym(iokit, "IOHIDEventCreateDigitizerFingerEvent");
     CreateKeyboard = dlsym(iokit, "IOHIDEventCreateKeyboardEvent");
+    CreateMachService = dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
     AppendEvent = dlsym(iokit, "IOHIDEventAppendEvent");
     SetInteger = dlsym(iokit, "IOHIDEventSetIntegerValue");
     SetFloat = dlsym(iokit, "IOHIDEventSetFloatValue");
@@ -181,13 +223,11 @@ int main(int argc, char **argv) {
       fprintf(stderr, "sim-input: could not open the HID event system or find the main display\n");
       return 1;
     }
-    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"), @[
-      @{ @"PrimaryUsagePage" : @0x0D, @"PrimaryUsage" : @0x04 },  // touchscreens
-      @{ @"PrimaryUsagePage" : @0x0B, @"PrimaryUsage" : @0x01 },  // the hardware-button service
-    ]);
+    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"), @{ @"Transport" : @"CoreDevice" });
     MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setEventHandler:"), ^(id service, id event) {});
     MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setDispatchQueue:"), dispatch_get_main_queue());
     MSG(void, id, SEL)(monitor, NSSelectorFromString(@"activate"));
+    openSession();
     refreshServices();
     dispatcher = ClientCreate(kCFAllocatorDefault, 0 /* admin */, NULL);
     if (!dispatcher) {
@@ -231,8 +271,21 @@ int main(int argc, char **argv) {
           }
           continue;
         }
-        if (strncmp(line, "button home", 11) == 0) {
-          dispatch_async(dispatch_get_main_queue(), ^{ pressButton(0x0C, 0x40); });  // consumer page, Menu
+        unsigned usage, down;
+        if (sscanf(line, "key %u %u", &usage, &down) == 2) {
+          dispatch_sync(dispatch_get_main_queue(), ^{
+            if (!keyboard) refreshServices();
+            dispatchKey(keyboard, 0x07, usage, down != 0, 0);
+          });
+          usleep(8000);  // keep keys apart, as a keyboard does
+          continue;
+        }
+        char button[16];
+        unsigned holdMs = 50;
+        if (sscanf(line, "button %15s %u", button, &holdMs) >= 1) {
+          uint32_t buttonUsage = !strcmp(button, "home") ? 0x40 : !strcmp(button, "lock") ? 0x30 : !strcmp(button, "siri") ? 0xCF : 0;
+          unsigned hold = MIN(holdMs, 10000u);
+          if (buttonUsage) dispatch_async(dispatch_get_main_queue(), ^{ pressButton(buttonUsage, hold); });
           continue;
         }
         char command[8];
@@ -243,7 +296,7 @@ int main(int argc, char **argv) {
         int kind = !strcmp(command, "down") ? 1 : !strcmp(command, "move") ? 2 : !strcmp(command, "up") ? 3 : 0;
         dispatch_async(dispatch_get_main_queue(), ^{
           if (kind == 1) {
-            if (!touchscreen) refreshServices();
+            refreshServices();  // a session's services can go away; take the current ones for each gesture
             sendTouch(x, y, kEventRange | kEventTouch, YES);
           } else if (kind == 2) {
             sendTouch(x, y, kEventPosition, YES);

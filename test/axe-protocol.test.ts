@@ -1,3 +1,4 @@
+import { resolveHidKey } from '../src/driver/hid-keys.js';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
@@ -5,7 +6,6 @@ import { formatAxTree } from '../src/shared/ax-format.js';
 import {
   buildAxeTypeCommands,
   extractAxeUiTree,
-  resolveAxeHidKeyCode,
 } from '../src/driver/axe-backend.js';
 import { AxeDeviceSession, formatAxeError, type SpawnAxeFn } from '../src/driver/axe-session.js';
 
@@ -149,12 +149,12 @@ describe('AXe v2.2.0 protocol helpers', () => {
   });
 
   it('maps named keys to integer USB HID usage codes', () => {
-    expect(resolveAxeHidKeyCode('Enter')).toBe(40);
-    expect(resolveAxeHidKeyCode('Backspace')).toBe(42);
-    expect(resolveAxeHidKeyCode('Tab')).toBe(43);
-    expect(resolveAxeHidKeyCode('Escape')).toBe(41);
-    expect(resolveAxeHidKeyCode('44')).toBe(44);
-    expect(() => resolveAxeHidKeyCode('F25Unknown')).toThrow(/Unsupported key/);
+    expect(resolveHidKey('Enter')).toBe(40);
+    expect(resolveHidKey('Backspace')).toBe(42);
+    expect(resolveHidKey('Tab')).toBe(43);
+    expect(resolveHidKey('Escape')).toBe(41);
+    expect(resolveHidKey('44')).toBe(44);
+    expect(() => resolveHidKey('F25Unknown')).toThrow(/Unsupported key/);
   });
 
   it('uses -- terminator for option-looking text and preserves newlines/tabs/quotes', () => {
