@@ -33292,7 +33292,7 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
     async readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
       const reply = await request("tree", "", timeoutMs);
       if (!reply.tree) throw new SimAxError("sim-ax sent no tree", false);
-      return toAxNode(reply.tree);
+      return { root: toAxNode(reply.tree), process: typeof reply.process === "string" ? reply.process : null };
     },
     async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS, inner = false) {
       const reply = await request("shot", `${Math.round(turn)}${inner ? " inner" : ""}`, timeoutMs);
@@ -35437,23 +35437,27 @@ var BackendManager = class {
    * its accessibility support gets a moment to finish.
    */
   async describeUi(udid) {
+    return (await this.readUi(udid)).root;
+  }
+  async readUi(udid) {
     const reader = this.treeReaderFor(udid);
     const driverCanRead = this.activeBackend.capabilities.accessibilityTree;
-    if (!reader) return this.activeBackend.describeUi(udid);
+    const fromDriver = async () => ({ root: await this.activeBackend.describeUi(udid), process: null });
+    if (!reader) return fromDriver();
     try {
       const settingOn = this.appAccessibilityWaker ? await this.appAccessibilityWaker(udid).catch(() => false) : false;
       const deadline = Date.now() + TREE_RETRY_MS;
-      let tree;
+      let read;
       for (; ; ) {
         try {
-          tree = await reader.readTree();
-          if (!settingOn || !isUnloadedApp(tree) || Date.now() >= deadline) break;
+          read = await reader.readTree();
+          if (!settingOn || !isUnloadedApp(read.root) || Date.now() >= deadline) break;
         } catch (err) {
           if (!(err instanceof SimAxError && err.retry) || Date.now() >= deadline) throw err;
         }
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      if (!isUnloadedApp(tree)) return this.uprightTree(udid, tree);
+      if (!isUnloadedApp(read.root)) return { root: this.uprightTree(udid, read), process: read.process };
       if (!driverCanRead) {
         throw new Error(
           "The app in front has not made its accessibility elements available yet. Try again in a moment; if it persists, relaunch the app."
@@ -35462,40 +35466,43 @@ var BackendManager = class {
     } catch (err) {
       if (!driverCanRead) throw err;
     }
-    return this.activeBackend.describeUi(udid);
+    return fromDriver();
   }
   /**
-   * On an open foldable's inner screen, an app reports its elements in the upright screen and its root in the panel's
-   * portrait size, while SpringBoard (home screen, lock screen) measures against the cover screen: its root has the
-   * cover's size and its elements are in the inner panel's portrait coordinates. This turns SpringBoard's elements
-   * upright and gives either root the upright screen's size, the space taps, swipes and screenshots use.
+   * SpringBoard reports its elements in the panel's portrait coordinates whatever the interface orientation (seen on
+   * an iPad's home screen in landscape and on an open foldable's inner screen), while apps report theirs in the
+   * upright screen. This turns SpringBoard's elements upright. An open foldable's root also keeps the panel's or the
+   * cover screen's size, so it gets the upright screen's size: the space taps, swipes and screenshots use.
    */
-  uprightTree(udid, tree) {
+  uprightTree(udid, { root, process: process3 }) {
     const device = this.devicesCache.find((d2) => d2.udid === udid);
-    if (!device || this.foldDisplay(udid) !== "inner") return tree;
+    if (!device) return root;
     const orientation = this.liveOrientations.get(udid) ?? null;
-    const panel = { width: device.screenPoints.width, height: device.screenPoints.height };
-    const upright = isLandscape(orientation) ? { width: panel.height, height: panel.width } : panel;
-    const rootOnPanel = Math.abs(tree.frame.width - panel.width) <= 1 && Math.abs(tree.frame.height - panel.height) <= 1;
-    const turn = (node2) => ({
+    const turn = process3 === "SpringBoard" && orientation !== null && orientation !== 1;
+    if (!turn && this.foldDisplay(udid) !== "inner") return root;
+    const short = Math.min(device.screenPoints.width, device.screenPoints.height);
+    const long = Math.max(device.screenPoints.width, device.screenPoints.height);
+    const panel = { width: short, height: long };
+    const upright = isLandscape(orientation) ? { width: long, height: short } : panel;
+    const turned = (node2) => ({
       ...node2,
       frame: fromPanelRect(node2.frame, orientation, panel),
-      children: node2.children?.map(turn)
+      children: node2.children?.map(turned)
     });
-    const children = rootOnPanel ? tree.children : tree.children?.map(turn);
-    return { ...tree, frame: { x: 0, y: 0, ...upright }, children };
+    return { ...root, frame: { x: 0, y: 0, ...upright }, children: turn ? root.children?.map(turned) : root.children };
   }
   /**
    * For a few seconds after a foldable closes, SpringBoard lists the inner screen's home screen next to the cover's,
-   * so a label could resolve to an element that is not on screen. Waits, up to timeoutMs, until the system UI's tree
-   * (a root without an app name) has no element entirely outside the screen; an app's tree is used as it is.
+   * so a label could resolve to an element that is not on screen. Waits, up to timeoutMs, until SpringBoard's tree
+   * has no element entirely outside the screen; an app's tree is used as it is.
    */
   async waitForSettledTree(udid, timeoutMs = SETTLE_TREE_MS) {
     const deadline = Date.now() + timeoutMs;
     for (; ; ) {
-      const tree = await this.describeUi(udid).catch(() => null);
+      const read = await this.readUi(udid).catch(() => null);
       const device = this.devicesCache.find((d2) => d2.udid === udid);
-      if (!tree || !device || tree.label) return;
+      if (!read || !device || read.process !== "SpringBoard") return;
+      const tree = read.root;
       const short = Math.min(device.screenPoints.width, device.screenPoints.height);
       const long = Math.max(device.screenPoints.width, device.screenPoints.height);
       const screen = device.orientation === "landscape" ? { width: long, height: short } : { width: short, height: long };

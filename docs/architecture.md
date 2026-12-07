@@ -66,6 +66,8 @@ The screen buffer keeps the panel's portrait layout in every orientation; an app
 
 The tree holds what VoiceOver reaches (buttons, text, fields, images, each with its label, identifier, value and frame in the app's upright screen points) directly under the application element; AXe's tree also includes the layout containers between them. While a system alert is in front, the tree is the alert's, as VoiceOver would present it.
 
+Apps report their frames in the upright screen, but SpringBoard reports its elements in the panel's portrait coordinates whatever the interface orientation, as on an iPad's home screen in landscape. `sim-ax` names the process in front with each tree, and the server turns SpringBoard's elements upright with the interface orientation `sim-input` reports.
+
 An iOS app loads its accessibility support only while the system's application accessibility setting is on, as it is under VoiceOver, Accessibility Inspector or UI tests; an app started while the setting is off answers with an empty element. Before reading a tree, the server asks `sim-input` to turn the setting on (`_AXSApplicationAccessibilitySetEnabled` in the simulator's libAccessibility) and gives an app that is still loading a moment. `sim-input` turns the setting off again when it stops; apps keep what they loaded.
 
 The pane's inspector, `sim_inspect` and taps by label or identifier read the tree this way. AXe is used when the helper cannot run or does not answer. Right after a simulator boots, no app is in front for several seconds; a read keeps trying for up to 5 s.
@@ -86,7 +88,7 @@ The iPhone Duo has two displays of the main class: a cover screen (466×678 pt),
 - **Reading the hinge**: CoreMotion's hinge relay service (`CoreMotion_DeviceStateRelay_Crane`) reports the angle as hinge events. `sim-input` reads the latest one when it starts and follows them after that, and reports the display in use: the cover screen up to 90°, the inner screen beyond.
 - **Video, screenshots and touches** follow that display: `sim-stream` and `sim-ax` pick the screen buffer by size (the cover's is the model's main screen size), the server restarts the video when the display changes, and `sim-input` touches through the touchscreen of the display in use.
 - **Orientation**: the open device reports no device orientation of its own, so the pane turns the whole device the way the inner screen's content is turned. The frame artwork belongs to the cover screen, so the open device is drawn with a plain frame.
-- **Element tree**: on the inner screen an app reports its elements in the upright screen, but SpringBoard's home screen measures against the cover screen and reports its elements in the inner panel's portrait coordinates; the server turns those upright. For about three seconds after a fold, SpringBoard lists the home screen it left next to the new one; the agent's fold waits, up to 5 s, until it drops it.
+- **Element tree**: on the inner screen SpringBoard's elements come in the inner panel's portrait coordinates and are turned upright as on an iPad (see Element tree), and the tree's root, which keeps the cover screen's or the panel's size, gets the upright screen's size. For about three seconds after a fold, SpringBoard lists the home screen it left next to the new one; the agent's fold waits, up to 5 s, until it drops it.
 
 ## Console logs
 

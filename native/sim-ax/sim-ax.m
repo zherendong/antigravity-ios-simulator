@@ -34,8 +34,9 @@
 //
 // stdout: one JSON object per line.
 //   First {"ready":true}, or {"ready":false,"error":"..."} followed by exit code 1.
-//   Then one reply per request: {"id":N,"ok":true,"tree":NODE,"truncated":BOOL,"ms":N}
+//   Then one reply per request: {"id":N,"ok":true,"tree":NODE,"process":"...","truncated":BOOL,"ms":N}
 //                            or {"id":N,"ok":false,"error":"...","retry":BOOL}
+//   process names the process in front (SpringBoard for the home screen); it is left out when unknown.
 //   retry marks a failure that usually passes within seconds (no app in front yet, as right after a boot, or the
 //   simulator not answering in time).
 //   NODE is {"type","label","identifier","value","enabled","frame":{"x","y","width","height"},"children":[NODE]};
@@ -55,6 +56,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
+#include <libproc.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -199,6 +201,13 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth, 
     return @{@"id": requestId, @"ok": @NO, @"error": reason, @"retry": @YES};
   }
   MSG(void, id, SEL, id)(app, NSSelectorFromString(@"setBridgeDelegateToken:"), bridgeToken);
+  // The process in front, by name (simulator processes run on the Mac): SpringBoard reports its elements differently.
+  NSString *process = nil;
+  if ([app respondsToSelector:NSSelectorFromString(@"pid")]) {
+    char name[2 * MAXCOMLEN + 1] = {0};
+    int pid = MSG(int, id, SEL)(app, NSSelectorFromString(@"pid"));
+    if (pid > 0 && proc_name(pid, name, sizeof(name)) > 0) process = @(name);
+  }
   id root = MSG(id, id, SEL, id)(translator, NSSelectorFromString(@"macPlatformElementFromTranslation:"), app);
   if (!root) return @{@"id": requestId, @"ok": @NO, @"error": @"The app in front has no accessibility element."};
   int count = 0;
@@ -207,8 +216,10 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth, 
   if (requestTimedOut && count <= 1) {
     return @{@"id": requestId, @"ok": @NO, @"error": @"The simulator did not answer the accessibility request in time.", @"retry": @YES};
   }
-  return @{@"id": requestId, @"ok": @YES, @"tree": tree, @"truncated": @(truncated),
-           @"ms": @((int)lround(-[start timeIntervalSinceNow] * 1000))};
+  NSMutableDictionary *reply = [@{@"id": requestId, @"ok": @YES, @"tree": tree, @"truncated": @(truncated),
+                                  @"ms": @((int)lround(-[start timeIntervalSinceNow] * 1000))} mutableCopy];
+  if (process) reply[@"process"] = process;
+  return reply;
 }
 
 // The main display's screen buffer, chosen as sim-stream chooses it: of the main-class displays (a foldable such as

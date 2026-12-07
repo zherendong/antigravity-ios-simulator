@@ -40,13 +40,19 @@ export function parseDeviceTypes(output: string): Map<string, DeviceTypeScreen> 
   return types;
 }
 
+/** An element tree as the helper read it, with the name of the process in front (for example SpringBoard). */
+export interface SimAxTree {
+  root: AxNode;
+  process: string | null;
+}
+
 /** A running `native/sim-ax` for one simulator (see the protocol comment in sim-ax.m). */
 export interface SimAxSession {
   readonly udid: string;
   /** True once the helper has exited; a new session is needed. */
   readonly ended: boolean;
   /** The element tree of the app in front. Rejects when the helper fails or does not answer within timeoutMs. */
-  readTree(timeoutMs?: number): Promise<AxNode>;
+  readTree(timeoutMs?: number): Promise<SimAxTree>;
   /**
    * A JPEG of the main screen, turned clockwise by `turn` degrees (the screen buffer keeps the panel's portrait
    * layout; the caller passes the turn that makes it upright for the app).
@@ -200,7 +206,7 @@ export function startSimAx(
     async readTree(timeoutMs = SIM_AX_TIMEOUT_MS) {
       const reply = await request('tree', '', timeoutMs);
       if (!reply.tree) throw new SimAxError('sim-ax sent no tree', false);
-      return toAxNode(reply.tree);
+      return { root: toAxNode(reply.tree), process: typeof reply.process === 'string' ? reply.process : null };
     },
     async screenshot(turn, timeoutMs = SIM_AX_TIMEOUT_MS, inner = false) {
       const reply = await request('shot', `${Math.round(turn)}${inner ? ' inner' : ''}`, timeoutMs);

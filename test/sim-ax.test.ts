@@ -24,6 +24,7 @@ const { isUnloadedApp, parseDeviceTypes, SimAxError, startSimAx, toAxNode } = aw
 const { BackendManager } = await import('../src/driver/manager.js');
 const { SimctlBackend } = await import('../src/driver/simctl-backend.js');
 type SimAxSession = import('../src/driver/sim-ax.js').SimAxSession;
+type SimAxTree = import('../src/driver/sim-ax.js').SimAxTree;
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-sim-ax.mjs');
 const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
@@ -103,9 +104,10 @@ describe('startSimAx', () => {
   it('answers each request with its own tree', async () => {
     session = startSimAx(FAKE, UDID, null);
     const [first, second] = await Promise.all([session.readTree(), session.readTree()]);
-    expect(first.label).toBe(UDID);
-    expect(first.children?.[0]).toMatchObject({ type: 'Button', label: 'read 1', identifier: 'b', enabled: false, frame: { x: 10, y: 20, width: 30, height: 40 } });
-    expect(second.children?.[0].label).toBe('read 2');
+    expect(first.process).toBe('FakeApp');
+    expect(first.root.label).toBe(UDID);
+    expect(first.root.children?.[0]).toMatchObject({ type: 'Button', label: 'read 1', identifier: 'b', enabled: false, frame: { x: 10, y: 20, width: 30, height: 40 } });
+    expect(second.root.children?.[0].label).toBe('read 2');
   });
 
   it('returns screenshots with the turn it asked for', async () => {
@@ -143,11 +145,14 @@ describe('startSimAx', () => {
   });
 });
 
-/** A manager whose native tree reader returns the given trees (or errors) in turn, repeating the last one. */
+/**
+ * A manager whose native tree reader returns the given trees (or errors) in turn, repeating the last one. A bare
+ * tree is read from an app; SimAxTree replies name the process.
+ */
 class TestManager extends BackendManager {
   reads = 0;
   shots: number[] = [];
-  constructor(private readonly replies: Array<AxNode | Error>) {
+  constructor(private readonly replies: Array<AxNode | SimAxTree | Error>) {
     super(false);
     this.setNativeHelpers({ simStream: null, simInput: '/bin/sim-input', simAx: '/bin/sim-ax' });
   }
@@ -158,7 +163,7 @@ class TestManager extends BackendManager {
       readTree: async () => {
         const reply = this.replies[Math.min(this.reads++, this.replies.length - 1)];
         if (reply instanceof Error) throw reply;
-        return reply;
+        return 'root' in reply ? reply : { root: reply, process: 'App' };
       },
       screenshot: async (turn: number) => {
         this.shots.push(turn);
@@ -317,7 +322,7 @@ describe('BackendManager element tree', () => {
     ]);
     // As read on the open inner screen. The home screen: root in the cover screen's size, elements in panel coordinates.
     const icon = node('Button', { x: 346, y: 153, width: 87, height: 68 }, [], 'Settings');
-    const homeScreen = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [icon]);
+    const homeScreen = { root: node('Application', { x: 0, y: 0, width: 466, height: 678 }, [icon]), process: 'SpringBoard' };
     // An app: root in the inner panel's portrait size, elements already upright.
     const row = node('Button', { x: 340, y: 304, width: 527, height: 52 }, [], 'About');
     const app = node('Application', { x: 0, y: 0, width: 669, height: 951 }, [row], 'Settings');
@@ -332,7 +337,25 @@ describe('BackendManager element tree', () => {
     expect(settings.frame).toEqual({ x: 0, y: 0, width: 951, height: 669 });
     expect(settings.children?.[0].frame).toEqual(row.frame);
     manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 });
-    expect(await manager.describeUi(UDID)).toBe(homeScreen);
+    manager.setLiveOrientation(UDID, 1);
+    expect(await manager.describeUi(UDID)).toBe(homeScreen.root);
+  });
+
+  it("turns SpringBoard's elements upright on an iPad in landscape, and leaves an app's as they are", async () => {
+    env.current = readyEnv;
+    vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([
+      { udid: UDID, name: 'iPad mini', runtime: 'iOS 27.2', state: 'Booted', screenPoints: { width: 756, height: 1158, scale: 2 }, orientation: 'portrait' },
+    ]);
+    // As read on an iPad mini turned with the top of the device on the left: the dock sits at the panel's left edge.
+    const icon = node('Button', { x: 173, y: 193, width: 96, height: 72 }, [], 'Settings');
+    const homeScreen = { root: node('Application', { x: 0, y: 0, width: 1158, height: 756 }, [icon]), process: 'SpringBoard' };
+    const row = node('Button', { x: 16, y: 313, width: 288, height: 52 }, [], 'General');
+    const app = { root: node('Application', { x: 0, y: 0, width: 1158, height: 756 }, [row], 'Settings'), process: 'Preferences' };
+    const manager = new TestManager([homeScreen, app]);
+    await manager.refreshDevices();
+    manager.setLiveOrientation(UDID, 3);
+    expect((await manager.describeUi(UDID)).children?.[0].frame).toEqual({ x: 193, y: 487, width: 72, height: 96 });
+    expect(await manager.describeUi(UDID)).toBe(app.root);
   });
 
   it('waits after a fold until the home screen no longer lists the screen it left', async () => {
@@ -342,8 +365,8 @@ describe('BackendManager element tree', () => {
     ]);
     const cover = node('Button', { x: 287, y: 348, width: 68, height: 87 }, [], 'Settings');
     const left = node('Button', { x: 248, y: 720, width: 185, height: 162 }, [], 'Reminders');  // below the cover screen
-    const both = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [left, cover]);
-    const settled = node('Application', { x: 0, y: 0, width: 466, height: 678 }, [cover]);
+    const both = { root: node('Application', { x: 0, y: 0, width: 466, height: 678 }, [left, cover]), process: 'SpringBoard' };
+    const settled = { root: node('Application', { x: 0, y: 0, width: 466, height: 678 }, [cover]), process: 'SpringBoard' };
     const manager = new TestManager([both, both, settled]);
     await manager.refreshDevices();
     await manager.waitForSettledTree(UDID);

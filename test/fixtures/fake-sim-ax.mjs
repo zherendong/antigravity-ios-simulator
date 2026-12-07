@@ -31,6 +31,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     id: Number(id),
     ok: true,
     truncated: false,
+    process: 'FakeApp',
     tree: {
       type: 'Application',
       label: udid,
