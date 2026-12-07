@@ -171,6 +171,15 @@ describe('SimulatorWsHub live touch', () => {
     expect(calls).toEqual(['up C9']);
   });
 
+  it('announces live touch in its hello so panes can fall back to tap/swipe on older servers', async () => {
+    hub = makeHub({}).hub;
+    await hub.start();
+    const ws = new WebSocket(hub.getWsUrl()!);
+    const hello = await new Promise<any>((resolve) => ws.once('message', (d) => resolve(JSON.parse(String(d)))));
+    expect(hello).toMatchObject({ type: 'hello', features: { touch: true } });
+    ws.close();
+  });
+
   it('reads the AXe contact token and rejects unsafe values', () => {
     expect(extractTouchContact({ data: { result: { token: 'AF33F023-43F4-486D-B683-FB510488492F' } } })).toBe(
       'AF33F023-43F4-486D-B683-FB510488492F',

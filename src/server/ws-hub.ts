@@ -179,6 +179,8 @@ export class SimulatorWsHub {
         type: 'hello',
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getBackend().capabilities,
+        // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
+        features: { touch: true },
       }),
     );
 

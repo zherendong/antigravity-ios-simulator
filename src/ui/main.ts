@@ -303,6 +303,7 @@ function startTransport() {
   wsIntentionalClose = false;
   const wsGen = ++transportGen;
   try {
+    serverSupportsTouch = false;
     const sock = new WebSocket(h264Supported ? `${url}&video=h264` : url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
@@ -318,7 +319,9 @@ function startTransport() {
       if (typeof ev.data === 'string') {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'log' && msg.entry && msg.udid) {
+          if (msg.type === 'hello') {
+            serverSupportsTouch = msg.features?.touch === true;
+          } else if (msg.type === 'log' && msg.entry && msg.udid) {
             appendLog(String(msg.udid), msg.entry);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
             showToast(msg.error);
@@ -723,6 +726,8 @@ let activePointerId: number | null = null;
 let pointerDownPt: LogicalPoint | null = null;
 let pointerDownUdid: string | null = null;
 let pointerDownTs = 0;
+/** The connected server announced live touch in its hello; older servers only understand tap/swipe. */
+let serverSupportsTouch = false;
 /** A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release. */
 let liveTouch: { udid: string; last: LogicalPoint; latest: LogicalPoint | null; framePending: boolean } | null = null;
 
@@ -771,7 +776,7 @@ screenCanvas.addEventListener('pointerdown', (e) => {
   try { screenCanvas.setPointerCapture(e.pointerId); } catch {}
   // With the WebSocket open the finger goes down on the simulator right away; otherwise the gesture is
   // replayed as a tap or swipe on release through MCP.
-  if (sendTouch('down', pt, displayedFrameUdid)) {
+  if (serverSupportsTouch && sendTouch('down', pt, displayedFrameUdid)) {
     liveTouch = { udid: displayedFrameUdid, last: pt, latest: null, framePending: false };
   }
 });
