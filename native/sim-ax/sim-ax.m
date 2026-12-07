@@ -45,7 +45,8 @@
 //         JPEG of the main screen turned clockwise by degrees (0, 90, 180 or -90; the screen buffer keeps the
 //         panel's portrait layout, so the caller turns it upright for the app), answered with
 //         {"id":N,"ok":true,"image":BASE64,"mimeType":"image/jpeg","width":W,"height":H}. The helper exits when
-//         stdin closes, so it never outlives its parent.
+//         stdin closes, so it never outlives its parent. "shot <id> <degrees> inner" captures a foldable's inner
+//         screen instead of its cover screen.
 
 #import <AppKit/AppKit.h>
 #import <CoreImage/CoreImage.h>
@@ -184,14 +185,14 @@ static NSDictionary *describe(id element, int depth, int maxDepth, int *count, B
   return node;
 }
 
-static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth) {
+static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth, unsigned displayId) {
   NSString *state = textOf(attribute(device, NSSelectorFromString(@"stateString")));
   if (![state isEqualToString:@"Booted"]) {
     return @{@"id": requestId, @"ok": @NO, @"error": [NSString stringWithFormat:@"The simulator is not booted (state: %@).", state ?: @"unknown"]};
   }
   requestTimedOut = NO;
   NSDate *start = [NSDate date];
-  id app = MSG(id, id, SEL, unsigned, id)(translator, NSSelectorFromString(@"frontmostApplicationWithDisplayId:bridgeDelegateToken:"), 0, bridgeToken);
+  id app = MSG(id, id, SEL, unsigned, id)(translator, NSSelectorFromString(@"frontmostApplicationWithDisplayId:bridgeDelegateToken:"), displayId, bridgeToken);
   if (!app) {
     NSString *reason = requestTimedOut ? @"The simulator did not answer the accessibility request in time."
                                        : @"No app is in front on the simulator's screen yet (it may still be starting).";
@@ -212,7 +213,7 @@ static NSDictionary *readTree(id translator, NSNumber *requestId, int maxDepth) 
 
 // The main display's screen buffer, chosen as sim-stream chooses it: of the main-class displays (a foldable such as
 // the iPhone Duo has two), the one with the device type's main screen size.
-static IOSurfaceRef mainScreenSurface(void) {
+static IOSurfaceRef mainScreenSurface(BOOL inner) {
   CGSize mainSize = CGSizeZero;
   id type = attribute(device, NSSelectorFromString(@"deviceType"));
   if ([type respondsToSelector:NSSelectorFromString(@"mainScreenSize")]) mainSize = MSG(CGSize, id, SEL)(type, NSSelectorFromString(@"mainScreenSize"));
@@ -225,16 +226,17 @@ static IOSurfaceRef mainScreenSurface(void) {
     if (![state respondsToSelector:displayClass] || MSG(unsigned short, id, SEL)(state, displayClass) != 0) continue;
     IOSurfaceRef surface = (__bridge IOSurfaceRef)attribute(descriptor, NSSelectorFromString(@"framebufferSurface"));
     if (!surface) continue;
-    if (IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height) return surface;
+    BOOL isCover = IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height;
+    if (isCover != inner) return surface;  // a foldable's inner screen is the other main-class display
     if (!first) first = surface;
   }
   return first;
 }
 
-static NSDictionary *screenshot(NSNumber *requestId, int degrees) {
+static NSDictionary *screenshot(NSNumber *requestId, int degrees, BOOL inner) {
   static CIContext *context;
   if (!context) context = [CIContext contextWithOptions:@{kCIContextWorkingColorSpace: (__bridge id)CGColorSpaceCreateWithName(kCGColorSpaceSRGB)}];
-  IOSurfaceRef surface = mainScreenSurface();
+  IOSurfaceRef surface = mainScreenSurface(inner);
   if (!surface) return @{@"id": requestId, @"ok": @NO, @"error": @"The simulator has no main screen buffer (is it booted?)", @"retry": @YES};
   CIImage *image = [CIImage imageWithIOSurface:surface];
   // Turning the displayed picture clockwise by 90 is the "right" orientation, counter-clockwise the "left" one.
@@ -485,7 +487,7 @@ int main(int argc, char **argv) {
         NSString *request = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSArray<NSString *> *parts = [request componentsSeparatedByString:@" "];
         if (parts.count >= 2 && [parts[0] isEqualToString:@"shot"]) {
-          writeJson(screenshot(@(parts[1].longLongValue), parts.count > 2 ? parts[2].intValue : 0));
+          writeJson(screenshot(@(parts[1].longLongValue), parts.count > 2 ? parts[2].intValue : 0, parts.count > 3 && [parts[3] isEqualToString:@"inner"]));
           continue;
         }
         if (parts.count < 2 || ![parts[0] isEqualToString:@"tree"]) {
@@ -494,7 +496,7 @@ int main(int argc, char **argv) {
         }
         NSNumber *requestId = @(parts[1].longLongValue);
         int maxDepth = parts.count > 2 ? MAX(0, MIN(kDefaultMaxDepth, parts[2].intValue)) : kDefaultMaxDepth;
-        writeJson(readTree(translator, requestId, maxDepth));
+        writeJson(readTree(translator, requestId, maxDepth, parts.count > 3 ? (unsigned)parts[3].intValue : 0));
       }
     }
     free(line);

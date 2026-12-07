@@ -9,7 +9,7 @@
 // The framebuffer keeps the panel's portrait layout in every orientation (a landscape app draws its picture
 // sideways into it), so the stream size never changes on rotation; viewers turn the picture with the device.
 //
-// Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>]
+// Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>] [--display cover|inner]
 //
 // stdout: binary messages, each [1-byte type][4-byte big-endian payload length][payload]
 //   type 1  video config  UTF-8 JSON {"codec","width","height","description"}; description is the
@@ -183,8 +183,9 @@ static BOOL ensureSession(int32_t width, int32_t height) {
 
 // --- main -------------------------------------------------------------------------------------
 
-// The main display. A foldable (iPhone Duo) has two displays of the main class; the simulator's main screen is the
-// one with the device type's main screen size, which is also where sim-input sends touches.
+// The display to stream. A foldable (iPhone Duo) has two displays of the main class: its cover screen has the device
+// type's main screen size, and its inner screen is the other one (in use while it is open; see sim-input).
+static BOOL wantInner;
 static id findMainScreen(id device) {
   CGSize mainSize = {0, 0};
   id type = call0(device, @"deviceType");
@@ -198,7 +199,8 @@ static id findMainScreen(id device) {
     if (![state respondsToSelector:displayClass] || MSG(unsigned short, id, SEL)(state, displayClass) != 0) continue;
     IOSurfaceRef surface = (__bridge IOSurfaceRef)call0(descriptor, @"framebufferSurface");
     if (!surface) continue;
-    if (IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height) return descriptor;
+    BOOL isCover = IOSurfaceGetWidth(surface) == (size_t)mainSize.width && IOSurfaceGetHeight(surface) == (size_t)mainSize.height;
+    if (isCover != wantInner) return descriptor;
     if (!first) first = descriptor;
   }
   return first;
@@ -216,6 +218,7 @@ int main(int argc, char **argv) {
       else if ([flag isEqualToString:@"--scale"]) scale = MAX(0.1, MIN(1.0, value.doubleValue));
       else if ([flag isEqualToString:@"--kbps"]) kbps = MAX(250, MIN(50000, value.intValue));
       else if ([flag isEqualToString:@"--developer-dir"]) developerDir = value;
+      else if ([flag isEqualToString:@"--display"]) wantInner = [value isEqualToString:@"inner"];
       else fail([NSString stringWithFormat:@"Unknown option %@", flag]);
     }
     if (!udid) fail(@"Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>]");

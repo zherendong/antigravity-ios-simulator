@@ -39,19 +39,30 @@
 //         "button home|lock|siri [HOLD_MS]" (held 50 ms unless given;
 //         Siri answers a press of about a second, as on a device); or "orient N" with N a
 //         UIDeviceOrientation (1 portrait, 2 upside down, 3 landscape left, 4 landscape right); or
-//         "accessibility on"; or "down2 x1 y1 x2 y2", "move2 ...", "up2 ..." for two fingers at once (pinches and
-//         two-finger drags), in the same coordinates. The program exits when stdin closes or on SIGTERM.
+//         "accessibility on"; "down2 x1 y1 x2 y2", "move2 ...", "up2 ..." for two fingers at once (pinches and
+//         two-finger drags), in the same coordinates; or "hinge DEGREES [MS]" to fold a foldable to DEGREES (0 closed,
+//         180 open) over MS milliseconds (500 unless given). The program exits when stdin closes or on SIGTERM.
 // stdout: "touchscreen yes|no", "keyboard yes|no" and "buttons yes|no" at start and whenever they change
 //         (re-checked every second), so the caller knows whether to send input here or use another path; and
 //         "device N" with N the UIDeviceOrientation and "orientation N" with N the UIInterfaceOrientation of
 //         the app on screen, at start and whenever they change. Both use UIKit's numbering: 1 portrait,
 //         2 upside down, 3 landscape with the top of the device on the left, 4 with the top on the right.
 //         "accessibility yes|no" answers "accessibility on": whether the setting is now on.
+//         On a foldable (two built-in displays, such as the iPhone Duo): "fold yes|no" says whether the hinge can be
+//         moved from here; "hinge N" is CoreMotion's hinge angle in degrees as it changes; "display cover|inner WxH"
+//         names the display in use (its size in pixels), which touches go to.
+//
+// Folding sends the device-control message a hinge slider sends, {provider: com.apple.Virtualization.VirtualMachines,
+// type: range, value: degrees, source: hinge-slider-control}, serialized by IOKit, as a vendor-defined event
+// (page 0xFF61, usage 0x5B) from the session's "CoreDevice avpCustom" service. CoreMotion (locationd) takes it as
+// the hinge angle and SpringBoard moves its interface between the displays. The angle is read back from CoreMotion's
+// hinge service (CoreMotion_DeviceStateRelay_Crane): its latest event when the helper starts, then each change.
 
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <signal.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
@@ -91,6 +102,20 @@ static void (*ClientDispatch)(IOHIDEventSystemClientRef, IOHIDEventRef);
 static IOHIDEventSystemClientRef dispatcher;
 static id monitor;
 static NSString *mainDisplay;
+// Folding (a foldable such as the iPhone Duo; see the header). The inner display is a second built-in display; the
+// session's avpCustom service carries device controls; CoreMotion's "Crane" relay reports the hinge angle.
+static NSString *innerDisplay;
+static CGSize mainDisplayPixels, innerDisplayPixels;
+static uint64_t customService;
+static double hingeAngle = 0;     // degrees; read from CoreMotion when its hinge service appears
+static BOOL hingeKnown;
+static CFTypeRef (*CopyServiceEvent)(CFTypeRef, uint32_t, CFTypeRef, uint32_t);
+static double reportedHinge = -1;
+static BOOL innerActive;
+static int reportedFold = -1;
+static uint32_t (*IOHIDEventGetTypeFn)(IOHIDEventRef);
+static IOHIDEventRef (*CreateVendor)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, const uint8_t *, CFIndex, uint32_t);
+static CFDataRef (*SerializeCF)(CFTypeRef, CFOptionFlags);
 static uint64_t touchscreen;  // sender ID of the main display's CoreDevice touchscreen, 0 if none
 static uint64_t buttons;      // sender ID of the CoreDevice mainScreenButtons service, 0 if none
 static uint64_t keyboard;     // sender ID of the CoreDevice keyboard service, 0 if none
@@ -159,23 +184,82 @@ static void report(const char *name, uint64_t sender, int *reported) {
 
 // Several sessions (this one, other input tools) can each have a set of services; the oldest is kept, since
 // this program's own session lasts while short-lived ones come and go.
+static void hingeMoved(double degrees);
+
 static void refreshServices(void) {
-  uint64_t foundTouchscreen = 0, foundButtons = 0, foundKeyboard = 0;
-  NSString *wantedTouchscreen = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", mainDisplay];
+  uint64_t foundTouchscreen = 0, foundButtons = 0, foundKeyboard = 0, foundCustom = 0;
+  double knownAngle = -1;
+  // Touches go to the touchscreen of the display in use: a foldable's inner one while it is open.
+  NSString *wantedTouchscreen = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", innerActive && innerDisplay ? innerDisplay : mainDisplay];
   for (id service in MSG(id, id, SEL)(monitor, NSSelectorFromString(@"services"))) {
     NSString *product = [MSG(id, id, SEL, id)(service, NSSelectorFromString(@"propertyForKey:"), @"Product") description];
     uint64_t sid = MSG(unsigned long long, id, SEL)(service, NSSelectorFromString(@"serviceID"));
     uint64_t *slot = [product isEqualToString:wantedTouchscreen] ? &foundTouchscreen
                      : [product isEqualToString:@"CoreDevice mainScreenButtons"] ? &foundButtons
-                     : [product isEqualToString:@"CoreDevice keyboard"] ? &foundKeyboard : NULL;
+                     : [product isEqualToString:@"CoreDevice keyboard"] ? &foundKeyboard
+                     : [product isEqualToString:@"CoreDevice avpCustom"] ? &foundCustom : NULL;
+    // How far a foldable is open now: the latest event of CoreMotion's hinge service (until then, hinge events).
+    if (!hingeKnown && CopyServiceEvent && [product isEqualToString:@"CoreMotion_DeviceStateRelay_Crane"]) {
+      hingeKnown = YES;
+      CFTypeRef latest = CopyServiceEvent((__bridge CFTypeRef)service, 44, NULL, 0);
+      if (latest) {
+        knownAngle = MSG(double, id, SEL)((__bridge id)latest, NSSelectorFromString(@"hingeAngleAngleDegrees"));
+        CFRelease(latest);
+      }
+    }
     if (slot && (*slot == 0 || sid < *slot)) *slot = sid;
   }
   touchscreen = foundTouchscreen;
   buttons = foundButtons;
   keyboard = foundKeyboard;
+  customService = foundCustom;
   report("touchscreen", touchscreen, &reportedTouchscreen);
   report("keyboard", keyboard, &reportedKeyboard);
   report("buttons", buttons, &reportedButtons);
+  report("fold", innerDisplay && customService ? customService : 0, &reportedFold);
+  if (knownAngle >= 0) hingeMoved(knownAngle);
+}
+
+// The display in use follows the hinge: the inner one past 90 degrees (the endpoints, 0 and 180, are what the
+// fold commands set). Reported as "display cover|inner WIDTHxHEIGHT" in pixels.
+static void reportDisplay(BOOL force) {
+  BOOL inner = innerDisplay && hingeAngle > 90;
+  if (inner == innerActive && !force) return;
+  innerActive = inner;
+  refreshServices();
+  CGSize size = inner ? innerDisplayPixels : mainDisplayPixels;
+  printf("display %s %.0fx%.0f\n", inner ? "inner" : "cover", size.width, size.height);
+}
+
+static void hingeMoved(double degrees) {
+  hingeAngle = degrees;
+  if (fabs(degrees - reportedHinge) >= 1 || ((degrees == 0 || degrees == 180) && degrees != reportedHinge)) {
+    reportedHinge = degrees;
+    printf("hinge %.0f\n", degrees);
+  }
+  reportDisplay(NO);
+}
+
+// Sends the hinge to `target` degrees as a device-control message from the session's avpCustom service, the way a
+// hinge slider does: {provider: com.apple.Virtualization.VirtualMachines, type: range, value, source:
+// hinge-slider-control}, serialized by IOKit, in steps about 15 ms apart over `ms` milliseconds.
+static void sendHinge(double target, double ms) {
+  if (!customService || !CreateVendor || !SerializeCF) return;
+  double from = hingeAngle;
+  int steps = MAX(1, (int)(ms / 15));
+  for (int i = 1; i <= steps; i++) {
+    double value = from + (target - from) * i / steps;
+    NSDictionary *message = @{@"provider": @"com.apple.Virtualization.VirtualMachines", @"type": @"range", @"value": @(value),
+                              @"source": @"hinge-slider-control"};
+    CFDataRef data = SerializeCF((__bridge CFTypeRef)message, 1 /* binary */);
+    if (!data) return;
+    IOHIDEventRef event = CreateVendor(kCFAllocatorDefault, mach_absolute_time(), 0xFF61, 0x5B, 0, CFDataGetBytePtr(data), CFDataGetLength(data), 1 /* absolute */);
+    CFRelease(data);
+    SetSenderID(event, customService);
+    ClientDispatch(dispatcher, event);
+    CFRelease(event);
+    if (i < steps) usleep(15000);
+  }
 }
 
 // options: kIOHIDEventOptionIsBuiltIn (0x10) marks the main screen's buttons as built in, as dtuhidd does;
@@ -297,17 +381,38 @@ int main(int argc, char **argv) {
     }
     id display = MSG(id, Class, SEL)(NSClassFromString(@"CADisplay"), NSSelectorFromString(@"mainDisplay"));
     mainDisplay = [MSG(id, id, SEL)(display, NSSelectorFromString(@"uniqueId")) description];
+    mainDisplayPixels = MSG(CGRect, id, SEL)(display, NSSelectorFromString(@"bounds")).size;
+    // A foldable's inner screen: another built-in display (type 0) with a size, next to the main one.
+    for (id other in MSG(id, Class, SEL)(NSClassFromString(@"CADisplay"), NSSelectorFromString(@"displays"))) {
+      CGSize size = MSG(CGRect, id, SEL)(other, NSSelectorFromString(@"bounds")).size;
+      long long type = [other respondsToSelector:NSSelectorFromString(@"displayType")] ? MSG(long long, id, SEL)(other, NSSelectorFromString(@"displayType")) : -1;
+      if (other != display && type == 0 && size.width > 0 && size.height > 0) {
+        innerDisplay = [MSG(id, id, SEL)(other, NSSelectorFromString(@"uniqueId")) description];
+        innerDisplayPixels = size;
+      }
+    }
+    CreateVendor = dlsym(iokit, "IOHIDEventCreateVendorDefinedEvent");
+    IOHIDEventGetTypeFn = dlsym(iokit, "IOHIDEventGetType");
+    CopyServiceEvent = dlsym(iokit, "IOHIDServiceClientCopyEvent");
+    SerializeCF = dlsym(iokit, "IOCFSerialize");
     monitor = MSG(id, id, SEL, NSInteger)([NSClassFromString(@"HIDEventSystemClient") alloc], NSSelectorFromString(@"initWithType:"), 1 /* monitor */);
     if (!mainDisplay || !monitor) {
       fprintf(stderr, "sim-input: could not open the HID event system or find the main display\n");
       return 1;
     }
-    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"), @{ @"Transport" : @"CoreDevice" });
-    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setEventHandler:"), ^(id service, id event) {});
+    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setMatching:"),
+                           @[ @{ @"Transport" : @"CoreDevice" }, @{ @"Product" : @"CoreMotion_DeviceStateRelay_Crane" } ]);
+    // CoreMotion's hinge-angle events (type 44) say how far a foldable is open.
+    MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setEventHandler:"), ^(id service, id event) {
+      if ([event respondsToSelector:NSSelectorFromString(@"hingeAngleAngleDegrees")] && IOHIDEventGetTypeFn && IOHIDEventGetTypeFn((__bridge IOHIDEventRef)event) == 44) {
+        hingeMoved(MSG(double, id, SEL)(event, NSSelectorFromString(@"hingeAngleAngleDegrees")));
+      }
+    });
     MSG(void, id, SEL, id)(monitor, NSSelectorFromString(@"setDispatchQueue:"), dispatch_get_main_queue());
     MSG(void, id, SEL)(monitor, NSSelectorFromString(@"activate"));
     openSession();
     refreshServices();
+    if (innerDisplay) reportDisplay(YES);
     dispatcher = ClientCreate(kCFAllocatorDefault, 0 /* admin */, NULL);
     if (!dispatcher) {
       fprintf(stderr, "sim-input: could not create the HID dispatch client\n");
@@ -364,6 +469,12 @@ int main(int argc, char **argv) {
             dispatchKey(keyboard, 0x07, usage, down != 0, 0);
           });
           usleep(8000);  // keep keys apart, as a keyboard does
+          continue;
+        }
+        double hingeTarget, hingeMs = 500;
+        if (sscanf(line, "hinge %lf %lf", &hingeTarget, &hingeMs) >= 1) {
+          hingeTarget = MAX(0, MIN(180, hingeTarget));
+          dispatch_sync(dispatch_get_main_queue(), ^{ sendHinge(hingeTarget, MAX(0, MIN(5000, hingeMs))); });
           continue;
         }
         if (strncmp(line, "accessibility on", 16) == 0) {
