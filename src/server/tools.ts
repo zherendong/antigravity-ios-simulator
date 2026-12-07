@@ -176,6 +176,13 @@ const MODEL_TOOLS = [
 
 const APP_ONLY_TOOLS = [
   {
+    name: 'app_device_frame',
+    title: 'Get Device Frame',
+    description: "App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape.",
+    inputSchema: { type: 'object', properties: { udid: { type: 'string' } }, required: ['udid'] },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
     name: 'app_state',
     title: 'Get App State',
     description: 'App-only state refresh (includes private loopback WS URL).',
@@ -329,7 +336,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     };
   }
 
-  async function buildPublicSnapshot(refreshEnv = false): Promise<PublicAppSnapshot> {
+  /** `refreshDevices: false` answers from the device list as last read, for a response that must not wait on simctl. */
+  async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true): Promise<PublicAppSnapshot> {
     if (refreshEnv) {
       // Every caller that refreshes the environment can swap the driver (for example after AXe is
       // installed), so the stream restart lives here rather than in any single tool handler.
@@ -337,7 +345,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       manager.refreshEnv();
       if (manager.getBackend().capabilities.kind !== prevKind) hub.restartStream();
     }
-    const devices = await manager.refreshDevices();
+    const devices = refreshDevices || manager.getDevicesCache().length === 0 ? await manager.refreshDevices() : manager.getDevicesCache();
     return {
       env: manager.getEnv(),
       capabilities: manager.getCapabilities(),
@@ -351,8 +359,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     };
   }
 
-  async function buildPrivateSnapshot(refreshEnv = false): Promise<PrivateAppSnapshot> {
-    const pub = await buildPublicSnapshot(refreshEnv);
+  async function buildPrivateSnapshot(refreshEnv = false, refreshDevices = true): Promise<PrivateAppSnapshot> {
+    const pub = await buildPublicSnapshot(refreshEnv, refreshDevices);
     return {
       ...pub,
       wsUrl: hub.getWsUrl(),
@@ -570,7 +578,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const backend = manager.getBackend();
 
       if (action === 'boot') {
-        const device = await backend.boot(udid);
+        const device = await manager.bootDevice(udid);
         manager.setActiveUdid(device.udid);
         const snapshot = await buildPublicSnapshot();
         hub.restartStream();
@@ -841,17 +849,32 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
+    if (name === 'app_device_frame') {
+      const frame = await manager.deviceFrame(String(args.udid));
+      return { content: [{ type: 'text', text: frame ? 'ok' : 'no-frame' }], structuredContent: { frame } };
+    }
+
     if (name === 'app_select_device') {
+      // The chosen simulator becomes the active one right away, so every pane and refresh shows it (never the one
+      // being left) while it boots in the background; streams start once it is booted.
       const target = await resolveTargetDevice(String(args.udid));
-      if (args.boot) {
-        await manager.getBackend().boot(target.udid);
-      }
+      const switching = manager.getActiveUdid() !== target.udid;
       manager.setActiveUdid(target.udid);
       store.savePrefs({ lastUdid: target.udid });
-      // Refresh cached device state (e.g. Shutdown -> Booted) BEFORE restarting stream, then notify all panes
-      const snapshot = await buildPrivateSnapshot();
-      hub.restartStream();
+      if (args.boot && target.state !== 'Booted') {
+        void manager
+          .bootDevice(target.udid)
+          .then(() => {
+            if (manager.getActiveUdid() === target.udid) hub.restartStream();
+          })
+          .catch((err: any) => {
+            hub.broadcastJson({ type: 'notice', message: `Could not boot ${target.name}: ${String(err?.message || err).trim()}` });
+          })
+          .finally(() => hub.broadcastJson({ type: 'state_changed' }));
+      }
+      if (switching) hub.restartStream();
       hub.broadcastJson({ type: 'state_changed' });
+      const snapshot = await buildPrivateSnapshot(false, false);
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 

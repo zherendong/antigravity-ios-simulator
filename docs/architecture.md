@@ -15,7 +15,7 @@ Antigravity (or another MCP Apps host)
                               ├── SimulatorWsHub: pane connections, video or image frames, touch, logs
                               ├── sim-stream (macOS helper): screen buffer → H.264
                               ├── sim-input (runs inside the simulator): touch, keys, buttons, rotation
-                              ├── sim-ax (macOS helper): the element tree, screenshots, each model's screen
+                              ├── sim-ax (macOS helper): the element tree, screenshots, each model's screen and frame
                               ├── InteractionCoordinator: keeps pane input and agent steps apart
                               └── SimulatorBackend
                                    ├── SimctlBackend: xcrun simctl only
@@ -74,7 +74,9 @@ The same helper takes the agent's screenshots (`sim_capture`): it reads the scre
 
 ## Devices
 
-iPhone and iPad simulators are listed. Each model's screen size in points comes from CoreSimulator (`SimDeviceType` `mainScreenSize` and `mainScreenScale`), which `sim-ax --device-types` reads once when the server starts; a table of known models is the fallback until then, and in demo mode. The pane draws an iPad's frame with smaller corners.
+iPhone and iPad simulators are listed. Each model's screen size in points comes from CoreSimulator (`SimDeviceType` `mainScreenSize` and `mainScreenScale`), which `sim-ax --device-types` reads once when the server starts; a table of known models is the fallback until then, and in demo mode. Choosing a simulator in the pane makes it the current one at once, for the pane and the server alike: its frame appears right away, a simulator that is shut down boots in the background (listed as booting meanwhile), and video starts once it is up. The device list groups booted simulators first.
+
+The pane draws each model's frame from Xcode's own device artwork (DeviceKit chrome under `/Library/Developer/DeviceKit`), as the Simulator does: `sim-ax --render-chrome` draws the model's composite picture when it has one for its screen size, otherwise its nine pieces (corners at their size, edges stretched), with the side buttons, into a PNG kept in the plugin's data folder. The screen takes the model's shape from its framebuffer mask (`SimDeviceType framebufferMaskURL`). Without the artwork, a drawn frame stands in, with smaller corners for an iPad.
 
 The iPhone Duo has two displays of the main class. The video, screenshots and touches all use the simulator's main display: `sim-stream` and `sim-ax` pick the screen buffer with the model's main screen size, and `sim-input` the touchscreen of the main display (`CADisplay mainDisplay`).
 

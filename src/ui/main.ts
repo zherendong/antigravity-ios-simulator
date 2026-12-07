@@ -3,7 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { AxNode, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import type { AxNode, DeviceFrame, DeviceInfo, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
 import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
@@ -441,7 +441,8 @@ function scheduleReconnect() {
 function startTransport() {
   stopTransport();
   if (!snapshot || document.hidden) return;
-  const ready = snapshot.demoMode || (snapshot.env.state === 'ready' && snapshot.activeDevice?.state === 'Booted');
+  // Connected for a device that is still booting too: the server says when it is up (and sends no video until then).
+  const ready = snapshot.demoMode || (snapshot.env.state === 'ready' && Boolean(snapshot.activeDevice));
   if (!ready) return;
 
   const url = wsUrlPrivate || snapshot.wsUrl;
@@ -478,7 +479,7 @@ function startTransport() {
             appendLog(String(msg.udid), msg.entry);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
             showToast(msg.error);
-          } else if (msg.type === 'stream_error' && msg.message) {
+          } else if ((msg.type === 'stream_error' || msg.type === 'notice') && msg.message) {
             showToast(msg.message);
           } else if (msg.type === 'state_changed') {
             void refreshState(false);
@@ -743,12 +744,16 @@ function applySnapshot(next: PrivateAppSnapshot) {
   if (next.devices.length === 0) {
     sel.innerHTML = `<option value="">Choose simulator</option>`;
   } else {
-    sel.innerHTML = next.devices
-      .map(
-        (d) =>
-          `<option value="${escapeHtml(d.udid)}" ${d.udid === next.activeUdid ? 'selected' : ''}>${escapeHtml(d.name)} · ${escapeHtml(d.runtime)}${d.state === 'Booted' ? ' ●' : ''}</option>`,
-      )
-      .join('');
+    const option = (d: DeviceInfo) =>
+      `<option value="${escapeHtml(d.udid)}" ${d.udid === next.activeUdid ? 'selected' : ''}>${escapeHtml(d.name)} · ${escapeHtml(d.runtime)}${d.state === 'Booting' ? ' (booting…)' : ''}</option>`;
+    // iPhones before iPads, each by name; the server's order (newest runtime first) is kept otherwise.
+    const byFamily = (a: DeviceInfo, b: DeviceInfo) =>
+      Number(a.family === 'ipad') - Number(b.family === 'ipad') || a.name.localeCompare(b.name, undefined, { numeric: true });
+    const running = next.devices.filter((d) => d.state === 'Booted' || d.state === 'Booting').sort(byFamily);
+    const others = next.devices.filter((d) => d.state !== 'Booted' && d.state !== 'Booting').sort(byFamily);
+    sel.innerHTML =
+      (running.length ? `<optgroup label="Booted">${running.map(option).join('')}</optgroup>` : '') +
+      (others.length ? `<optgroup label="Available (will boot)">${others.map(option).join('')}</optgroup>` : '');
   }
 
   const dev = next.activeDevice;
@@ -763,8 +768,12 @@ function applySnapshot(next: PrivateAppSnapshot) {
     }
     startTransport();
   }
-  const bootBtn = $('btn-boot');
+  // Boot is offered only for a simulator that is shut down; one that is booting says so instead.
+  const bootBtn = $<HTMLButtonElement>('btn-boot');
+  const booting = dev?.state === 'Booting';
   bootBtn.style.display = dev && dev.state !== 'Booted' ? 'inline-flex' : 'none';
+  bootBtn.disabled = booting;
+  bootBtn.textContent = booting ? 'Booting…' : 'Boot';
 
   const bezel = $('bezel');
   bezel.classList.toggle('frameless', !showBezel);
@@ -795,6 +804,64 @@ function applySnapshot(next: PrivateAppSnapshot) {
   updateScreenBoxSize();
   applyZoom();
   updateDeviceRotation();  // the server's portrait/landscape counts when the helper has not reported
+}
+
+// --- Device frames: each model's frame drawn from Xcode's device artwork (app_device_frame), with its screen's shape;
+// the CSS frame stands in until it arrives, and when Xcode has no artwork for the model. ---
+const deviceFrames = new Map<string, Promise<DeviceFrame | null>>();
+let deviceFrame: DeviceFrame | null = null;
+let deviceFrameUdid: string | null = null;
+/** The frame around the screen box in CSS pixels, when a device frame is shown. */
+let framePadding: { left: number; top: number; right: number; bottom: number } | null = null;
+
+function loadDeviceFrame(dev: DeviceInfo) {
+  deviceFrameUdid = dev.udid;
+  const key = dev.deviceTypeIdentifier ?? dev.udid;
+  let pending = deviceFrames.get(key);
+  if (!pending) {
+    pending = app
+      .callServerTool({ name: 'app_device_frame', arguments: { udid: dev.udid } })
+      .then((res: any) => (res?.structuredContent?.frame as DeviceFrame | null) ?? null)
+      .catch(() => null);
+    deviceFrames.set(key, pending);
+  }
+  void pending.then((frame) => {
+    if (!frame) {
+      deviceFrames.delete(key);  // the helpers may not be ready yet: ask again with the next state update
+      if (deviceFrameUdid === dev.udid) deviceFrameUdid = null;
+    }
+    if (snapshot?.activeUdid !== dev.udid) return;
+    deviceFrame = frame;
+    layoutDeviceFrame();
+    applyZoom();
+  });
+}
+
+function layoutDeviceFrame() {
+  const bezel = $('bezel');
+  const box = $('screen-box');
+  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid ? deviceFrame : null;
+  bezel.classList.toggle('chrome', Boolean(frame));
+  if (!frame) {
+    framePadding = null;
+    bezel.style.padding = '';
+    bezel.style.backgroundImage = '';
+    box.style.maskImage = '';
+    box.style.webkitMaskImage = '';
+    return;
+  }
+  const k = currentScreenBox.width / frame.screenWidth;  // CSS pixels per point; the box keeps the panel's portrait layout
+  framePadding = {
+    left: frame.screenX * k,
+    top: frame.screenY * k,
+    right: (frame.width - frame.screenX - frame.screenWidth) * k,
+    bottom: (frame.height - frame.screenY - frame.screenHeight) * k,
+  };
+  bezel.style.padding = `${framePadding.top}px ${framePadding.right}px ${framePadding.bottom}px ${framePadding.left}px`;
+  bezel.style.backgroundImage = `url("${frame.image}")`;
+  const mask = frame.screenMask ? `url("${frame.screenMask}")` : '';
+  box.style.maskImage = mask;
+  box.style.webkitMaskImage = mask;
 }
 
 function updateScreenBoxSize() {
@@ -837,6 +904,8 @@ function updateScreenBoxSize() {
   screenBox.style.width = `${boxW}px`;
   screenBox.style.height = `${boxH}px`;
   currentScreenBox = { width: boxW, height: boxH };
+  if (snap.activeDevice && !snap.demoMode && deviceFrameUdid !== snap.activeDevice.udid) loadDeviceFrame(snap.activeDevice);
+  layoutDeviceFrame();
   layoutOverlay();
 }
 
@@ -869,9 +938,10 @@ function applyZoom() {
   const sideways = Math.abs(Math.round(angle / 90)) % 2 === 1;
   if (zoomFactor === 'fit') {
     const stage = $('stage');
-    const pad = showBezel ? 24 : 0;
-    const baseW = (sideways ? currentScreenBox.height : currentScreenBox.width) + pad;
-    const baseH = (sideways ? currentScreenBox.width : currentScreenBox.height) + pad;
+    const padX = framePadding ? framePadding.left + framePadding.right : showBezel ? 24 : 0;
+    const padY = framePadding ? framePadding.top + framePadding.bottom : showBezel ? 24 : 0;
+    const baseW = (sideways ? currentScreenBox.height + padY : currentScreenBox.width + padX);
+    const baseH = (sideways ? currentScreenBox.width + padX : currentScreenBox.height + padY);
     const availW = Math.max(200, stage.clientWidth - 32);
     const availH = Math.max(260, stage.clientHeight - 96);
     currentScale = Math.min(1.15, Math.max(0.45, Math.min(availW / baseW, availH / baseH)));
@@ -1779,6 +1849,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
     } else if (act === 'toggle-bezel') {
       showBezel = !showBezel;
       $('bezel').classList.toggle('frameless', !showBezel);
+      layoutDeviceFrame();
       updateBezelTouchable();
       applyZoom();
       await runControl('save_prefs', { showBezel });
@@ -1816,6 +1887,11 @@ $<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
   const udid = (e.target as HTMLSelectElement).value;
   if (!udid) return;
   displayedFrameUdid = null; // Immediately gate input until new simulator boots & emits a frame
+  // Show the chosen device's frame now; the server's answer follows.
+  const chosen = snapshot?.devices.find((d) => d.udid === udid);
+  if (snapshot && chosen) {
+    applySnapshot({ ...snapshot, activeUdid: udid, activeDevice: chosen.state === 'Shutdown' ? { ...chosen, state: 'Booting' } : chosen });
+  }
   try {
     const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
     if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
@@ -1827,10 +1903,9 @@ $<HTMLSelectElement>('device-select').addEventListener('change', async (e) => {
 $('btn-boot').addEventListener('click', async () => {
   const button = $<HTMLButtonElement>('btn-boot');
   if (!snapshot?.activeUdid || button.disabled) return;
-  button.disabled = true;  // one boot at a time; it takes several seconds
+  button.disabled = true;  // the server reports the device as Booting until it is up
   button.textContent = 'Booting…';
   displayedFrameUdid = null;
-  showToast('Booting simulator…');
   try {
     const res: any = await app.callServerTool({
       name: 'app_select_device',
@@ -1839,7 +1914,6 @@ $('btn-boot').addEventListener('click', async () => {
     if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
   } catch (err: any) {
     showToast(String(err?.message || err));
-  } finally {
     button.disabled = false;
     button.textContent = 'Boot';
   }

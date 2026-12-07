@@ -1,5 +1,5 @@
 import { clockwiseDegrees, type UIKitOrientation } from '../shared/orientation.js';
-import type { AxNode, BackendCapabilities, DeviceInfo, EnvStatus, FramePayload, Orientation } from '../shared/types.js';
+import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FramePayload, Orientation } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -8,6 +8,7 @@ import type {
   VideoStreamHandle,
 } from './backend.js';
 import type { NativeHelperPaths } from './native-helpers.js';
+import { renderDeviceFrame } from './device-frames.js';
 import { isUnloadedApp, SimAxError, startSimAx, type DeviceTypeScreen, type SimAxSession } from './sim-ax.js';
 import { startSimInput, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { startSimStream } from './sim-stream.js';
@@ -36,6 +37,8 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
+  /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
+  private booting = new Set<string>();
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
   private liveOrientations = new Map<string, Orientation>();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
@@ -45,6 +48,7 @@ export class BackendManager {
   /** One running element-tree reader per simulator, kept so later reads are fast. */
   private treeReaders = new Map<string, SimAxSession>();
   private appAccessibilityWaker: AppAccessibilityWaker | null = null;
+  private frameCacheDir: string | null = null;
   /** Each simulator model's screen as CoreSimulator defines it; it replaces the name-based table. */
   private deviceTypes = new Map<string, DeviceTypeScreen>();
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
@@ -139,6 +143,7 @@ export class BackendManager {
       this.devicesCache = [];
     }
     for (const device of this.devicesCache) {
+      if (this.booting.has(device.udid) && device.state === 'Shutdown') device.state = 'Booting';
       if (device.state !== 'Booted') {
         this.liveOrientations.delete(device.udid);
         this.stopTreeReader(device.udid);
@@ -161,6 +166,19 @@ export class BackendManager {
       this.activeUdid = (booted ?? this.devicesCache[0]).udid;
     }
     return this.devicesCache;
+  }
+
+  /** Boots a simulator; until it is booted, device lists report it as Booting. */
+  async bootDevice(udid: string): Promise<DeviceInfo> {
+    this.booting.add(udid);
+    const cached = this.devicesCache.find((d) => d.udid === udid);
+    if (cached && cached.state === 'Shutdown') cached.state = 'Booting';
+    try {
+      return await this.activeBackend.boot(udid);
+    } finally {
+      this.booting.delete(udid);
+      await this.refreshDevices().catch(() => {});
+    }
   }
 
   /** Re-reads the active simulator's logical screen size (e.g. after a foldable changes screens). */
@@ -189,6 +207,19 @@ export class BackendManager {
   /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
   setDeviceTypes(types: Map<string, DeviceTypeScreen>): void {
     this.deviceTypes = types;
+  }
+
+  /** Where rendered device frames are kept (in the plugin's data folder). */
+  setFrameCacheDir(dir: string): void {
+    this.frameCacheDir = dir;
+  }
+
+  /** The device's frame drawn from Xcode's artwork for its model, or null without the helper or the artwork. */
+  async deviceFrame(udid: string): Promise<DeviceFrame | null> {
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    const type = device?.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : undefined;
+    if (this.demoMode || !type || !this.nativeHelpers.simAx || !this.frameCacheDir) return null;
+    return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
   }
 
   /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */

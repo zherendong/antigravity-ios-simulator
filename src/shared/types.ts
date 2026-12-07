@@ -62,6 +62,21 @@ export interface DeviceInfo {
 
 export type DeviceFamily = 'iphone' | 'ipad';
 
+/**
+ * A model's frame, drawn from Xcode's device artwork, for the pane. Sizes are in points of the drawing; the screen
+ * sits at (screenX, screenY). `screenMask` is the screen's shape (its corners), when Xcode has one.
+ */
+export interface DeviceFrame {
+  image: string;
+  width: number;
+  height: number;
+  screenX: number;
+  screenY: number;
+  screenWidth: number;
+  screenHeight: number;
+  screenMask?: string;
+}
+
 export interface Rect {
   x: number;
   y: number;

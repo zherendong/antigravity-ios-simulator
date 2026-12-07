@@ -8,6 +8,9 @@ const execFileAsync = promisify(execFile);
 export interface DeviceTypeScreen {
   screenPoints: ScreenPoints;
   family: DeviceFamily | null;
+  /** Xcode's frame artwork for the model (a DeviceKit chrome folder), and its main screen's shape (a PDF). */
+  chromePath?: string;
+  screenMaskPath?: string;
 }
 
 /** Reads every simulator model's screen from CoreSimulator (`sim-ax --device-types`), keyed by device type identifier. */
@@ -30,6 +33,8 @@ export function parseDeviceTypes(output: string): Map<string, DeviceTypeScreen> 
     types.set(t.identifier, {
       screenPoints: { width: Math.min(width, height), height: Math.max(width, height), scale },
       family: family === 'iphone' || family === 'ipad' ? family : null,
+      chromePath: typeof t.chromePath === 'string' ? t.chromePath : undefined,
+      screenMaskPath: typeof t.screenMaskPath === 'string' ? t.screenMaskPath : undefined,
     });
   }
   return types;

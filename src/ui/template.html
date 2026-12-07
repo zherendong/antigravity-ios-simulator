@@ -204,6 +204,21 @@
     /* iPads: a narrower frame and smaller screen corners than an iPhone's. */
     .bezel.ipad { border-radius: 24px; padding: 11px; }
     .bezel.ipad .screen-box { border-radius: 12px; }
+    /* A model's frame drawn from Xcode's device artwork (see layoutDeviceFrame in main.ts); the screen takes the
+       model's own shape from a mask. */
+    .bezel.chrome {
+      border-radius: 0;
+      background-color: transparent;
+      background-size: 100% 100%;
+      background-repeat: no-repeat;
+      box-shadow: none;
+      filter: drop-shadow(0 14px 26px rgba(0, 0, 0, 0.22));
+    }
+    .bezel.chrome .screen-box {
+      border-radius: 0;
+      -webkit-mask-size: 100% 100%;
+      mask-size: 100% 100%;
+    }
     .bezel.frameless {
       padding: 0;
       border-radius: 12px;

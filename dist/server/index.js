@@ -261,10 +261,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path5) {
-  if (!path5)
+function getElementAtPath(obj, path6) {
+  if (!path6)
     return obj;
-  return path5.reduce((acc, key) => acc?.[key], obj);
+  return path6.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -523,11 +523,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path5, issues) {
+function prefixIssues(path6, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path5);
+    iss.path.unshift(path6);
     return iss;
   });
 }
@@ -1060,16 +1060,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path5 = []) => {
+  const processError = (error63, path6 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else {
-        const fullpath = [...path5, ...issue2.path];
+        const fullpath = [...path6, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -1108,17 +1108,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path5 = []) => {
+  const processError = (error63, path6 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else {
-        const fullpath = [...path5, ...issue2.path];
+        const fullpath = [...path6, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -1157,8 +1157,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path5 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path5) {
+  const path6 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path6) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -19190,13 +19190,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path5 = ref.slice(1).split("/").filter(Boolean);
-  if (path5.length === 0) {
+  const path6 = ref.slice(1).split("/").filter(Boolean);
+  if (path6.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path5[0] === defsKey) {
-    const key = path5[1] === void 0 ? void 0 : decodeJSONPointerSegment(path5[1]);
+  if (path6[0] === defsKey) {
+    const key = path6[1] === void 0 ? void 0 : decodeJSONPointerSegment(path6[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -23683,8 +23683,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path5) {
-      let input2 = path5;
+    function removeDotSegments(path6) {
+      let input2 = path6;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -23758,11 +23758,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path5) {
-      if (path5 === "" || path5[0] === "/") {
-        return removeDotSegments(path5);
+    function removeDotSegmentsRelative(path6) {
+      if (path6 === "" || path6[0] === "/") {
+        return removeDotSegments(path6);
       }
-      const segments = path5.split("/");
+      const segments = path6.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -24125,8 +24125,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
+        const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -27663,12 +27663,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs7, exportName) {
+    function addFormats(ajv, list, fs8, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs7[f2]);
+        ajv.addFormat(f2, fs8[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -31422,8 +31422,8 @@ var require_websocket_server = __commonJS({
 });
 
 // src/server/index.ts
-import fs6 from "node:fs";
-import path4 from "node:path";
+import fs7 from "node:fs";
+import path5 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
@@ -33079,13 +33079,68 @@ function toPanelPoint(x, y, orientation) {
   }
 }
 
-// src/driver/sim-ax.ts
-import { execFile, spawn } from "node:child_process";
+// src/driver/device-frames.ts
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
+var MAX_SCALE = 2;
+var MAX_PIXELS = 2200;
+var rendered = /* @__PURE__ */ new Map();
+function dataUrl(file2) {
+  return `data:image/png;base64,${fs.readFileSync(file2).toString("base64")}`;
+}
+async function renderOnce(binary, type, cacheDir) {
+  if (!type.chromePath) return null;
+  const { width, height } = type.screenPoints;
+  const key = crypto.createHash("sha256").update(`${binary}|${type.chromePath}|${type.screenMaskPath ?? ""}|${width}x${height}`).digest("hex").slice(0, 16);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const frameFile = path.join(cacheDir, `${key}.png`);
+  const layoutFile = path.join(cacheDir, `${key}.json`);
+  const maskFile = path.join(cacheDir, `${key}-mask.png`);
+  if (!fs.existsSync(frameFile) || !fs.existsSync(layoutFile)) {
+    const scale = Math.min(MAX_SCALE, MAX_PIXELS / (height + 300));
+    const { stdout } = await execFileAsync(binary, ["--render-chrome", type.chromePath, String(width), String(height), scale.toFixed(3), frameFile], { timeout: 2e4 });
+    const layout2 = JSON.parse(stdout.trim().split("\n").pop() ?? "{}");
+    if (typeof layout2.width !== "number" || typeof layout2.screenX !== "number") return null;
+    fs.writeFileSync(layoutFile, JSON.stringify(layout2));
+  }
+  if (type.screenMaskPath && !fs.existsSync(maskFile)) {
+    const scale = Math.min(MAX_SCALE, MAX_PIXELS / height);
+    await execFileAsync(binary, ["--render-pdf", type.screenMaskPath, scale.toFixed(3), maskFile], { timeout: 2e4 }).catch(() => {
+    });
+  }
+  const layout = JSON.parse(fs.readFileSync(layoutFile, "utf8"));
+  return {
+    image: dataUrl(frameFile),
+    width: layout.width,
+    height: layout.height,
+    screenX: layout.screenX,
+    screenY: layout.screenY,
+    screenWidth: layout.screenWidth,
+    screenHeight: layout.screenHeight,
+    screenMask: fs.existsSync(maskFile) ? dataUrl(maskFile) : void 0
+  };
+}
+function renderDeviceFrame(binary, type, cacheDir) {
+  const key = `${binary}|${type.chromePath}|${type.screenPoints.width}x${type.screenPoints.height}`;
+  let frame = rendered.get(key);
+  if (!frame) {
+    frame = renderOnce(binary, type, cacheDir).catch(() => null);
+    rendered.set(key, frame);
+  }
+  return frame;
+}
+
+// src/driver/sim-ax.ts
+import { execFile as execFile2, spawn } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
+var execFileAsync2 = promisify2(execFile2);
 async function readDeviceTypes(binary, developerDir) {
   const args = ["--device-types", ...developerDir ? ["--developer-dir", developerDir] : []];
-  const { stdout } = await execFileAsync(binary, args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = await execFileAsync2(binary, args, { timeout: 2e4, maxBuffer: 4 * 1024 * 1024 });
   return parseDeviceTypes(stdout);
 }
 function parseDeviceTypes(output2) {
@@ -33100,7 +33155,9 @@ function parseDeviceTypes(output2) {
     const family = String(t.family ?? "").toLowerCase();
     types.set(t.identifier, {
       screenPoints: { width: Math.min(width, height), height: Math.max(width, height), scale },
-      family: family === "iphone" || family === "ipad" ? family : null
+      family: family === "iphone" || family === "ipad" ? family : null,
+      chromePath: typeof t.chromePath === "string" ? t.chromePath : void 0,
+      screenMaskPath: typeof t.screenMaskPath === "string" ? t.screenMaskPath : void 0
     });
   }
   return types;
@@ -33825,12 +33882,12 @@ function textToKeyStrokes(text) {
 }
 
 // src/driver/simctl-backend.ts
-import fs from "node:fs";
+import fs2 from "node:fs";
 import os from "node:os";
-import path from "node:path";
-import { execFile as execFile2, spawn as spawn5 } from "node:child_process";
-import { promisify as promisify2 } from "node:util";
-var execFileAsync2 = promisify2(execFile2);
+import path2 from "node:path";
+import { execFile as execFile3, spawn as spawn5 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+var execFileAsync3 = promisify3(execFile3);
 function inferScreenPoints(deviceTypeIdentifier, fallbackName = "") {
   const key = (deviceTypeIdentifier || fallbackName).toLowerCase().replace(/^com\.apple\.coresimulator\.simdevicetype\./, "").replace(/[-_]/g, " ");
   if (key.includes("ipad")) {
@@ -33951,7 +34008,7 @@ var SimctlBackend = class {
   appearances = /* @__PURE__ */ new Map();
   shotSeq = 0;
   async runSimctl(args, timeout = 2e4) {
-    const { stdout } = await execFileAsync2("xcrun", ["simctl", ...args], {
+    const { stdout } = await execFileAsync3("xcrun", ["simctl", ...args], {
       timeout,
       maxBuffer: 25 * 1024 * 1024,
       encoding: "utf8"
@@ -33965,13 +34022,13 @@ var SimctlBackend = class {
    */
   async captureScreenshotFile(udid, type, timeout = 1e4) {
     const ext = type === "jpeg" ? "jpg" : "png";
-    const tmpFile = path.join(os.tmpdir(), `agy-sim-shot-${process.pid}-${++this.shotSeq}.${ext}`);
+    const tmpFile = path2.join(os.tmpdir(), `agy-sim-shot-${process.pid}-${++this.shotSeq}.${ext}`);
     try {
       await this.runSimctl(["io", udid, "screenshot", `--type=${type}`, tmpFile], timeout);
-      return fs.readFileSync(tmpFile);
+      return fs2.readFileSync(tmpFile);
     } finally {
       try {
-        fs.unlinkSync(tmpFile);
+        fs2.unlinkSync(tmpFile);
       } catch {
       }
     }
@@ -34501,7 +34558,7 @@ var AxeBackend = class extends SimctlBackend {
 };
 
 // src/driver/env-check.ts
-import fs2 from "node:fs";
+import fs3 from "node:fs";
 import { execFileSync } from "node:child_process";
 function parseSimctlRuntimes(jsonText) {
   try {
@@ -34656,7 +34713,7 @@ function tryExec(bin, args, timeout = 3500) {
   const res = tryExecWithStderr(bin, args, timeout);
   return res.ok ? res.stdout : null;
 }
-function findXcodeApp(selectedDeveloperDir, exists = fs2.existsSync, readdir = fs2.readdirSync) {
+function findXcodeApp(selectedDeveloperDir, exists = fs3.existsSync, readdir = fs3.readdirSync) {
   if (selectedDeveloperDir) {
     const m2 = selectedDeveloperDir.match(/^(\/.*?\.app)\/Contents\/Developer\/?$/);
     if (m2 && exists(m2[1])) return m2[1];
@@ -34678,7 +34735,7 @@ function findAxeBinary() {
   const fromPath = tryExec("which", ["axe"], 1500);
   if (fromPath) return fromPath;
   for (const p2 of ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"]) {
-    if (fs2.existsSync(p2)) return p2;
+    if (fs3.existsSync(p2)) return p2;
   }
   return null;
 }
@@ -35123,6 +35180,8 @@ var BackendManager = class {
   activeUdid = null;
   devicesCache = [];
   logHandle = null;
+  /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
+  booting = /* @__PURE__ */ new Set();
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
   liveOrientations = /* @__PURE__ */ new Map();
   /** The native helpers once compiled (null until then, or for one that failed to build). */
@@ -35132,6 +35191,7 @@ var BackendManager = class {
   /** One running element-tree reader per simulator, kept so later reads are fast. */
   treeReaders = /* @__PURE__ */ new Map();
   appAccessibilityWaker = null;
+  frameCacheDir = null;
   /** Each simulator model's screen as CoreSimulator defines it; it replaces the name-based table. */
   deviceTypes = /* @__PURE__ */ new Map();
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
@@ -35217,6 +35277,7 @@ var BackendManager = class {
       this.devicesCache = [];
     }
     for (const device of this.devicesCache) {
+      if (this.booting.has(device.udid) && device.state === "Shutdown") device.state = "Booting";
       if (device.state !== "Booted") {
         this.liveOrientations.delete(device.udid);
         this.stopTreeReader(device.udid);
@@ -35239,6 +35300,19 @@ var BackendManager = class {
       this.activeUdid = (booted ?? this.devicesCache[0]).udid;
     }
     return this.devicesCache;
+  }
+  /** Boots a simulator; until it is booted, device lists report it as Booting. */
+  async bootDevice(udid) {
+    this.booting.add(udid);
+    const cached2 = this.devicesCache.find((d2) => d2.udid === udid);
+    if (cached2 && cached2.state === "Shutdown") cached2.state = "Booting";
+    try {
+      return await this.activeBackend.boot(udid);
+    } finally {
+      this.booting.delete(udid);
+      await this.refreshDevices().catch(() => {
+      });
+    }
   }
   /** Re-reads the active simulator's logical screen size (e.g. after a foldable changes screens). */
   async remeasureActiveScreen() {
@@ -35265,6 +35339,17 @@ var BackendManager = class {
   /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
   setDeviceTypes(types) {
     this.deviceTypes = types;
+  }
+  /** Where rendered device frames are kept (in the plugin's data folder). */
+  setFrameCacheDir(dir) {
+    this.frameCacheDir = dir;
+  }
+  /** The device's frame drawn from Xcode's artwork for its model, or null without the helper or the artwork. */
+  async deviceFrame(udid) {
+    const device = this.devicesCache.find((d2) => d2.udid === udid);
+    const type = device?.deviceTypeIdentifier ? this.deviceTypes.get(device.deviceTypeIdentifier) : void 0;
+    if (this.demoMode || !type || !this.nativeHelpers.simAx || !this.frameCacheDir) return null;
+    return renderDeviceFrame(this.nativeHelpers.simAx, type, this.frameCacheDir);
   }
   /** Lets the element-tree reader ask for the simulator's app accessibility setting to be turned on. */
   setAppAccessibilityWaker(waker) {
@@ -35425,22 +35510,22 @@ var BackendManager = class {
 };
 
 // src/driver/native-helpers.ts
-import { execFile as execFile3 } from "node:child_process";
-import crypto from "node:crypto";
-import fs3 from "node:fs";
-import path2 from "node:path";
+import { execFile as execFile4 } from "node:child_process";
+import crypto2 from "node:crypto";
+import fs4 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify as promisify3 } from "node:util";
-var execFileAsync3 = promisify3(execFile3);
+import { promisify as promisify4 } from "node:util";
+var execFileAsync4 = promisify4(execFile4);
 function pluginRoot() {
-  return path2.resolve(path2.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  return path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 function recipes(root) {
   const arch = process.arch === "x64" ? "x86_64" : "arm64";
-  const stream = path2.join(root, "native", "sim-stream", "sim-stream.m");
-  const input2 = path2.join(root, "native", "sim-input", "sim-input.m");
-  const entitlements = path2.join(root, "native", "sim-input", "entitlements.plist");
-  const ax = path2.join(root, "native", "sim-ax", "sim-ax.m");
+  const stream = path3.join(root, "native", "sim-stream", "sim-stream.m");
+  const input2 = path3.join(root, "native", "sim-input", "sim-input.m");
+  const entitlements = path3.join(root, "native", "sim-input", "entitlements.plist");
+  const ax = path3.join(root, "native", "sim-ax", "sim-ax.m");
   return [
     {
       name: "sim-stream",
@@ -35514,36 +35599,36 @@ function recipes(root) {
   ];
 }
 function recipeHash(recipe, root) {
-  const hash2 = crypto.createHash("sha256");
-  for (const file2 of recipe.sources) hash2.update(fs3.readFileSync(file2));
+  const hash2 = crypto2.createHash("sha256");
+  for (const file2 of recipe.sources) hash2.update(fs4.readFileSync(file2));
   hash2.update(JSON.stringify(recipe.compile("OUT").map((arg) => arg.split(root).join("ROOT"))));
   return hash2.digest("hex").slice(0, 16);
 }
 async function buildOne(recipe, root, binDir) {
   const folder = `${recipe.name}-${recipeHash(recipe, root)}`;
-  const finalPath = path2.join(binDir, folder, recipe.name);
-  if (fs3.existsSync(finalPath)) return { path: finalPath, folder };
-  const temp = path2.join(binDir, `.${folder}-${process.pid}-${Date.now()}`);
-  fs3.mkdirSync(temp, { recursive: true });
+  const finalPath = path3.join(binDir, folder, recipe.name);
+  if (fs4.existsSync(finalPath)) return { path: finalPath, folder };
+  const temp = path3.join(binDir, `.${folder}-${process.pid}-${Date.now()}`);
+  fs4.mkdirSync(temp, { recursive: true });
   try {
-    const output2 = path2.join(temp, recipe.name);
-    await execFileAsync3("xcrun", recipe.compile(output2), { timeout: 12e4 });
-    if (recipe.sign) await execFileAsync3("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
+    const output2 = path3.join(temp, recipe.name);
+    await execFileAsync4("xcrun", recipe.compile(output2), { timeout: 12e4 });
+    if (recipe.sign) await execFileAsync4("codesign", ["-s", "-", "-f", output2], { timeout: 3e4 });
     try {
-      fs3.renameSync(temp, path2.join(binDir, folder));
+      fs4.renameSync(temp, path3.join(binDir, folder));
     } catch (err) {
-      if (!fs3.existsSync(finalPath)) throw err;
+      if (!fs4.existsSync(finalPath)) throw err;
     }
     return { path: finalPath, folder };
   } finally {
-    fs3.rmSync(temp, { recursive: true, force: true });
+    fs4.rmSync(temp, { recursive: true, force: true });
   }
 }
 async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
   const result = { simStream: null, simInput: null, simAx: null, errors: [] };
   if (process.platform !== "darwin") return result;
-  const binDir = path2.join(dataDir, "bin");
-  fs3.mkdirSync(binDir, { recursive: true });
+  const binDir = path3.join(dataDir, "bin");
+  fs4.mkdirSync(binDir, { recursive: true });
   const keep = /* @__PURE__ */ new Set();
   for (const recipe of recipes(root)) {
     try {
@@ -35556,19 +35641,19 @@ async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
       result.errors.push(`${recipe.name}: ${String(err?.stderr || err?.message || err).trim().slice(0, 2e3)}`);
     }
   }
-  for (const entry of fs3.readdirSync(binDir)) {
-    const full = path2.join(binDir, entry);
-    const leftover = entry.startsWith(".") && Date.now() - fs3.statSync(full).mtimeMs > 10 * 6e4;
-    if (!entry.startsWith(".") && !keep.has(entry) || leftover) fs3.rmSync(full, { recursive: true, force: true });
+  for (const entry of fs4.readdirSync(binDir)) {
+    const full = path3.join(binDir, entry);
+    const leftover = entry.startsWith(".") && Date.now() - fs4.statSync(full).mtimeMs > 10 * 6e4;
+    if (!entry.startsWith(".") && !keep.has(entry) || leftover) fs4.rmSync(full, { recursive: true, force: true });
   }
   return result;
 }
 
 // src/server/store.ts
-import crypto2 from "node:crypto";
-import fs4 from "node:fs";
+import crypto3 from "node:crypto";
+import fs5 from "node:fs";
 import os2 from "node:os";
-import path3 from "node:path";
+import path4 from "node:path";
 var ARTIFACT_FILE_RE = /^(screenshots|annotations|logs)-([a-z0-9-]+)\.([a-z0-9]+)$/i;
 function extToMime(ext) {
   switch (ext.toLowerCase()) {
@@ -35597,12 +35682,12 @@ var PluginStore = class {
   maxArtifacts;
   saveSeq = 0;
   constructor(dataDir, maxArtifacts = 20) {
-    this.dataDir = dataDir || process.env.PLUGIN_DATA || path3.join(os2.tmpdir(), "antigravity-ios-simulator");
-    this.prefsPath = path3.join(this.dataDir, "prefs.json");
-    this.capturesDir = path3.join(this.dataDir, "captures");
+    this.dataDir = dataDir || process.env.PLUGIN_DATA || path4.join(os2.tmpdir(), "antigravity-ios-simulator");
+    this.prefsPath = path4.join(this.dataDir, "prefs.json");
+    this.capturesDir = path4.join(this.dataDir, "captures");
     this.maxArtifacts = maxArtifacts;
-    fs4.mkdirSync(this.capturesDir, { recursive: true });
-    this.capturesRealDir = fs4.realpathSync(this.capturesDir);
+    fs5.mkdirSync(this.capturesDir, { recursive: true });
+    this.capturesRealDir = fs5.realpathSync(this.capturesDir);
     this.enforceRetention();
   }
   /**
@@ -35613,7 +35698,7 @@ var PluginStore = class {
   scanRegularArtifacts() {
     let names;
     try {
-      names = fs4.readdirSync(this.capturesDir);
+      names = fs5.readdirSync(this.capturesDir);
     } catch {
       return [];
     }
@@ -35621,12 +35706,12 @@ var PluginStore = class {
     for (const name of names) {
       const m2 = name.match(ARTIFACT_FILE_RE);
       if (!m2) continue;
-      const filePath = path3.join(this.capturesDir, name);
+      const filePath = path4.join(this.capturesDir, name);
       try {
-        const st = fs4.lstatSync(filePath);
+        const st = fs5.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) continue;
-        const real = fs4.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path3.sep}`)) continue;
+        const real = fs5.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path4.sep}`)) continue;
         const kind = m2[1].toLowerCase();
         const id = m2[2];
         const ext = m2[3].toLowerCase();
@@ -35653,7 +35738,7 @@ var PluginStore = class {
     for (let i = 0; i < items.length && excess > 0; i++) {
       if (protectedFilePath && items[i].filePath === protectedFilePath) continue;
       try {
-        fs4.unlinkSync(items[i].filePath);
+        fs5.unlinkSync(items[i].filePath);
         excess--;
       } catch {
       }
@@ -35661,8 +35746,8 @@ var PluginStore = class {
   }
   loadPrefs() {
     try {
-      if (fs4.existsSync(this.prefsPath)) {
-        return JSON.parse(fs4.readFileSync(this.prefsPath, "utf8"));
+      if (fs5.existsSync(this.prefsPath)) {
+        return JSON.parse(fs5.readFileSync(this.prefsPath, "utf8"));
       }
     } catch {
     }
@@ -35671,8 +35756,8 @@ var PluginStore = class {
   savePrefs(patch) {
     const merged = { ...this.loadPrefs(), ...patch };
     try {
-      fs4.mkdirSync(this.dataDir, { recursive: true });
-      fs4.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
+      fs5.mkdirSync(this.dataDir, { recursive: true });
+      fs5.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
     } catch {
     }
     return merged;
@@ -35682,12 +35767,12 @@ var PluginStore = class {
     this.saveSeq = (this.saveSeq + 1) % 1e4;
     const tsPart = Date.now().toString(36).padStart(9, "0");
     const seqPart = String(this.saveSeq).padStart(4, "0");
-    const randPart = crypto2.randomBytes(2).toString("hex");
+    const randPart = crypto3.randomBytes(2).toString("hex");
     const id = `${tsPart}-${seqPart}-${randPart}`;
     const filename = `${kind}-${id}.${ext}`;
-    const filePath = path3.join(this.capturesDir, filename);
-    fs4.writeFileSync(filePath, data);
-    const realSaved = fs4.realpathSync(filePath);
+    const filePath = path4.join(this.capturesDir, filename);
+    fs5.writeFileSync(filePath, data);
+    const realSaved = fs5.realpathSync(filePath);
     this.enforceRetention(realSaved);
     return {
       id,
@@ -35704,31 +35789,31 @@ var PluginStore = class {
     const kind = m2[1].toLowerCase();
     const id = m2[2];
     const ext = m2[3].toLowerCase();
-    const filePath = path3.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
-    const noFollow = fs4.constants.O_NOFOLLOW ?? 0;
-    const nonBlock = fs4.constants.O_NONBLOCK ?? 0;
+    const filePath = path4.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
+    const noFollow = fs5.constants.O_NOFOLLOW ?? 0;
+    const nonBlock = fs5.constants.O_NONBLOCK ?? 0;
     if (noFollow === 0) {
       try {
-        const st = fs4.lstatSync(filePath);
+        const st = fs5.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) return null;
-        const real = fs4.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path3.sep}`)) return null;
+        const real = fs5.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path4.sep}`)) return null;
       } catch {
         return null;
       }
     }
     let fd = null;
     try {
-      fd = fs4.openSync(filePath, fs4.constants.O_RDONLY | noFollow | nonBlock);
-      const st = fs4.fstatSync(fd);
+      fd = fs5.openSync(filePath, fs5.constants.O_RDONLY | noFollow | nonBlock);
+      const st = fs5.fstatSync(fd);
       if (!st.isFile()) return null;
-      return { mimeType: extToMime(ext), data: fs4.readFileSync(fd) };
+      return { mimeType: extToMime(ext), data: fs5.readFileSync(fd) };
     } catch {
       return null;
     } finally {
       if (fd !== null) {
         try {
-          fs4.closeSync(fd);
+          fs5.closeSync(fd);
         } catch {
         }
       }
@@ -35740,7 +35825,7 @@ var PluginStore = class {
 };
 
 // src/server/tools.ts
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 
 // node_modules/zod/v4/mini/parse.js
 init_core2();
@@ -37712,10 +37797,10 @@ function deepestHit(node2, x, y, ancestors) {
   if (children.length === 0 && parent && parent.frame.width > 0 && parent.frame.height > 0 && !frameContains(parent, x, y)) {
     return null;
   }
-  const path5 = [...ancestors, node2];
+  const path6 = [...ancestors, node2];
   let containerHit = null;
   for (let i = children.length - 1; i >= 0; i--) {
-    const hit = deepestHit(children[i], x, y, path5);
+    const hit = deepestHit(children[i], x, y, path6);
     if (!hit) continue;
     if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
     containerHit ??= hit;
@@ -37900,6 +37985,13 @@ var MODEL_TOOLS = [
 ];
 var APP_ONLY_TOOLS = [
   {
+    name: "app_device_frame",
+    title: "Get Device Frame",
+    description: "App-only: the simulator model's frame drawn from Xcode's device artwork, and its screen's shape.",
+    inputSchema: { type: "object", properties: { udid: { type: "string" } }, required: ["udid"] },
+    _meta: { ui: { visibility: ["app"] } }
+  },
+  {
     name: "app_state",
     title: "Get App State",
     description: "App-only state refresh (includes private loopback WS URL).",
@@ -38048,13 +38140,13 @@ function createIosSimulatorMcpServer(deps) {
       }
     };
   }
-  async function buildPublicSnapshot(refreshEnv = false) {
+  async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true) {
     if (refreshEnv) {
       const prevKind = manager2.getBackend().capabilities.kind;
       manager2.refreshEnv();
       if (manager2.getBackend().capabilities.kind !== prevKind) hub2.restartStream();
     }
-    const devices = await manager2.refreshDevices();
+    const devices = refreshDevices || manager2.getDevicesCache().length === 0 ? await manager2.refreshDevices() : manager2.getDevicesCache();
     return {
       env: manager2.getEnv(),
       capabilities: manager2.getCapabilities(),
@@ -38067,8 +38159,8 @@ function createIosSimulatorMcpServer(deps) {
       buildId: build.buildId
     };
   }
-  async function buildPrivateSnapshot(refreshEnv = false) {
-    const pub = await buildPublicSnapshot(refreshEnv);
+  async function buildPrivateSnapshot(refreshEnv = false, refreshDevices = true) {
+    const pub = await buildPublicSnapshot(refreshEnv, refreshDevices);
     return {
       ...pub,
       wsUrl: hub2.getWsUrl(),
@@ -38141,7 +38233,7 @@ function createIosSimulatorMcpServer(deps) {
   server2.setRequestHandler(ReadResourceRequestSchema, async (req) => {
     const { uri } = req.params;
     if (uri === APP_URI) {
-      const html = fs5.readFileSync(htmlPath2, "utf8");
+      const html = fs6.readFileSync(htmlPath2, "utf8");
       return {
         contents: [
           {
@@ -38245,7 +38337,7 @@ function createIosSimulatorMcpServer(deps) {
       const udid = target.udid;
       const backend = manager2.getBackend();
       if (action === "boot") {
-        const device = await backend.boot(udid);
+        const device = await manager2.bootDevice(udid);
         manager2.setActiveUdid(device.udid);
         const snapshot = await buildPublicSnapshot();
         hub2.restartStream();
@@ -38469,16 +38561,25 @@ function createIosSimulatorMcpServer(deps) {
       const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
+    if (name === "app_device_frame") {
+      const frame = await manager2.deviceFrame(String(args.udid));
+      return { content: [{ type: "text", text: frame ? "ok" : "no-frame" }], structuredContent: { frame } };
+    }
     if (name === "app_select_device") {
       const target = await resolveTargetDevice(String(args.udid));
-      if (args.boot) {
-        await manager2.getBackend().boot(target.udid);
-      }
+      const switching = manager2.getActiveUdid() !== target.udid;
       manager2.setActiveUdid(target.udid);
       store2.savePrefs({ lastUdid: target.udid });
-      const snapshot = await buildPrivateSnapshot();
-      hub2.restartStream();
+      if (args.boot && target.state !== "Booted") {
+        void manager2.bootDevice(target.udid).then(() => {
+          if (manager2.getActiveUdid() === target.udid) hub2.restartStream();
+        }).catch((err) => {
+          hub2.broadcastJson({ type: "notice", message: `Could not boot ${target.name}: ${String(err?.message || err).trim()}` });
+        }).finally(() => hub2.broadcastJson({ type: "state_changed" }));
+      }
+      if (switching) hub2.restartStream();
       hub2.broadcastJson({ type: "state_changed" });
+      const snapshot = await buildPrivateSnapshot(false, false);
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
     if (name === "app_toggle_demo") {
@@ -38652,7 +38753,7 @@ function createIosSimulatorMcpServer(deps) {
 }
 
 // src/server/ws-hub.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import http from "node:http";
 
 // node_modules/ws/wrapper.mjs
@@ -38741,7 +38842,7 @@ var SimulatorWsHub = class {
       this.handleConnection(ws, url2.searchParams.get("video") === "h264");
     });
   }
-  token = crypto3.randomBytes(16).toString("hex");
+  token = crypto4.randomBytes(16).toString("hex");
   server;
   wss;
   clients = /* @__PURE__ */ new Set();
@@ -39445,12 +39546,12 @@ var SimulatorWsHub = class {
 };
 
 // src/server/index.ts
-var __dirname = path4.dirname(fileURLToPath2(import.meta.url));
-var htmlPath = path4.resolve(__dirname, "..", "ui", "app.html");
+var __dirname = path5.dirname(fileURLToPath2(import.meta.url));
+var htmlPath = path5.resolve(__dirname, "..", "ui", "app.html");
 var dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
 function readBuildInfo() {
   try {
-    const info = JSON.parse(fs6.readFileSync(path4.resolve(__dirname, "..", "build-info.json"), "utf8"));
+    const info = JSON.parse(fs7.readFileSync(path5.resolve(__dirname, "..", "build-info.json"), "utf8"));
     return typeof info.version === "string" && typeof info.buildId === "string" ? info : void 0;
   } catch {
     return void 0;
@@ -39461,6 +39562,7 @@ var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
 var hub = new SimulatorWsHub(manager);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
+manager.setFrameCacheDir(path5.join(store.dataDir, "frames"));
 try {
   await hub.start();
 } catch (err) {

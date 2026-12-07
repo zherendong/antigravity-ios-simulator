@@ -16,6 +16,17 @@
 //
 // Usage: sim-ax --udid <UDID> [--developer-dir <dir>]
 //        sim-ax --device-types [--developer-dir <dir>]
+//        sim-ax --render-pdf <in.pdf> <scale> <out.png>
+//        sim-ax --render-chrome <chrome dir> <screen width pt> <screen height pt> <scale> <out.png>
+//
+// With --render-pdf it draws the first page of a PDF (Xcode's device frame artwork is vector PDF) at scale times its
+// size into a PNG and prints {"width":W,"height":H,"pageWidth":PW,"pageHeight":PH}.
+//
+// With --render-chrome it draws a device's frame from Xcode's DeviceKit chrome (<chrome dir> is a .devicechrome
+// bundle's Contents/Resources, described by its chrome.json) around a screen of the given size, the way the
+// Simulator draws it: the composite picture when the chrome has one drawn for this screen size, otherwise the nine
+// pieces (corners at their size, edges stretched), with the hardware buttons beneath the frame. It prints
+// {"width","height","screenX","screenY","screenWidth","screenHeight"} in points; the PNG is scale times that size.
 //
 // With --device-types it prints one line, {"deviceTypes":[{"identifier","name","family","width","height","scale"}]},
 // with each simulator model's main screen in points as CoreSimulator defines it (family is "iPhone", "iPad", ...),
@@ -257,17 +268,169 @@ static void printDeviceTypes(id context) {
     CGSize pixels = [type respondsToSelector:NSSelectorFromString(@"mainScreenSize")] ? MSG(CGSize, id, SEL)(type, NSSelectorFromString(@"mainScreenSize")) : CGSizeZero;
     float scale = [type respondsToSelector:NSSelectorFromString(@"mainScreenScale")] ? MSG(float, id, SEL)(type, NSSelectorFromString(@"mainScreenScale")) : 0;
     if (!identifier || pixels.width <= 0 || pixels.height <= 0 || scale <= 0) continue;
-    [types addObject:@{@"identifier": identifier,
-                       @"name": textOf(attribute(type, NSSelectorFromString(@"name"))) ?: identifier,
-                       @"family": textOf(attribute(type, NSSelectorFromString(@"productFamily"))) ?: @"",
-                       @"width": @(pixels.width / scale), @"height": @(pixels.height / scale), @"scale": @(scale)}];
+    NSMutableDictionary *entry = [@{@"identifier": identifier,
+                                    @"name": textOf(attribute(type, NSSelectorFromString(@"name"))) ?: identifier,
+                                    @"family": textOf(attribute(type, NSSelectorFromString(@"productFamily"))) ?: @"",
+                                    @"width": @(pixels.width / scale), @"height": @(pixels.height / scale), @"scale": @(scale)} mutableCopy];
+    // Xcode's frame artwork for the model (DeviceKit chrome) and the shape of its main screen.
+    NSString *chrome = textOf(attribute(type, NSSelectorFromString(@"chromeIdentifier")));
+    NSString *chromeDir = chrome ? [NSString stringWithFormat:@"/Library/Developer/DeviceKit/Chrome/%@.devicechrome/Contents/Resources",
+                                                              [chrome componentsSeparatedByString:@"."].lastObject] : nil;
+    if (chromeDir && [NSFileManager.defaultManager fileExistsAtPath:[chromeDir stringByAppendingPathComponent:@"chrome.json"]]) entry[@"chromePath"] = chromeDir;
+    NSURL *mask = attribute(type, NSSelectorFromString(@"framebufferMaskURL"));
+    if ([mask isKindOfClass:NSURL.class] && [NSFileManager.defaultManager fileExistsAtPath:mask.path]) entry[@"screenMaskPath"] = mask.path;
+    [types addObject:entry];
   }
   writeJson(@{@"deviceTypes": types});
+}
+
+static int renderPdf(NSString *input, double scale, NSString *output) {
+  CGPDFDocumentRef document = CGPDFDocumentCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:input]);
+  CGPDFPageRef page = document ? CGPDFDocumentGetPage(document, 1) : NULL;
+  if (!page || !(scale > 0)) {
+    if (document) CGPDFDocumentRelease(document);
+    writeJson(@{@"error": [NSString stringWithFormat:@"Could not read %@", input]});
+    return 1;
+  }
+  CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+  size_t width = (size_t)ceil(box.size.width * scale), height = (size_t)ceil(box.size.height * scale);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(NULL, MAX(width, 1), MAX(height, 1), 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(space);
+  CGContextScaleCTM(context, scale, scale);
+  CGContextTranslateCTM(context, -box.origin.x, -box.origin.y);
+  CGContextDrawPDFPage(context, page);
+  CGImageRef image = CGBitmapContextCreateImage(context);
+  CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:output], CFSTR("public.png"), 1, NULL);
+  CGImageDestinationAddImage(destination, image, NULL);
+  BOOL written = CGImageDestinationFinalize(destination);
+  CFRelease(destination);
+  CGImageRelease(image);
+  CGContextRelease(context);
+  CGPDFDocumentRelease(document);
+  writeJson(written ? @{@"width": @(width), @"height": @(height), @"pageWidth": @(box.size.width), @"pageHeight": @(box.size.height)}
+                    : @{@"error": [NSString stringWithFormat:@"Could not write %@", output]});
+  return written ? 0 : 1;
+}
+
+static CGPDFDocumentRef openPdf(NSString *dir, NSString *name) {
+  if (![name isKindOfClass:NSString.class]) return NULL;
+  return CGPDFDocumentCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:[name stringByAppendingString:@".pdf"]]]);
+}
+
+static CGSize pdfSize(CGPDFDocumentRef document) {
+  CGPDFPageRef page = document ? CGPDFDocumentGetPage(document, 1) : NULL;
+  return page ? CGPDFPageGetBoxRect(page, kCGPDFMediaBox).size : CGSizeZero;
+}
+
+// Draws the PDF's first page stretched into rect, in a context whose y axis points down.
+static void drawPdf(CGContextRef context, CGPDFDocumentRef document, CGRect rect) {
+  CGPDFPageRef page = document ? CGPDFDocumentGetPage(document, 1) : NULL;
+  if (!page || rect.size.width <= 0 || rect.size.height <= 0) return;
+  CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+  CGContextSaveGState(context);
+  CGContextClipToRect(context, rect);  // a stretched 1-pt edge piece must not smear what lies outside its page
+  CGContextTranslateCTM(context, rect.origin.x, rect.origin.y + rect.size.height);
+  CGContextScaleCTM(context, rect.size.width / box.size.width, -rect.size.height / box.size.height);
+  CGContextTranslateCTM(context, -box.origin.x, -box.origin.y);
+  CGContextDrawPDFPage(context, page);
+  CGContextRestoreGState(context);
+}
+
+// A chrome input is placed against one edge of the device ("anchor"); along that edge it is measured from the start
+// ("leading"), the end ("trailing") or the middle ("center"). Its offset moves it into the device: a side button
+// shows only the part that stands out of the frame.
+static void drawButtons(CGContextRef context, NSString *dir, NSArray *inputs, CGRect device, BOOL onTop) {
+  for (NSDictionary *input in inputs) {
+    if ([input[@"onTop"] boolValue] != onTop) continue;
+    CGPDFDocumentRef button = openPdf(dir, input[@"image"]);
+    CGSize size = pdfSize(button);
+    NSDictionary *offset = input[@"offsets"][@"normal"];
+    double ox = [offset[@"x"] doubleValue], oy = [offset[@"y"] doubleValue];
+    NSString *anchor = input[@"anchor"], *align = input[@"align"];
+    BOOL horizontal = [anchor isEqualToString:@"top"] || [anchor isEqualToString:@"bottom"];
+    double along;
+    if (horizontal) {
+      along = [align isEqualToString:@"trailing"] ? CGRectGetMaxX(device) + ox - size.width
+            : [align isEqualToString:@"center"] ? CGRectGetMidX(device) - size.width / 2 + ox : CGRectGetMinX(device) + ox;
+    } else {
+      along = [align isEqualToString:@"trailing"] ? CGRectGetMaxY(device) + oy - size.height
+            : [align isEqualToString:@"center"] ? CGRectGetMidY(device) - size.height / 2 + oy : CGRectGetMinY(device) + oy;
+    }
+    CGRect rect = CGRectNull;
+    if ([anchor isEqualToString:@"top"]) rect = CGRectMake(along, CGRectGetMinY(device) + oy - size.height, size.width, size.height);
+    else if ([anchor isEqualToString:@"bottom"]) rect = CGRectMake(along, CGRectGetMaxY(device) + oy, size.width, size.height);
+    else if ([anchor isEqualToString:@"right"]) rect = CGRectMake(CGRectGetMaxX(device) + ox, along, size.width, size.height);
+    else if ([anchor isEqualToString:@"left"]) rect = CGRectMake(CGRectGetMinX(device) + ox - size.width, along, size.width, size.height);
+    if (!CGRectIsNull(rect)) drawPdf(context, button, rect);
+    if (button) CGPDFDocumentRelease(button);
+  }
+}
+
+static int renderChrome(NSString *dir, double screenWidth, double screenHeight, double scale, NSString *output) {
+  NSDictionary *chrome = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"chrome.json"]] ?: [NSData data] options:0 error:nil];
+  NSDictionary *images = chrome[@"images"], *sizing = images[@"sizing"];
+  if (![images isKindOfClass:NSDictionary.class] || ![sizing isKindOfClass:NSDictionary.class] || !(scale > 0)) {
+    writeJson(@{@"error": [NSString stringWithFormat:@"No device chrome in %@", dir]});
+    return 1;
+  }
+  double left = [sizing[@"leftWidth"] doubleValue], right = [sizing[@"rightWidth"] doubleValue];
+  double top = [sizing[@"topHeight"] doubleValue], bottom = [sizing[@"bottomHeight"] doubleValue];
+  const double margin = 24;  // room for buttons that stand out of the frame
+  CGRect device = CGRectMake(margin, margin, screenWidth + left + right, screenHeight + top + bottom);
+  double width = device.size.width + 2 * margin, height = device.size.height + 2 * margin;
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(NULL, (size_t)ceil(width * scale), (size_t)ceil(height * scale), 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGColorSpaceRelease(space);
+  CGContextTranslateCTM(context, 0, ceil(height * scale));
+  CGContextScaleCTM(context, scale, -scale);
+
+  // Buttons beneath the frame first (the frame covers the part inside the device), then the frame, then the ones
+  // drawn on top of it (a Home button).
+  NSArray *inputs = [chrome[@"inputs"] isKindOfClass:NSArray.class] ? chrome[@"inputs"] : @[];
+  drawButtons(context, dir, inputs, device, NO);
+  CGPDFDocumentRef composite = openPdf(dir, images[@"composite"]);
+  CGSize compositeSize = pdfSize(composite);
+  BOOL compositeFits = compositeSize.width > 0 && fabs(compositeSize.width / compositeSize.height - device.size.width / device.size.height) < 0.01 * device.size.width / device.size.height;
+  if (compositeFits) {
+    drawPdf(context, composite, device);
+  } else {
+    CGPDFDocumentRef pieces[8];
+    NSArray *names = @[@"topLeft", @"top", @"topRight", @"right", @"bottomRight", @"bottom", @"bottomLeft", @"left"];
+    for (int i = 0; i < 8; i++) pieces[i] = openPdf(dir, images[names[i]]);
+    CGSize tl = pdfSize(pieces[0]), tr = pdfSize(pieces[2]), br = pdfSize(pieces[4]), bl = pdfSize(pieces[6]);
+    double x0 = CGRectGetMinX(device), y0 = CGRectGetMinY(device), x1 = CGRectGetMaxX(device), y1 = CGRectGetMaxY(device);
+    drawPdf(context, pieces[1], CGRectMake(x0 + tl.width, y0, x1 - x0 - tl.width - tr.width, pdfSize(pieces[1]).height));
+    drawPdf(context, pieces[5], CGRectMake(x0 + bl.width, y1 - pdfSize(pieces[5]).height, x1 - x0 - bl.width - br.width, pdfSize(pieces[5]).height));
+    drawPdf(context, pieces[7], CGRectMake(x0, y0 + tl.height, pdfSize(pieces[7]).width, y1 - y0 - tl.height - bl.height));
+    drawPdf(context, pieces[3], CGRectMake(x1 - pdfSize(pieces[3]).width, y0 + tr.height, pdfSize(pieces[3]).width, y1 - y0 - tr.height - br.height));
+    drawPdf(context, pieces[0], CGRectMake(x0, y0, tl.width, tl.height));
+    drawPdf(context, pieces[2], CGRectMake(x1 - tr.width, y0, tr.width, tr.height));
+    drawPdf(context, pieces[4], CGRectMake(x1 - br.width, y1 - br.height, br.width, br.height));
+    drawPdf(context, pieces[6], CGRectMake(x0, y1 - bl.height, bl.width, bl.height));
+    for (int i = 0; i < 8; i++) if (pieces[i]) CGPDFDocumentRelease(pieces[i]);
+  }
+  if (composite) CGPDFDocumentRelease(composite);
+  drawButtons(context, dir, inputs, device, YES);
+
+  CGImageRef image = CGBitmapContextCreateImage(context);
+  CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:output], CFSTR("public.png"), 1, NULL);
+  CGImageDestinationAddImage(destination, image, NULL);
+  BOOL written = CGImageDestinationFinalize(destination);
+  CFRelease(destination);
+  CGImageRelease(image);
+  CGContextRelease(context);
+  writeJson(written ? @{@"width": @(width), @"height": @(height), @"screenX": @(CGRectGetMinX(device) + left), @"screenY": @(CGRectGetMinY(device) + top),
+                        @"screenWidth": @(screenWidth), @"screenHeight": @(screenHeight), @"composite": @(compositeFits)}
+                    : @{@"error": [NSString stringWithFormat:@"Could not write %@", output]});
+  return written ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
+    if (argc == 5 && !strcmp(argv[1], "--render-pdf")) return renderPdf(@(argv[2]), atof(argv[3]), @(argv[4]));
+    if (argc == 7 && !strcmp(argv[1], "--render-chrome")) return renderChrome(@(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]), @(argv[6]));
     NSString *udid = nil;
     BOOL listDeviceTypes = NO;
     NSString *developerDir = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"] ?: @"/Applications/Xcode.app/Contents/Developer";

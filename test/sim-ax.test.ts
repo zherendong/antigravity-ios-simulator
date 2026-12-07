@@ -69,6 +69,26 @@ describe('simulator model screens', () => {
     expect(types.get('com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB')).toEqual({ screenPoints: { width: 1032, height: 1376, scale: 2 }, family: 'ipad' });
     expect(types.get('com.apple.CoreSimulator.SimDeviceType.Apple-TV-4K')?.family).toBeNull();
   });
+
+  it("keeps where Xcode's frame artwork and screen shape are for each model", () => {
+    const types = parseDeviceTypes(
+      JSON.stringify({
+        deviceTypes: [
+          {
+            identifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo', family: 'iPhone', width: 466, height: 678, scale: 3,
+            chromePath: '/Library/Developer/DeviceKit/Chrome/phone15.devicechrome/Contents/Resources',
+            screenMaskPath: '/Library/Developer/DeviceKit/FramebufferMasks/mask.pdf',
+          },
+          { identifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-SE', family: 'iPhone', width: 375, height: 667, scale: 2 },
+        ],
+      }),
+    );
+    expect(types.get('com.apple.CoreSimulator.SimDeviceType.iPhone-Duo')).toMatchObject({
+      chromePath: '/Library/Developer/DeviceKit/Chrome/phone15.devicechrome/Contents/Resources',
+      screenMaskPath: '/Library/Developer/DeviceKit/FramebufferMasks/mask.pdf',
+    });
+    expect(types.get('com.apple.CoreSimulator.SimDeviceType.iPhone-SE')?.chromePath).toBeUndefined();
+  });
 });
 
 describe('startSimAx', () => {
@@ -242,6 +262,33 @@ describe('BackendManager element tree', () => {
     const [device] = await manager.refreshDevices();
     expect(device.screenPoints).toEqual({ width: 1032, height: 1376, scale: 2 });
     expect(device.family).toBe('ipad');
+  });
+
+  it('reports a simulator as Booting while it boots, and as listed by simctl afterwards', async () => {
+    env.current = readyEnv;
+    const device = {
+      udid: UDID,
+      name: 'iPhone Next',
+      deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Next',
+      runtime: 'iOS 27.2',
+      state: 'Shutdown',
+      screenPoints: { width: 402, height: 874, scale: 3 },
+      orientation: 'portrait' as const,
+    };
+    const list = vi.spyOn(SimctlBackend.prototype, 'listDevices').mockResolvedValue([{ ...device }]);
+    let finishBoot: () => void = () => {};
+    vi.spyOn(SimctlBackend.prototype, 'boot').mockImplementation(
+      () => new Promise((resolve) => (finishBoot = () => resolve({ ...device, state: 'Booted' }))),
+    );
+    const manager = new TestManager([loaded]);
+    await manager.refreshDevices();
+    const booting = manager.bootDevice(UDID);
+    expect(manager.getDevicesCache()[0].state).toBe('Booting');
+    expect((await manager.refreshDevices())[0].state).toBe('Booting');  // simctl still says Shutdown
+    list.mockResolvedValue([{ ...device, state: 'Booted' }]);
+    finishBoot();
+    await booting;
+    expect(manager.getDevicesCache()[0].state).toBe('Booted');
   });
 
   it('measures the screen from the tree root when asked to re-measure', async () => {
