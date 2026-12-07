@@ -3,7 +3,8 @@ import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
-import { isLandscape, toPanelPoint, type InterfaceOrientation, type SimInputSession } from '../driver/sim-input.js';
+import type { SimInputSession } from '../driver/sim-input.js';
+import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
@@ -42,7 +43,7 @@ interface DirectTouchRoute {
   session: SimInputSession;
   width: number;
   height: number;
-  orientation: InterfaceOrientation | null;
+  orientation: UIKitOrientation | null;
 }
 
 function sendDirect(route: DirectTouchRoute, phase: 'down' | 'move' | 'up', x: number, y: number): void {
@@ -90,8 +91,8 @@ export class SimulatorWsHub {
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   private simInput: SimInputSession | null = null;
-  /** The orientation each simulator was last turned to here; the screen differs when its app does not rotate. */
-  private deviceOrientations = new Map<string, Orientation>();
+  /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
+  private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null } | null = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
    * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
   private deviceWatch: NodeJS.Timeout | null = null;
@@ -181,9 +182,6 @@ export class SimulatorWsHub {
   restartStream(): void {
     this.stopFrameStream();
     this.stopSimInput();
-    for (const device of this.manager.getDevicesCache()) {
-      if (device.state !== 'Booted') this.deviceOrientations.delete(device.udid);  // a reboot starts in portrait
-    }
     this.videoFailedUdid = null;
     this.lastDeviceKey = this.deviceKey();
     this.manager.stopLogStream();
@@ -224,6 +222,9 @@ export class SimulatorWsHub {
         features: { touch: true },
       }),
     );
+    if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
+      ws.send(JSON.stringify({ type: 'orientation', ...this.lastOrientation }));
+    }
 
     if (this.videoHandle && h264) {
       // Join a running video stream: decoder config first, then frames from the next keyframe on.
@@ -488,28 +489,29 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Rotates the active simulator through the in-simulator helper, starting it if no pane has. Resolves to the
-   * orientation of the app on screen once it follows (it stays put if the app does not support the new
-   * orientation), or to null when the helper is not available and the caller should use the driver.
+   * Turns the active simulator's device to `to` through the in-simulator helper, starting it if no pane has.
+   * With waitForScreen, resolves once the app on screen follows (or after ROTATE_WAIT_MS when it does not
+   * support that orientation) to the orientation it ends up in; otherwise right away. Resolves to null when
+   * the helper is not available and the caller should use the driver.
    */
-  async rotate(udid: string, to: Orientation): Promise<Orientation | null> {
+  async rotate(udid: string, to: UIKitOrientation, waitForScreen = true): Promise<Orientation | null> {
     if (this.manager.getActiveUdid() !== udid) return null;
     this.ensureSimInput();
     const session = this.simInput?.udid === udid ? this.simInput : null;
     if (!session) return null;
-    session.rotate(to);
-    this.deviceOrientations.set(udid, to);
-    const onScreen = () => (session.interfaceOrientation === null ? null : isLandscape(session.interfaceOrientation) ? 'landscape' : 'portrait');
+    session.orientDevice(to);
+    const wanted = toPortraitOrLandscape(to);
+    const onScreen = () => (session.interfaceOrientation === null ? null : toPortraitOrLandscape(session.interfaceOrientation));
     const deadline = Date.now() + ROTATE_WAIT_MS;
-    while (Date.now() < deadline && onScreen() !== to && this.simInput === session) {
+    while (waitForScreen && Date.now() < deadline && onScreen() !== wanted && this.simInput === session) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    return onScreen() ?? to;
+    return onScreen() ?? wanted;
   }
 
-  /** Which way rotate() last turned this simulator, or null if it has not since the simulator booted. */
-  deviceOrientation(udid: string): Orientation | null {
-    return this.deviceOrientations.get(udid) ?? null;
+  /** The simulated device's orientation as the helper last reported it, or null without a report. */
+  deviceOrientation(udid: string): UIKitOrientation | null {
+    return this.simInput?.udid === udid ? this.simInput.deviceOrientation : null;
   }
 
   /** Keeps the in-simulator input helper running for the active booted simulator while panes are connected. */
@@ -524,11 +526,11 @@ export class SimulatorWsHub {
       onExit: () => {
         if (this.simInput === session) this.simInput = null;  // input falls back to AXe
       },
-      onOrientation: (orientation) => {
+      onOrientation: (device, screen) => {
         if (this.simInput !== session) return;
-        if (this.manager.setLiveOrientation(udid, isLandscape(orientation) ? 'landscape' : 'portrait')) {
-          this.broadcastJson({ type: 'state_changed' });
-        }
+        if (screen) this.manager.setLiveOrientation(udid, toPortraitOrLandscape(screen));
+        this.lastOrientation = { udid, device, screen };
+        this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
       },
     });
     this.simInput = session;

@@ -3,11 +3,12 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { AxNode, LogEntry, Orientation, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import type { AxNode, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
   classifyGesture,
-  clientToDevicePoint,
+  clientToRotatedBoxPoint,
   getEffectiveScreenDimensions,
   type LogicalPoint,
 } from './input-mapper.js';
@@ -31,7 +32,6 @@ let transportGen = 0;
 let rendering = false;
 let latestFrame: { gen: number; udid: string; blob: Blob } | null = null;
 let displayedFrameUdid: string | null = null;
-let displayedFrameOrientation: Orientation | null = null;
 let displayedFrameSize: { width: number; height: number } | null = null;
 let currentScreenBox = { width: 280, height: 606 };
 let fallbackTimer: number | null = null;
@@ -48,7 +48,24 @@ let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
 let lastRemeasureKey: string | null = null;
 /** The newest painted frame at full size: shown at display resolution, and used for screenshots/annotations. */
-let lastFrame: { source: VideoFrame | ImageBitmap; width: number; height: number } | null = null;
+/**
+ * The newest frame. Video frames come in the panel's portrait layout; image frames (screenshots) come upright
+ * for the app and carry `turn`, the clockwise degrees that put them in the panel's layout.
+ */
+let lastFrame: { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHeight: number; turn: number } | null = null;
+/** Device and app orientations the in-simulator helper reported over the WebSocket (UIKit numbering). */
+let reportedDevice: UIKitOrientation | null = null;
+let reportedScreen: UIKitOrientation | null = null;
+/** Where a rotate press is turning the device, shown at once and kept until the helper confirms it. */
+let requestedDevice: { orientation: UIKitOrientation; until: number } | null = null;
+/** The last orientation a press asked for, used without the helper when it agrees with the screen. */
+let lastRequestedDevice: UIKitOrientation | null = null;
+let lastTurn: 'left' | 'right' | null = null;
+/** Clockwise degrees the drawn device is turned; it accumulates so each quarter turn animates the way it was pressed. */
+let deviceAngle = 0;
+let deviceAngleFor: UIKitOrientation = 1;
+/** The zoom scale applied to the device last (fit or fixed). */
+let currentScale = 1;
 let prevActiveState: string | null = null;
 // H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
 let h264Supported = false;
@@ -81,8 +98,67 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function getCurrentOrientation(): Orientation {
-  return displayedFrameOrientation ?? snapshot?.activeDevice?.orientation ?? 'portrait';
+/** The orientation of the app on screen: from the helper, else the server's portrait/landscape. */
+function screenOrientation(): UIKitOrientation {
+  if (reportedScreen) return reportedScreen;
+  return snapshot?.activeDevice?.orientation === 'landscape' ? 3 : 1;
+}
+
+/** The orientation to draw the device in. */
+function deviceOrientationNow(): UIKitOrientation {
+  if (requestedDevice && performance.now() < requestedDevice.until) return requestedDevice.orientation;
+  if (reportedDevice) return reportedDevice;
+  const screen = screenOrientation();
+  if (lastRequestedDevice && isLandscape(lastRequestedDevice) === isLandscape(screen)) return lastRequestedDevice;
+  return screen;
+}
+
+/** Turns the drawn device toward deviceOrientationNow(), the short way or the way the last press went. */
+function updateDeviceRotation() {
+  const target = deviceOrientationNow();
+  if (target === deviceAngleFor) return;
+  let delta = (((clockwiseDegrees(target) - clockwiseDegrees(deviceAngleFor)) % 360) + 540) % 360 - 180;
+  if (delta === -180 && lastTurn === 'right') delta = 180;
+  deviceAngle += delta;
+  deviceAngleFor = target;
+  applyZoom();
+}
+
+function rotateDevice(direction: 'left' | 'right') {
+  const to = turnDevice(deviceOrientationNow(), direction);
+  lastTurn = direction;
+  lastRequestedDevice = to;
+  requestedDevice = { orientation: to, until: performance.now() + 1500 };
+  updateDeviceRotation();
+  window.setTimeout(updateDeviceRotation, 1600);  // falls back to what the simulator reports
+  void runControl('rotate', { to }).then((res) => {
+    if (res) return;
+    requestedDevice = null;
+    lastRequestedDevice = null;
+    updateDeviceRotation();
+  });
+}
+
+/** Handles the helper's orientation report for the active simulator. */
+function applyOrientationReport(device: unknown, screen: unknown) {
+  const prevScreen = screenOrientation();
+  reportedDevice = isUIKitOrientation(device) ? device : null;
+  reportedScreen = isUIKitOrientation(screen) ? screen : null;
+  if (requestedDevice && reportedDevice === requestedDevice.orientation) requestedDevice = null;
+  if (screenOrientation() !== prevScreen) onScreenOrientationChanged();
+  updateDeviceRotation();
+}
+
+/** Inspect boxes and annotations belong to one screen layout; start over when the app turns. */
+function onScreenOrientationChanged() {
+  if (uiMode === 'inspect') {
+    resetInspectState();
+    void loadInspectTree();
+  } else if (uiMode === 'annotate') {
+    annotateStrokes = [];
+    clearOverlay();
+  }
+  layoutOverlay();
 }
 
 // --- Frame decoding (generation-guarded so closed transports cannot restore stale frames) ---
@@ -102,17 +178,42 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
         bmp.close();
         continue;
       }
-      keepLastFrame(bmp, bmp.width, bmp.height);
-      notePaintedFrame(next.udid, bmp.width, bmp.height);  // may resize the screen box first
+      // Screenshots come upright for the app; the screen canvas holds the panel's portrait layout.
+      const current = screenOrientation();
+      const shown: UIKitOrientation = bmp.width > bmp.height ? (isLandscape(current) ? current : 3) : current === 2 ? 2 : 1;
+      keepLastFrame(bmp, bmp.width, bmp.height, -clockwiseDegrees(shown));
+      const quarter = isLandscape(shown);
+      notePaintedFrame(next.udid, quarter ? bmp.height : bmp.width, quarter ? bmp.width : bmp.height);
       drawLastFrame();
     } catch {}
   }
   rendering = false;
 }
 
-function keepLastFrame(source: VideoFrame | ImageBitmap, width: number, height: number) {
+function keepLastFrame(source: VideoFrame | ImageBitmap, sourceWidth: number, sourceHeight: number, turn = 0) {
   if (lastFrame && lastFrame.source !== source) lastFrame.source.close();
-  lastFrame = { source, width, height };
+  lastFrame = { source, sourceWidth, sourceHeight, turn };
+}
+
+/** The last frame's size in the panel's portrait layout. */
+function lastFramePanelSize(): { width: number; height: number } | null {
+  if (!lastFrame) return null;
+  const quarter = lastFrame.turn % 180 !== 0;
+  return quarter
+    ? { width: lastFrame.sourceHeight, height: lastFrame.sourceWidth }
+    : { width: lastFrame.sourceWidth, height: lastFrame.sourceHeight };
+}
+
+/** Draws `source` turned clockwise by `turn` degrees (a multiple of 90) so it fills a w x h canvas. */
+function drawTurned(ctx: CanvasRenderingContext2D, source: CanvasImageSource, turn: number, w: number, h: number) {
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((turn * Math.PI) / 180);
+  const quarter = turn % 180 !== 0;
+  const dw = quarter ? h : w;
+  const dh = quarter ? w : h;
+  ctx.drawImage(source, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
 }
 
 function clearLastFrame() {
@@ -127,43 +228,31 @@ function clearLastFrame() {
  * cheap filter that blurs and aliases text.
  */
 function drawLastFrame() {
-  if (!lastFrame) return;
-  const rect = screenCanvas.getBoundingClientRect();
+  const panel = lastFramePanelSize();
+  if (!lastFrame || !panel) return;
+  // The device may be turned, so the on-screen size comes from the box and zoom, not the rotated bounds.
   const dpr = window.devicePixelRatio || 1;
-  const width = rect.width > 0 ? Math.min(lastFrame.width, Math.round(rect.width * dpr)) : lastFrame.width;
-  const height = rect.height > 0 ? Math.min(lastFrame.height, Math.round(rect.height * dpr)) : lastFrame.height;
+  const width = Math.min(panel.width, Math.round(currentScreenBox.width * currentScale * dpr));
+  const height = Math.min(panel.height, Math.round(currentScreenBox.height * currentScale * dpr));
   if (screenCanvas.width !== width || screenCanvas.height !== height) {
     screenCanvas.width = width;
     screenCanvas.height = height;
   }
   screenCtx.imageSmoothingEnabled = true;
   screenCtx.imageSmoothingQuality = 'high';
-  screenCtx.drawImage(lastFrame.source, 0, 0, width, height);
+  drawTurned(screenCtx, lastFrame.source, lastFrame.turn, width, height);
 }
 
 /** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
 function notePaintedFrame(udid: string, width: number, height: number) {
-  const observedOrientation: Orientation = width > height ? 'landscape' : 'portrait';
   const frameSizeChanged = !displayedFrameSize || displayedFrameSize.width !== width || displayedFrameSize.height !== height;
   displayedFrameSize = { width, height };
   displayedFrameUdid = udid;
-  const orientationChanged = displayedFrameOrientation !== observedOrientation;
-  if (orientationChanged) {
-    displayedFrameOrientation = observedOrientation;
-    $('bezel').classList.toggle('landscape', observedOrientation === 'landscape');
-    if (uiMode === 'inspect') {
-      resetInspectState();
-      void loadInspectTree();
-    } else if (uiMode === 'annotate') {
-      annotateStrokes = [];
-      clearOverlay();
-    }
-  }
-  if (orientationChanged || frameSizeChanged) {
+  if (frameSizeChanged) {
     updateScreenBoxSize();
     applyZoom();
+    checkScreenGeometry();
   }
-  if (frameSizeChanged) checkScreenGeometry();
   wsFramesInSec++;
 }
 
@@ -358,6 +447,8 @@ function startTransport() {
             showToast(msg.message);
           } else if (msg.type === 'state_changed') {
             void refreshState(false);
+          } else if (msg.type === 'orientation' && msg.udid === snapshot?.activeUdid) {
+            applyOrientationReport(msg.device, msg.screen);
           } else if (msg.type === 'video_config' && msg.udid && msg.codec && msg.description) {
             configureVideo(wsGen, msg);
           }
@@ -570,7 +661,10 @@ function applySnapshot(next: PrivateAppSnapshot) {
     latestFrame = null;
     displayedFrameUdid = null;
     displayedFrameSize = null;
-    displayedFrameOrientation = next.activeDevice?.orientation ?? null;
+    reportedDevice = null;
+    reportedScreen = null;
+    requestedDevice = null;
+    lastRequestedDevice = null;
     clearLastFrame();
     resetLivePointer();
     // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
@@ -631,7 +725,6 @@ function applySnapshot(next: PrivateAppSnapshot) {
 
   const bezel = $('bezel');
   bezel.classList.toggle('frameless', !showBezel);
-  bezel.classList.toggle('landscape', getCurrentOrientation() === 'landscape');
 
   const needsSetup = !next.demoMode && next.env.state !== 'ready';
   const setupEl = $('setup-screen');
@@ -657,6 +750,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
   }
   updateScreenBoxSize();
   applyZoom();
+  updateDeviceRotation();  // the server's portrait/landscape counts when the helper has not reported
 }
 
 function updateScreenBoxSize() {
@@ -682,9 +776,8 @@ function updateScreenBoxSize() {
     refW = displayedFrameSize.width;
     refH = displayedFrameSize.height;
   } else if (snap.activeDevice) {
-    const dims = getEffectiveScreenDimensions(snap.activeDevice.screenPoints, getCurrentOrientation());
-    refW = dims.width;
-    refH = dims.height;
+    refW = snap.activeDevice.screenPoints.width;  // the panel's portrait layout
+    refH = snap.activeDevice.screenPoints.height;
   }
 
   let boxW: number;
@@ -699,6 +792,19 @@ function updateScreenBoxSize() {
   screenBox.style.width = `${boxW}px`;
   screenBox.style.height = `${boxH}px`;
   currentScreenBox = { width: boxW, height: boxH };
+  layoutOverlay();
+}
+
+/**
+ * The overlay (inspect boxes, annotations) is drawn in the app's upright coordinates, so it sits on the screen
+ * turned the way the app is turned within the panel.
+ */
+function layoutOverlay() {
+  const screen = screenOrientation();
+  const quarter = isLandscape(screen);
+  overlayCanvas.style.width = `${quarter ? currentScreenBox.height : currentScreenBox.width}px`;
+  overlayCanvas.style.height = `${quarter ? currentScreenBox.width : currentScreenBox.height}px`;
+  overlayCanvas.style.transform = `translate(-50%, -50%) rotate(${-clockwiseDegrees(screen)}deg)`;
 }
 
 function setZoom(next: number | 'fit') {
@@ -712,18 +818,22 @@ function setZoom(next: number | 'fit') {
 
 function applyZoom() {
   const bezel = $('bezel');
+  const snap = snapshot;
+  const showsDevice = Boolean(snap && (snap.demoMode || snap.env.state === 'ready'));
+  const angle = showsDevice ? deviceAngle : 0;
+  const sideways = Math.abs(Math.round(angle / 90)) % 2 === 1;
   if (zoomFactor === 'fit') {
     const stage = $('stage');
     const pad = showBezel ? 24 : 0;
-    const baseW = currentScreenBox.width + pad;
-    const baseH = currentScreenBox.height + pad;
+    const baseW = (sideways ? currentScreenBox.height : currentScreenBox.width) + pad;
+    const baseH = (sideways ? currentScreenBox.width : currentScreenBox.height) + pad;
     const availW = Math.max(200, stage.clientWidth - 32);
     const availH = Math.max(260, stage.clientHeight - 96);
-    const scale = Math.min(1.15, Math.max(0.45, Math.min(availW / baseW, availH / baseH)));
-    bezel.style.transform = `scale(${scale.toFixed(3)})`;
+    currentScale = Math.min(1.15, Math.max(0.45, Math.min(availW / baseW, availH / baseH)));
   } else {
-    bezel.style.transform = `scale(${zoomFactor})`;
+    currentScale = zoomFactor;
   }
+  bezel.style.transform = `scale(${currentScale.toFixed(3)}) rotate(${angle}deg)`;
   drawLastFrame();
 }
 
@@ -798,10 +908,25 @@ function resetLivePointer() {
 }
 
 function getLogicalPoint(e: PointerEvent): LogicalPoint | null {
-  const dev = snapshot?.activeDevice;
-  if (!dev) return null;
-  const rect = screenCanvas.getBoundingClientRect();
-  return clientToDevicePoint(e.clientX, e.clientY, rect, dev.screenPoints, getCurrentOrientation());
+  return snapshot?.activeDevice ? clientToScreenPoint(e.clientX, e.clientY) : null;
+}
+
+/**
+ * Maps a pointer position to the app's upright coordinates (pt), undoing the zoom and the drawn rotation:
+ * the device is turned by deviceAngle and the app within it by minus its own clockwise angle.
+ */
+function clientToScreenPoint(clientX: number, clientY: number): LogicalPoint {
+  const bounds = $('screen-box').getBoundingClientRect();  // its center is the rotation center
+  const screen = screenOrientation();
+  const quarter = isLandscape(screen);
+  const size = {
+    width: (quarter ? currentScreenBox.height : currentScreenBox.width) * currentScale,
+    height: (quarter ? currentScreenBox.width : currentScreenBox.height) * currentScale,
+  };
+  const center = { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+  const n = clientToRotatedBoxPoint(clientX, clientY, center, size, deviceAngle - clockwiseDegrees(screen));
+  const dims = getOverlayDimensions();
+  return { x: Math.round(n.x * dims.width), y: Math.round(n.y * dims.height) };
 }
 
 screenCanvas.addEventListener('pointerdown', (e) => {
@@ -920,7 +1045,9 @@ function isScreenFrozen(): boolean {
  */
 function getOverlayDimensions(): { width: number; height: number } {
   const dev = snapshot?.activeDevice;
-  return dev ? getEffectiveScreenDimensions(dev.screenPoints, getCurrentOrientation()) : { width: 393, height: 852 };
+  return dev
+    ? getEffectiveScreenDimensions(dev.screenPoints, isLandscape(screenOrientation()) ? 'landscape' : 'portrait')
+    : { width: 393, height: 852 };
 }
 
 /**
@@ -941,15 +1068,7 @@ function checkScreenGeometry() {
 }
 
 function clientToOverlayPoint(clientX: number, clientY: number): LogicalPoint {
-  const dims = getOverlayDimensions();
-  const rect = overlayCanvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
-  const normX = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  const normY = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-  return {
-    x: Math.round(normX * dims.width),
-    y: Math.round(normY * dims.height),
-  };
+  return clientToScreenPoint(clientX, clientY);
 }
 
 function formatInspectSummary(node: AxNode): string {
@@ -1198,12 +1317,18 @@ overlayCanvas.addEventListener('pointerup', stopAnnotateDraw);
 overlayCanvas.addEventListener('pointercancel', stopAnnotateDraw);
 overlayCanvas.addEventListener('lostpointercapture', stopAnnotateDraw);
 
+/** The screen as the app draws it (upright for the app, like `simctl io screenshot`), plus the overlay. */
 async function captureCompositeBase64(includeOverlay: boolean): Promise<string> {
   const out = document.createElement('canvas');
-  out.width = lastFrame?.width || screenCanvas.width || 393;
-  out.height = lastFrame?.height || screenCanvas.height || 852;
+  const panel = lastFramePanelSize() ?? { width: screenCanvas.width || 393, height: screenCanvas.height || 852 };
+  const screen = screenOrientation();
+  const quarter = isLandscape(screen);
+  out.width = quarter ? panel.height : panel.width;
+  out.height = quarter ? panel.width : panel.height;
   const ctx = out.getContext('2d')!;
-  ctx.drawImage(lastFrame ? lastFrame.source : screenCanvas, 0, 0, out.width, out.height);
+  // The panel holds the app turned by minus its clockwise angle; turning back by that angle makes it upright.
+  const source = lastFrame ? lastFrame.source : screenCanvas;
+  drawTurned(ctx, source, (lastFrame?.turn ?? 0) + clockwiseDegrees(screen), out.width, out.height);
   if (includeOverlay) {
     ctx.drawImage(overlayCanvas, 0, 0, out.width, out.height);
   }
@@ -1402,7 +1527,6 @@ async function runControl(action: string, payload?: Record<string, unknown>) {
     if (res?.structuredContent && res.structuredContent.env) {
       applySnapshot(res.structuredContent as PrivateAppSnapshot);
     }
-    if (typeof res?.structuredContent?.notice === 'string') showToast(res.structuredContent.notice);
     return res?.structuredContent ?? null;
   } catch (err: any) {
     showToast(String(err?.message || err));
@@ -1420,8 +1544,8 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
     } else if (act === 'statusbar-clean') {
       const ok = await runControl('status_bar', { time: '9:41', batteryLevel: 100, batteryState: 'charged', wifiBars: 3 });
       if (ok) showToast('Status bar set to 9:41');
-    } else if (act === 'rotate') {
-      await runControl('rotate');
+    } else if (act === 'rotate-left' || act === 'rotate-right') {
+      rotateDevice(act === 'rotate-left' ? 'left' : 'right');
     } else if (act === 'shutdown') {
       const ok = await runControl('shutdown');
       if (ok) showToast('Simulator shut down');
@@ -1538,7 +1662,8 @@ $('cap-badge').addEventListener('click', () => {
 });
 
 $('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
-$('pill-rotate').addEventListener('click', () => void runControl('rotate'));
+$('pill-rotate-left').addEventListener('click', () => rotateDevice('left'));
+$('pill-rotate-right').addEventListener('click', () => rotateDevice('right'));
 $('pill-shot').addEventListener('click', () => void attachScreenshotOrAnnotation('screenshots', false));
 $('pill-inspect').addEventListener('click', () => setUiMode(uiMode === 'inspect' ? 'live' : 'inspect'));
 $('pill-annotate').addEventListener('click', () => setUiMode(uiMode === 'annotate' ? 'live' : 'annotate'));

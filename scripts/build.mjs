@@ -50,7 +50,7 @@ if (process.platform === 'darwin') {
       'clang',
       '-fobjc-arc',
       '-O2',
-      '-mmacosx-version-min=13.0',  // VTPixelRotationSession
+      '-mmacosx-version-min=12.0',
       '-framework', 'Foundation',
       '-framework', 'IOSurface',
       '-framework', 'VideoToolbox',

@@ -2,13 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Orientation } from '../shared/types.js';
-
-/**
- * The orientation of the app on screen, as UIKit's UIInterfaceOrientation: 1 portrait, 2 portrait upside down,
- * 3 landscape right (the top of the device on the left), 4 landscape left (the top of the device on the right).
- */
-export type InterfaceOrientation = 1 | 2 | 3 | 4;
+import { isUIKitOrientation, type UIKitOrientation } from '../shared/orientation.js';
 
 /** A running `native/sim-input` inside one simulator (see the protocol comment in sim-input.m). */
 export interface SimInputSession {
@@ -18,46 +12,28 @@ export interface SimInputSession {
   /** The simulator has the hardware-button service this helper presses Home through. */
   readonly buttonsReady: boolean;
   /** The orientation of the app on screen, once the helper has reported it. */
-  readonly interfaceOrientation: InterfaceOrientation | null;
-  /** x and y are normalized to 0..1 in the main display's portrait (panel) coordinates; see toPanelPoint. */
+  readonly interfaceOrientation: UIKitOrientation | null;
+  /** The orientation of the simulated device, once the helper has reported it. */
+  readonly deviceOrientation: UIKitOrientation | null;
+  /** x and y are normalized to 0..1 in the main display's portrait (panel) coordinates (see toPanelPoint). */
   down(x: number, y: number): void;
   move(x: number, y: number): void;
   up(x: number, y: number): void;
   pressHome(): void;
-  /** Turns the simulated device; landscape is the device turned counter-clockwise (top on the left). */
-  rotate(to: Orientation): void;
+  /** Turns the simulated device; the app on screen follows if it supports that orientation. */
+  orientDevice(to: UIKitOrientation): void;
   stop(): void;
 }
 
 export interface SimInputCallbacks {
   onExit?: (reason: string) => void;
-  onOrientation?: (orientation: InterfaceOrientation) => void;
+  /** Either orientation changed (or was first reported). */
+  onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
 }
 
 export type SimInputStatus =
   | { kind: 'touchscreen' | 'buttons'; ready: boolean }
-  | { kind: 'orientation'; orientation: InterfaceOrientation };
-
-export function isLandscape(orientation: InterfaceOrientation | null): boolean {
-  return orientation === 3 || orientation === 4;
-}
-
-/**
- * Converts a point normalized to the upright screen (what the viewer sees) into the panel's portrait
- * coordinates, which is how the touchscreen reads touches in every orientation.
- */
-export function toPanelPoint(x: number, y: number, orientation: InterfaceOrientation | null): { x: number; y: number } {
-  switch (orientation) {
-    case 2:
-      return { x: 1 - x, y: 1 - y };
-    case 3:
-      return { x: 1 - y, y: x };
-    case 4:
-      return { x: y, y: 1 - x };
-    default:
-      return { x, y };
-  }
-}
+  | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
 
 /** The helper is built next to the bundled server: dist/server/index.js -> dist/bin/sim-input. */
 export function findSimInputBinary(): string | null {
@@ -66,7 +42,7 @@ export function findSimInputBinary(): string | null {
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Reads the helper's status lines ("touchscreen yes", "buttons no", "orientation 3", ...), which may arrive split across chunks. */
+/** Reads the helper's status lines ("touchscreen yes", "buttons no", "device 3", "orientation 3", ...), which may arrive split across chunks. */
 export class SimInputStatusParser {
   private pending = '';
   constructor(private readonly onStatus: (status: SimInputStatus) => void) {}
@@ -82,8 +58,9 @@ export class SimInputStatusParser {
         this.onStatus({ kind: service[1] as 'touchscreen' | 'buttons', ready: service[2] === 'yes' });
         continue;
       }
-      const orientation = /^orientation ([1-4])$/.exec(trimmed);
-      if (orientation) this.onStatus({ kind: 'orientation', orientation: Number(orientation[1]) as InterfaceOrientation });
+      const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
+      const value = orientation ? Number(orientation[2]) : null;
+      if (orientation && isUIKitOrientation(value)) this.onStatus({ kind: orientation[1] as 'orientation' | 'device', orientation: value });
     }
   }
 }
@@ -92,16 +69,18 @@ export class SimInputStatusParser {
 export function startSimInput(binary: string, udid: string, callbacks: SimInputCallbacks = {}): SimInputSession {
   const child = spawn('xcrun', ['simctl', 'spawn', udid, binary], { stdio: ['pipe', 'pipe', 'pipe'] });
   const ready = { touchscreen: false, buttons: false };
-  let orientation: InterfaceOrientation | null = null;
+  let screen: UIKitOrientation | null = null;
+  let device: UIKitOrientation | null = null;
   let ended = false;
   let stderrTail = '';
   const parser = new SimInputStatusParser((status) => {
-    if (status.kind === 'orientation') {
-      orientation = status.orientation;
-      if (!ended) callbacks.onOrientation?.(status.orientation);
-    } else {
+    if ('ready' in status) {
       ready[status.kind] = status.ready;
+      return;
     }
+    if (status.kind === 'orientation') screen = status.orientation;
+    else device = status.orientation;
+    if (!ended) callbacks.onOrientation?.(device, screen);
   });
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => parser.push(chunk));
@@ -132,13 +111,16 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
       return ready.buttons && !ended;
     },
     get interfaceOrientation() {
-      return orientation;
+      return screen;
+    },
+    get deviceOrientation() {
+      return device;
     },
     down: (x, y) => write(`down ${point(x, y)}`),
     move: (x, y) => write(`move ${point(x, y)}`),
     up: (x, y) => write(`up ${point(x, y)}`),
     pressHome: () => write('button home'),
-    rotate: (to) => write(`orient ${to === 'landscape' ? 3 : 1}`),  // UIDeviceOrientation portrait / landscape left
+    orientDevice: (to) => write(`orient ${to}`),
     stop() {
       if (ended) return;
       ended = true;

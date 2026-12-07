@@ -8,6 +8,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { findAxNodeByQuery, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
+import { isLandscape, isUIKitOrientation, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type {
   Appearance,
   DeviceInfo,
@@ -750,10 +751,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const next: Orientation =
           args.orientation === 'landscape' || args.orientation === 'portrait'
             ? args.orientation
-            : (hub.deviceOrientation(udid) ?? target.orientation) === 'landscape'
+            : target.orientation === 'landscape'
               ? 'portrait'
               : 'landscape';
-        const onScreen = await hub.rotate(udid, next);
+        const device = hub.deviceOrientation(udid);
+        // Landscape keeps whichever landscape the device is already in, otherwise turns it to the left.
+        const to: UIKitOrientation = next === 'portrait' ? 1 : device && isLandscape(device) ? device : 3;
+        const onScreen = await hub.rotate(udid, to);
         if (onScreen === null) await backend.setOrientation(udid, next);
         await manager.refreshDevices();
         if (udid === manager.getActiveUdid()) {
@@ -958,13 +962,13 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const target = await resolveTargetDevice(activeUdid);
       const backend = manager.getBackend();
 
-      let notice: string | undefined;
       if (action === 'rotate') {
-        const current = hub.deviceOrientation(target.udid) ?? target.orientation;
-        const next: Orientation = current === 'landscape' ? 'portrait' : 'landscape';
-        const onScreen = await hub.rotate(target.udid, next);
+        // The pane names the device orientation it is animating to; without one, toggle portrait and landscape.
+        const current = hub.deviceOrientation(target.udid) ?? (target.orientation === 'landscape' ? 3 : 1);
+        const to: UIKitOrientation = isUIKitOrientation(payload.to) ? payload.to : isLandscape(current) ? 1 : 3;
+        const next = toPortraitOrLandscape(to);
+        const onScreen = await hub.rotate(target.udid, to, false);
         if (onScreen === null) await backend.setOrientation(target.udid, next);
-        if (onScreen !== null && onScreen !== next) notice = `The device is now in ${next}, but this screen does not rotate`;
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
@@ -986,7 +990,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         hub.restartStream();
         hub.broadcastJson({ type: 'state_changed' });
       }
-      return { content: [{ type: 'text', text: notice ?? 'ok' }], structuredContent: notice ? { ...snapshot, notice } : snapshot };
+      return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 
     if (name === 'app_logs') {

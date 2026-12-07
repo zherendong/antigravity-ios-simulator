@@ -1,18 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { classifyGesture, clientToDevicePoint } from '../src/ui/input-mapper.js';
+import { classifyGesture, clientToRotatedBoxPoint } from '../src/ui/input-mapper.js';
 
 describe('input-mapper', () => {
-  const screen = { width: 393, height: 852, scale: 3 };
+  const center = { x: 200, y: 250 };
+  const size = { width: 200, height: 400 };  // the box before turning
 
-  it('maps portrait canvas coordinates to logical points', () => {
-    const bounds = { left: 100, top: 50, width: 200, height: 400 };
-    expect(clientToDevicePoint(200, 250, bounds, screen, 'portrait')).toEqual({ x: 197, y: 426 });
+  it('maps positions in an unturned box', () => {
+    expect(clientToRotatedBoxPoint(200, 250, center, size, 0)).toEqual({ x: 0.5, y: 0.5 });
+    expect(clientToRotatedBoxPoint(100, 50, center, size, 0)).toEqual({ x: 0, y: 0 });
   });
 
-  it('swaps logical width/height in landscape mode and clamps out-of-bounds values', () => {
-    const bounds = { left: 0, top: 0, width: 500, height: 250 };
-    expect(clientToDevicePoint(500, 250, bounds, screen, 'landscape')).toEqual({ x: 852, y: 393 });
-    expect(clientToDevicePoint(-40, -10, bounds, screen, 'landscape')).toEqual({ x: 0, y: 0 });
+  it('undoes a quarter turn either way', () => {
+    // Turned clockwise, the box's top-left corner is drawn at the top-right of its bounds.
+    const cw = clientToRotatedBoxPoint(400, 150, center, size, 90);
+    expect(cw.x).toBeCloseTo(0);
+    expect(cw.y).toBeCloseTo(0);
+    // Turned counter-clockwise (or three quarters clockwise), it is drawn at the bottom-left.
+    for (const angle of [-90, 270]) {
+      const ccw = clientToRotatedBoxPoint(0, 350, center, size, angle);
+      expect(ccw.x).toBeCloseTo(0);
+      expect(ccw.y).toBeCloseTo(0);
+    }
+  });
+
+  it('undoes a half turn and clamps positions outside the box', () => {
+    const half = clientToRotatedBoxPoint(300, 450, center, size, 180);
+    expect(half.x).toBeCloseTo(0);
+    expect(half.y).toBeCloseTo(0);
+    expect(clientToRotatedBoxPoint(-500, 2000, center, size, 0)).toEqual({ x: 0, y: 1 });
   });
 
   it('classifies short movement as tap and enforces >=35ms duration for swipes', () => {

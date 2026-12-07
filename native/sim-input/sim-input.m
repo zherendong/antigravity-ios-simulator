@@ -15,16 +15,19 @@
 // Rotation sets the simulated device orientation with BackBoardServices'
 // BKSHIDServicesSetDeviceOrientationForAutomation (allowed by the com.apple.backboardd.setDeviceOrientation
 // entitlement), the call CoreSimulator's own orientation control server makes. The app on screen then rotates
-// if it supports that orientation. The interface orientation is watched with FrontBoardServices'
-// FBSOrientationObserver. Touch coordinates stay in the panel's portrait layout whatever the orientation.
+// if it supports that orientation. The device orientation is watched with BackBoardServices' BKSAccelerometer
+// (passive orientation events) and the interface orientation with FrontBoardServices' FBSOrientationObserver,
+// so rotations made by other tools are reported too. Touch coordinates stay in the panel's portrait layout
+// whatever the orientation.
 //
 // stdin:  one command per line: "down x y", "move x y", "up x y", with x and y normalized to 0..1 in the main
 //         display's portrait coordinates; "button home"; or "orient N" with N a UIDeviceOrientation
 //         (1 portrait, 2 upside down, 3 landscape left, 4 landscape right). The program exits when stdin closes.
 // stdout: "touchscreen yes|no" and "buttons yes|no" at start and whenever they change (re-checked every
 //         second), so the caller knows whether to send input here or use another input path; and
-//         "orientation N" with N the UIInterfaceOrientation of the app on screen (1 portrait, 2 upside down,
-//         3 landscape right, 4 landscape left) at start and whenever it changes.
+//         "device N" with N the UIDeviceOrientation and "orientation N" with N the UIInterfaceOrientation of
+//         the app on screen, at start and whenever they change. Both use UIKit's numbering: 1 portrait,
+//         2 upside down, 3 landscape with the top of the device on the left, 4 with the top on the right.
 
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
@@ -67,13 +70,34 @@ static uint64_t buttons;      // sender ID of the CoreDevice mainScreenButtons s
 static int reportedTouchscreen = -1, reportedButtons = -1;
 static void (*SetDeviceOrientation)(int);  // NULL if BackBoardServices lacks it
 static id orientationObserver;             // FBSOrientationObserver, nil if unavailable
-static long long reportedOrientation = -1;
+static long long reportedOrientation = -1, reportedDeviceOrientation = -1;
+static id accelerometer;  // BKSAccelerometer, nil if unavailable
 
 static void reportOrientation(long long orientation) {
   if (orientation < 1 || orientation > 4 || orientation == reportedOrientation) return;
   reportedOrientation = orientation;
   printf("orientation %lld\n", orientation);
 }
+
+// Face up, face down and unknown keep the last upright orientation, as the system does.
+static void reportDeviceOrientation(long long orientation) {
+  if (orientation < 1 || orientation > 4 || orientation == reportedDeviceOrientation) return;
+  reportedDeviceOrientation = orientation;
+  printf("device %lld\n", orientation);
+}
+
+static void pollDeviceOrientation(void) {
+  if (accelerometer) reportDeviceOrientation(MSG(long long, id, SEL)(accelerometer, NSSelectorFromString(@"currentDeviceOrientation")));
+}
+
+@interface SimInputAccelerometerDelegate : NSObject
+@end
+@implementation SimInputAccelerometerDelegate
+- (void)accelerometer:(id)sender didChangeDeviceOrientation:(long long)orientation {
+  dispatch_async(dispatch_get_main_queue(), ^{ reportDeviceOrientation(orientation); });
+}
+@end
+static SimInputAccelerometerDelegate *accelerometerDelegate;
 
 static void refreshServices(void) {
   uint64_t foundTouchscreen = 0, foundButtons = 0;
@@ -170,11 +194,23 @@ int main(int argc, char **argv) {
       fprintf(stderr, "sim-input: could not create the HID dispatch client\n");
       return 1;
     }
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) { refreshServices(); }];
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+      refreshServices();
+      pollDeviceOrientation();
+    }];
 
     void *backboard = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
     SetDeviceOrientation = backboard ? dlsym(backboard, "BKSHIDServicesSetDeviceOrientationForAutomation") : NULL;
     dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
+    Class accelerometerClass = NSClassFromString(@"BKSAccelerometer");
+    if (accelerometerClass) {
+      accelerometer = [[accelerometerClass alloc] init];
+      accelerometerDelegate = [SimInputAccelerometerDelegate new];
+      MSG(void, id, SEL, id)(accelerometer, NSSelectorFromString(@"setDelegate:"), accelerometerDelegate);
+      MSG(void, id, SEL, BOOL)(accelerometer, NSSelectorFromString(@"setPassiveOrientationEvents:"), YES);
+      MSG(void, id, SEL, BOOL)(accelerometer, NSSelectorFromString(@"setOrientationEventsEnabled:"), YES);
+      pollDeviceOrientation();
+    }
     Class observerClass = NSClassFromString(@"FBSOrientationObserver");
     if (observerClass) {
       orientationObserver = [[observerClass alloc] init];

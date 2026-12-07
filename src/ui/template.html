@@ -180,7 +180,7 @@
         0 0 0 2px #52525b,
         0 0 0 4px #18181b,
         0 18px 42px rgba(0, 0, 0, 0.28);
-      transition: transform 0.15s ease;
+      transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
       transform-origin: center center;
     }
     .bezel.frameless {
@@ -189,7 +189,6 @@
       background: transparent;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
     }
-    .bezel.landscape { border-radius: 36px; }
 
     .screen-box {
       position: relative;
@@ -200,18 +199,23 @@
       background: #0a0a0c;
     }
     .bezel.frameless .screen-box { border-radius: 12px; }
-    .bezel.landscape .screen-box {
-      width: 540px;
-      height: 250px;
-      border-radius: 26px;
-    }
 
-    canvas#screen, canvas#overlay {
+    canvas#screen {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
       display: block;
+    }
+    /* Sized and turned by layoutOverlay() to match the app's orientation within the panel. */
+    canvas#overlay {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 100%;
+      height: 100%;
+      display: block;
+      transform: translate(-50%, -50%);
     }
     canvas#screen { touch-action: none; cursor: pointer; }
     canvas#overlay { pointer-events: none; }
@@ -450,7 +454,8 @@
             <button data-act="appearance-light">Appearance: Light</button>
             <button data-act="statusbar-clean">Clean Status Bar (9:41)</button>
             <div class="sep"></div>
-            <button data-act="rotate">Rotate Orientation</button>
+            <button data-act="rotate-left">Rotate Left</button>
+            <button data-act="rotate-right">Rotate Right</button>
             <button data-act="shutdown">Shut Down Simulator</button>
             <div class="sep"></div>
             <button data-act="toggle-demo" id="menu-demo-btn">Switch to Demo Mode</button>
@@ -533,7 +538,8 @@
       <!-- Bottom Floating Toolbar -->
       <div class="floating-pill" id="floating-pill">
         <button class="icon-btn" id="pill-home" title="Home Button">⌂</button>
-        <button class="icon-btn" id="pill-rotate" title="Rotate">↻</button>
+        <button class="icon-btn" id="pill-rotate-left" title="Rotate Left">⟲</button>
+        <button class="icon-btn" id="pill-rotate-right" title="Rotate Right">⟳</button>
         <button class="icon-btn" id="pill-shot" title="Screenshot &amp; Attach to Chat">📷</button>
         <button class="icon-btn" id="pill-inspect" title="DevTools Element Inspector">⌖</button>
         <button class="icon-btn" id="pill-annotate" title="Annotate Screenshot &amp; Send">✎</button>

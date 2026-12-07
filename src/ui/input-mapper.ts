@@ -5,13 +5,6 @@ export interface LogicalPoint {
   y: number;
 }
 
-export interface CanvasBounds {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
 export function getEffectiveScreenDimensions(
   screenPoints: ScreenPoints,
   orientation: Orientation,
@@ -22,25 +15,25 @@ export function getEffectiveScreenDimensions(
 }
 
 /**
- * Maps browser client coordinates inside the rendered simulator canvas to
- * clamped logical device points (pt), accounting for portrait/landscape orientation.
+ * Maps a client position to a box drawn turned clockwise by `angleDeg` about `center`, with `size` its on-screen
+ * size before turning. Returns the position normalized to 0..1 across the box's own width and height, clamped.
  */
-export function clientToDevicePoint(
+export function clientToRotatedBoxPoint(
   clientX: number,
   clientY: number,
-  bounds: CanvasBounds,
-  screenPoints: ScreenPoints,
-  orientation: Orientation,
+  center: { x: number; y: number },
+  size: { width: number; height: number },
+  angleDeg: number,
 ): LogicalPoint {
-  const { width, height } = getEffectiveScreenDimensions(screenPoints, orientation);
-  if (bounds.width <= 0 || bounds.height <= 0) {
-    return { x: 0, y: 0 };
-  }
-  const normX = Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width));
-  const normY = Math.max(0, Math.min(1, (clientY - bounds.top) / bounds.height));
+  if (size.width <= 0 || size.height <= 0) return { x: 0, y: 0 };
+  const a = (-angleDeg * Math.PI) / 180;
+  const dx = clientX - center.x;
+  const dy = clientY - center.y;
+  const localX = dx * Math.cos(a) - dy * Math.sin(a);
+  const localY = dx * Math.sin(a) + dy * Math.cos(a);
   return {
-    x: Math.round(normX * width),
-    y: Math.round(normY * height),
+    x: Math.max(0, Math.min(1, localX / size.width + 0.5)),
+    y: Math.max(0, Math.min(1, localY / size.height + 0.5)),
   };
 }
 
