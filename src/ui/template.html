@@ -217,7 +217,9 @@
       display: block;
       transform: translate(-50%, -50%);
     }
-    canvas#screen { touch-action: none; cursor: pointer; }
+    /* The hand cursors are set up by installTouchCursors() in main.ts. */
+    canvas#screen { touch-action: none; cursor: var(--touch-cursor, pointer); }
+    canvas#screen.pressing { cursor: var(--touch-cursor-pressed, pointer); }
     canvas#overlay { pointer-events: none; }
     canvas#overlay.interactive { pointer-events: auto; cursor: crosshair; }
 

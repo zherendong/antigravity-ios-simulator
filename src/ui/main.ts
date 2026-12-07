@@ -882,6 +882,61 @@ let serverSupportsTouch = false;
 /** A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release. */
 let liveTouch: { udid: string; last: LogicalPoint; latest: LogicalPoint | null; framePending: boolean } | null = null;
 
+// --- Touch cursor: a pointing hand over the screen; while pressing, tap arcs in front of the fingertip ---
+const HAND_SVG =
+  '<g transform="translate(3 7) scale(0.78)" stroke="#1f2937" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">' +
+  '<path fill="#ffffff" d="M11.5 2.5C10.1 2.5 9 3.6 9 5V15.5L7.6 14.2C6.6 13.3 5 13.4 4.2 14.4C3.4 15.4 3.5 16.8 4.4 17.7L9.6 23.4' +
+  'C11.2 25.6 13.7 27 16.5 27H18.5C22.6 27 26 23.6 26 19.5V14.5C26 13.4 25.1 12.5 24 12.5C22.9 12.5 22 13.4 22 14.5V13.5' +
+  'C22 12.4 21.1 11.5 20 11.5C18.9 11.5 18 12.4 18 13.5V12.5C18 11.4 17.1 10.5 16 10.5C14.9 10.5 14 11.4 14 12.5V5' +
+  'C14 3.6 12.9 2.5 11.5 2.5Z"/><path fill="none" d="M14 12.5V16.5M18 13.5V17M22 14.5V17.5"/></g>';
+const TAP_ARCS = 'M7.8 7.5A4.5 4.5 0 0 1 16.2 7.5M5.5 5.3A7.5 7.5 0 0 1 18.5 5.3';
+const TAP_ARCS_SVG =
+  `<g fill="none" stroke-linecap="round"><path stroke="#ffffff" stroke-width="3.4" d="${TAP_ARCS}"/>` +
+  `<path stroke="#2563eb" stroke-width="1.7" d="${TAP_ARCS}"/></g>`;
+/** The fingertip, in the cursor's 32 x 32 CSS pixels. */
+const HAND_HOTSPOT = '12 9';
+/** A quick click still shows the tap arcs this long. */
+const MIN_PRESS_MS = 160;
+
+function touchCursorValue(pressed: boolean, sharpOnHiDpi: boolean): string {
+  const url = (size: number) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 32 32">${HAND_SVG}${pressed ? TAP_ARCS_SVG : ''}</svg>`;
+    return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  };
+  const image = sharpOnHiDpi ? `-webkit-image-set(${url(32)} 1x, ${url(64)} 2x)` : url(32);
+  return `${image} ${HAND_HOTSPOT}, pointer`;
+}
+
+function installTouchCursors() {
+  for (const [property, pressed] of [['--touch-cursor', false], ['--touch-cursor-pressed', true]] as const) {
+    const sharp = touchCursorValue(pressed, true);
+    document.documentElement.style.setProperty(property, CSS.supports('cursor', sharp) ? sharp : touchCursorValue(pressed, false));
+  }
+}
+installTouchCursors();
+
+let pressShownUntil = 0;
+let pressTimer: number | null = null;
+
+function showPress(on: boolean) {
+  if (pressTimer !== null) window.clearTimeout(pressTimer);
+  pressTimer = null;
+  if (on) {
+    screenCanvas.classList.add('pressing');
+    pressShownUntil = performance.now() + MIN_PRESS_MS;
+    return;
+  }
+  const wait = pressShownUntil - performance.now();
+  if (wait <= 0) {
+    screenCanvas.classList.remove('pressing');
+  } else {
+    pressTimer = window.setTimeout(() => {
+      pressTimer = null;
+      screenCanvas.classList.remove('pressing');
+    }, wait);
+  }
+}
+
 function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
   cmdSeq++;
@@ -899,6 +954,7 @@ function endLiveTouch(pt?: LogicalPoint | null) {
 
 function resetLivePointer() {
   endLiveTouch();
+  showPress(false);
   if (activePointerId !== null) {
     try { screenCanvas.releasePointerCapture(activePointerId); } catch {}
     activePointerId = null;
@@ -939,6 +995,7 @@ screenCanvas.addEventListener('pointerdown', (e) => {
   pointerDownPt = pt;
   pointerDownUdid = displayedFrameUdid;
   pointerDownTs = performance.now();
+  showPress(true);
   try { screenCanvas.setPointerCapture(e.pointerId); } catch {}
   // With the WebSocket open the finger goes down on the simulator right away; otherwise the gesture is
   // replayed as a tap or swipe on release through MCP.
@@ -1001,6 +1058,7 @@ screenCanvas.addEventListener('pointerup', (e) => {
 screenCanvas.addEventListener('pointercancel', resetLivePointer);
 screenCanvas.addEventListener('lostpointercapture', () => {
   endLiveTouch();
+  showPress(false);
   activePointerId = null;
   pointerDownPt = null;
   pointerDownUdid = null;
