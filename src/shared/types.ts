@@ -58,8 +58,8 @@ export interface DeviceInfo {
   appearance?: Appearance;
   /** iPhone or iPad (from the device type); the pane draws the matching frame. */
   family?: DeviceFamily;
-  /** A foldable's position, once the in-simulator helper has reported it: closed shows the cover screen, open the inner one. */
-  fold?: 'closed' | 'open';
+  /** A foldable's position, once the in-simulator helper has reported it. */
+  fold?: FoldPosition;
 }
 
 export type DeviceFamily = 'iphone' | 'ipad';
@@ -85,6 +85,9 @@ export interface Rect {
   width: number;
   height: number;
 }
+
+/** A foldable's position: closed shows the cover screen; half open (the hinge at 130°) and open show the inner one. */
+export type FoldPosition = 'closed' | 'half_open' | 'open';
 
 export interface AxNode {
   type: string;

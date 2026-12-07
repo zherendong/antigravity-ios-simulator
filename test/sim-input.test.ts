@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { SimInputStatusParser } from '../src/driver/sim-input.js';
+import { foldPositionOf, SimInputStatusParser } from '../src/driver/sim-input.js';
 import { fromPanelRect, isLandscape, toPanelPoint, turnDevice, type UIKitOrientation } from '../src/shared/orientation.js';
 import { SimulatorWsHub } from '../src/server/ws-hub.js';
 
@@ -16,7 +16,9 @@ describe('SimInputStatusParser', () => {
           ? `${status.kind} ${status.ready}`
           : 'display' in status
             ? `display ${status.display.name} ${status.display.width}x${status.display.height}`
-            : `${status.kind} ${status.orientation}`,
+            : 'degrees' in status
+              ? `hinge ${status.degrees}`
+              : `${status.kind} ${status.orientation}`,
       ),
     );
     parser.push('touchscreen y');
@@ -24,7 +26,7 @@ describe('SimInputStatusParser', () => {
     parser.push('tion 3\norientation 9\ndevice 6\ntouchscreen no\naccessibility yes\nfold yes\nhinge 87\ndisplay inner 2007x2853\n');
     expect(seen).toEqual([
       'touchscreen true', 'keyboard true', 'buttons true', 'device 3', 'orientation 3', 'touchscreen false', 'accessibility true',
-      'fold true', 'display inner 2007x2853',
+      'fold true', 'hinge 87', 'display inner 2007x2853',
     ]);
   });
 });
@@ -88,8 +90,10 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onDisplay?: (display: { name: 'cover' | 'inner'; width: number; height: number }) => void;
+    onHinge?: (degrees: number) => void;
   } = {};
   let foldDisplay: 'cover' | 'inner' = 'cover';
+  let foldHinge = 0;
   const session = {
     udid: UDID,
     touchscreenReady: ready,
@@ -109,10 +113,13 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     stop: () => void helperCalls.push('stop'),
     foldReady: false,
     display: null as { name: 'cover' | 'inner'; width: number; height: number } | null,
+    hinge: null as number | null,
     setHinge: (degrees: number, ms?: number) => {
       helperCalls.push(`hinge ${degrees} ${ms}`);
       const display = degrees > 90 ? { name: 'inner' as const, width: 2007, height: 2853 } : { name: 'cover' as const, width: 1398, height: 2034 };
       setTimeout(() => {
+        session.hinge = degrees;
+        callbacks.onHinge?.(degrees);
         session.display = display;
         callbacks.onDisplay?.(display);
       }, 10);
@@ -143,11 +150,17 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     refreshDevices: async () => [],
     startVideoStream: () => null,
     foldDisplay: () => foldDisplay,
+    foldPosition: () => foldPositionOf(foldDisplay, foldHinge),
     setFoldDisplay: (_u: string, display: { name: 'cover' | 'inner' }) => {
       const changed = display.name !== foldDisplay;
       foldDisplay = display.name;
       backendCalls.push(`fold display ${display.name}`);
       return changed;
+    },
+    setFoldHinge: (_u: string, degrees: number) => {
+      const before = foldPositionOf(foldDisplay, foldHinge);
+      foldHinge = degrees;
+      return foldPositionOf(foldDisplay, foldHinge) !== before;
     },
     startFrameStream: () => ({ stop() {} }),
     startSimInput: (c: typeof callbacks) => {
@@ -342,20 +355,29 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls.at(-1)).toBe('up2 0.500,0.347 0.500,0.653');
   });
 
-  it('folds a foldable open and closed, waiting until it uses the matching display', async () => {
+  it('folds a foldable open, half open and closed, waiting until the helper reports each position', async () => {
     const made = setup(true);
     hub = made.hub;
     made.session.foldReady = true;
-    expect(await hub.fold(UDID, true)).toBe('open');
-    expect(await hub.fold(UDID, false)).toBe('closed');
-    expect(made.helperCalls).toEqual(['hinge 180 500', 'hinge 0 500']);
-    expect(made.backendCalls).toEqual(['fold display inner', 'fold display cover']);
+    expect(await hub.fold(UDID, 'open')).toBe('open');
+    expect(await hub.fold(UDID, 'half_open')).toBe('half_open');
+    expect(await hub.fold(UDID, 'closed')).toBe('closed');
+    expect(made.helperCalls).toEqual(['hinge 180 500', 'hinge 130 500', 'hinge 0 500']);
+    expect(made.backendCalls).toEqual(['fold display inner', 'fold display inner', 'fold display cover']);
+  });
+
+  it('tells half open from open by the hinge reading, which trails a moving hinge', () => {
+    expect(foldPositionOf('cover', 130)).toBe('closed');
+    expect(foldPositionOf('inner', 96)).toBe('half_open');  // on the way from closed to 130 degrees
+    expect(foldPositionOf('inner', 133)).toBe('half_open');  // on the way down from 180 degrees
+    expect(foldPositionOf('inner', 163)).toBe('open');  // the last reading while opening fully
+    expect(foldPositionOf('inner', null)).toBe('open');
   });
 
   it('does not fold a simulator that has no hinge', async () => {
     const made = setup(true);
     hub = made.hub;
-    expect(await hub.fold(UDID, true)).toBeNull();
+    expect(await hub.fold(UDID, 'open')).toBeNull();
     expect(made.helperCalls).toEqual([]);
   });
 
@@ -372,7 +394,7 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     made.session.foldReady = true;
     made.session.deviceOrientation = null as any;
     made.session.interfaceOrientation = 4;
-    await hub.fold(UDID, true);
+    await hub.fold(UDID, 'open');
     await tick();
     expect(seen.at(-1)).toEqual([4, 4]);  // held the way the inner screen's content is turned
     ws.close();

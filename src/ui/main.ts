@@ -3,7 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import type { AxNode, DeviceFrame, DeviceInfo, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
+import type { AxNode, DeviceFrame, DeviceInfo, FoldPosition, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
 import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
@@ -827,8 +827,9 @@ function loadDeviceFrame(dev: DeviceInfo) {
 function layoutDeviceFrame() {
   const bezel = $('bezel');
   const box = $('screen-box');
-  // Xcode's artwork shows a foldable closed; open, it gets the drawn frame.
-  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid && snapshot?.activeDevice?.fold !== 'open' ? deviceFrame : null;
+  // Xcode's artwork shows a foldable closed; on its inner screen it gets the drawn frame.
+  const fold = snapshot?.activeDevice?.fold;
+  const frame = showBezel && snapshot?.activeUdid === deviceFrameUdid && (!fold || fold === 'closed') ? deviceFrame : null;
   bezel.classList.toggle('chrome', Boolean(frame));
   if (!frame) {
     framePadding = null;
@@ -852,18 +853,24 @@ function layoutDeviceFrame() {
   box.style.webkitMaskImage = mask;
 }
 
-/** Closed and Open buttons for a foldable (shown once its helper has reported it), the current position highlighted. */
+const FOLD_BUTTONS = [
+  ['pill-fold-closed', 'closed', 'Closing…'],
+  ['pill-fold-half', 'half_open', 'Opening halfway…'],
+  ['pill-fold-open', 'open', 'Opening…'],
+] as const;
+
+/** A foldable's position buttons (shown once its helper has reported it), the current position highlighted. */
 function updateFoldControls() {
   const fold = snapshot?.activeDevice?.state === 'Booted' ? snapshot.activeDevice.fold : undefined;
-  for (const [id, state] of [['pill-fold-closed', 'closed'], ['pill-fold-open', 'open']] as const) {
+  for (const [id, state] of FOLD_BUTTONS) {
     $(id).style.display = fold ? 'inline-flex' : 'none';
     $(id).classList.toggle('active', fold === state);
   }
 }
 
-async function foldDevice(state: 'closed' | 'open') {
+async function foldDevice(state: FoldPosition) {
   if (snapshot?.activeDevice?.fold === state) return;
-  showToast(state === 'open' ? 'Opening…' : 'Closing…');
+  showToast(FOLD_BUTTONS.find(([, position]) => position === state)?.[2] ?? 'Folding…');
   await runControl('fold', { state });
   void refreshState(false).catch(() => {});
 }
@@ -2005,8 +2012,7 @@ $('cap-badge').addEventListener('click', () => {
 $('pill-home').addEventListener('click', () => void sendManualInput({ type: 'button', button: 'home' }));
 $('pill-rotate-left').addEventListener('click', () => rotateDevice('left'));
 $('pill-rotate-right').addEventListener('click', () => rotateDevice('right'));
-$('pill-fold-closed').addEventListener('click', () => void foldDevice('closed'));
-$('pill-fold-open').addEventListener('click', () => void foldDevice('open'));
+for (const [id, state] of FOLD_BUTTONS) $(id).addEventListener('click', () => void foldDevice(state));
 $('pill-shot').addEventListener('click', () => void attachScreenshotOrAnnotation('screenshots', false));
 $('pill-inspect').addEventListener('click', () => setUiMode(uiMode === 'inspect' ? 'live' : 'inspect'));
 $('pill-annotate').addEventListener('click', () => setUiMode(uiMode === 'annotate' ? 'live' : 'annotate'));

@@ -33306,6 +33306,11 @@ function startSimAx(binary, udid, developerDir, callbacks = {}) {
 
 // src/driver/sim-input.ts
 import { spawn as spawn2 } from "node:child_process";
+var FOLD_HINGE_DEGREES = { closed: 0, half_open: 130, open: 180 };
+function foldPositionOf(display, hinge) {
+  if (display === "cover") return "closed";
+  return hinge !== null && hinge <= (FOLD_HINGE_DEGREES.half_open + FOLD_HINGE_DEGREES.open) / 2 ? "half_open" : "open";
+}
 var SimInputStatusParser = class {
   constructor(onStatus) {
     this.onStatus = onStatus;
@@ -33327,6 +33332,11 @@ var SimInputStatusParser = class {
         this.onStatus({ kind: "display", display: { name: display[1], width: Number(display[2]), height: Number(display[3]) } });
         continue;
       }
+      const hinge = /^hinge (\d+(?:\.\d+)?)$/.exec(trimmed);
+      if (hinge) {
+        this.onStatus({ kind: "hinge", degrees: Number(hinge[1]) });
+        continue;
+      }
       const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
       const value = orientation ? Number(orientation[2]) : null;
       if (orientation && isUIKitOrientation(value)) this.onStatus({ kind: orientation[1], orientation: value });
@@ -33339,6 +33349,7 @@ function startSimInput(binary, udid, callbacks = {}) {
   let appAccessibility = null;
   let foldReady = false;
   let foldDisplay = null;
+  let hinge = null;
   let screen = null;
   let device = null;
   let ended = false;
@@ -33348,6 +33359,11 @@ function startSimInput(binary, udid, callbacks = {}) {
       const changed = foldDisplay?.name !== status.display.name;
       foldDisplay = status.display;
       if (changed && !ended) callbacks.onDisplay?.(status.display);
+      return;
+    }
+    if (status.kind === "hinge") {
+      hinge = status.degrees;
+      if (!ended) callbacks.onHinge?.(status.degrees);
       return;
     }
     if ("ready" in status) {
@@ -33401,6 +33417,9 @@ function startSimInput(binary, udid, callbacks = {}) {
     },
     get display() {
       return ended ? null : foldDisplay;
+    },
+    get hinge() {
+      return ended ? null : hinge;
     },
     get interfaceOrientation() {
       return screen;
@@ -35218,6 +35237,8 @@ var BackendManager = class {
   logHandle = null;
   /** A foldable's display in use, as the in-simulator helper reports it; its size replaces the cover screen's. */
   foldDisplays = /* @__PURE__ */ new Map();
+  /** A foldable's hinge angle as the in-simulator helper last reported it; it tells half open from open. */
+  foldHinges = /* @__PURE__ */ new Map();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
   booting = /* @__PURE__ */ new Set();
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
@@ -35408,18 +35429,32 @@ var BackendManager = class {
     }
     return changed;
   }
+  /** Records a foldable's hinge angle; returns true when its position (closed, half open or open) changed. */
+  setFoldHinge(udid, degrees) {
+    const before = this.foldPosition(udid);
+    this.foldHinges.set(udid, degrees);
+    const device = this.devicesCache.find((d2) => d2.udid === udid);
+    if (device) this.applyFold(device);
+    return this.foldPosition(udid) !== before;
+  }
   /** The display a foldable uses now (`cover` for any other device). */
   foldDisplay(udid) {
     return this.foldDisplays.get(udid)?.name ?? "cover";
   }
+  /** A foldable's position, or null before its helper has reported the display in use (or for another device). */
+  foldPosition(udid) {
+    const display = this.foldDisplays.get(udid);
+    return display ? foldPositionOf(display.name, this.foldHinges.get(udid) ?? null) : null;
+  }
   applyFold(device) {
     if (device.state !== "Booted") {
       this.foldDisplays.delete(device.udid);
+      this.foldHinges.delete(device.udid);
       return;
     }
     const display = this.foldDisplays.get(device.udid);
     if (!display) return;
-    device.fold = display.name === "inner" ? "open" : "closed";
+    device.fold = foldPositionOf(display.name, this.foldHinges.get(device.udid) ?? null);
     if (display.name === "inner") {
       const scale = device.screenPoints.scale || 1;
       const width = Math.round(Math.min(display.width, display.height) / scale);
@@ -37968,6 +38003,10 @@ function findAxNodeByQuery(root, query) {
 }
 
 // src/server/tools.ts
+var FOLD_WORDS = { closed: "closed", half_open: "half open", open: "open" };
+function isFoldPosition(value) {
+  return value === "closed" || value === "half_open" || value === "open";
+}
 var APP_URI = "ui://ios-simulator/app.html";
 var STATE_URI = "sim://state";
 var LOGS_URI = "sim://logs/recent.txt";
@@ -38041,7 +38080,7 @@ var MODEL_TOOLS = [
   {
     name: "sim_interact",
     title: "Interact with Simulator",
-    description: "Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), rotation, or folding (a foldable such as the iPhone Duo, closed or open) to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.",
+    description: "Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), rotation, or folding (a foldable such as the iPhone Duo: closed, half open or open) to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.",
     inputSchema: {
       type: "object",
       properties: {
@@ -38077,8 +38116,8 @@ var MODEL_TOOLS = [
         },
         state: {
           type: "string",
-          enum: ["closed", "open"],
-          description: 'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen, open the inner screen.'
+          enum: ["closed", "half_open", "open"],
+          description: 'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen; half_open (the hinge at 130 degrees) and open show the inner screen.'
         },
         udid: { type: "string" }
       },
@@ -38644,9 +38683,9 @@ function createIosSimulatorMcpServer(deps) {
         return { content: [{ type: "text", text: `Pressed hardware button "${btn}".` }] };
       }
       if (action === "fold") {
-        const want = args.state === "closed" ? "closed" : args.state === "open" ? "open" : null;
-        if (!want) throw new Error('action="fold" needs state: "closed" or "open".');
-        const result = await hub2.fold(udid, want === "open");
+        const want = isFoldPosition(args.state) ? args.state : null;
+        if (!want) throw new Error('action="fold" needs state: "closed", "half_open" or "open".');
+        const result = await hub2.fold(udid, want);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager2.refreshDevices();
         hub2.broadcastJson({ type: "state_changed" });
@@ -38656,7 +38695,12 @@ function createIosSimulatorMcpServer(deps) {
         const long = device ? Math.max(device.screenPoints.width, device.screenPoints.height) : 0;
         const size = !device ? "" : device.orientation === "landscape" ? ` The screen is now ${long}x${short} pt (landscape).` : ` The screen is now ${short}x${long} pt (portrait).`;
         return {
-          content: [{ type: "text", text: result === want ? `Folded ${target.name} ${want}.${size}` : `Asked to fold ${target.name} ${want}, but it is still ${result}.` }]
+          content: [
+            {
+              type: "text",
+              text: result === want ? `Folded ${target.name} ${FOLD_WORDS[want]}.${size}` : `Asked to fold ${target.name} ${FOLD_WORDS[want]}, but it is ${FOLD_WORDS[result]}.`
+            }
+          ]
         };
       }
       if (action === "rotate") {
@@ -38860,10 +38904,10 @@ function createIosSimulatorMcpServer(deps) {
         if (onScreen === null) await backend.setOrientation(target.udid, next);
         manager2.coordinator.recordHumanStep({ kind: "rotate", summary: `Rotated to ${next}` });
       } else if (action === "fold") {
-        const open2 = payload.state === "open";
-        const result = await hub2.fold(target.udid, open2);
+        if (!isFoldPosition(payload.state)) throw new Error('A fold needs state: "closed", "half_open" or "open".');
+        const result = await hub2.fold(target.udid, payload.state);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        manager2.coordinator.recordHumanStep({ kind: "fold", summary: `Folded ${result}` });
+        manager2.coordinator.recordHumanStep({ kind: "fold", summary: `Folded ${FOLD_WORDS[result]}` });
       } else if (action === "appearance") {
         const appearance = payload.appearance === "light" ? "light" : "dark";
         await backend.setAppearance(target.udid, appearance);
@@ -39540,6 +39584,10 @@ var SimulatorWsHub = class {
           this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
           this.broadcastJson({ type: "state_changed" });
         }
+      },
+      onHinge: (degrees) => {
+        if (this.simInput !== session) return;
+        if (this.manager.setFoldHinge(udid, degrees)) this.broadcastJson({ type: "state_changed" });
       }
     });
     this.simInput = session;
@@ -39560,18 +39608,17 @@ var SimulatorWsHub = class {
     if (this.clients.size > 0) this.ensureFrameStream();
   }
   /**
-   * Folds the active foldable closed or open through the in-simulator helper and resolves once SpringBoard has moved
-   * to the matching display (or after 3 s) to the position it ends in; null when the simulator does not fold or the
-   * helper is not available.
+   * Folds the active foldable to `position` through the in-simulator helper and resolves, once the helper reports
+   * that position (or after 3 s), to the position it ends in; null when the simulator does not fold or the helper is
+   * not available.
    */
-  async fold(udid, open2) {
+  async fold(udid, position) {
     const session = await this.helperFor(udid, "touchscreen");
     if (!session || !session.foldReady) return null;
-    session.setHinge(open2 ? 180 : 0, 500);
-    const wanted = open2 ? "inner" : "cover";
+    session.setHinge(FOLD_HINGE_DEGREES[position], 500);
     const deadline = Date.now() + 3e3;
-    while (Date.now() < deadline && session.display?.name !== wanted && this.simInput === session) await sleep(50);
-    return session.display?.name === "inner" ? "open" : "closed";
+    while (Date.now() < deadline && this.manager.foldPosition(udid) !== position && this.simInput === session) await sleep(50);
+    return this.manager.foldPosition(udid) ?? "closed";
   }
   stopSimInput() {
     const session = this.simInput;

@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { DeviceInfo, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { DeviceInfo, FoldPosition, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
 import { LEFT_SHIFT, resolveHidKey, splitUtf8, textToKeyStrokes } from '../driver/hid-keys.js';
-import type { SimInputSession } from '../driver/sim-input.js';
+import { FOLD_HINGE_DEGREES, type SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
 
@@ -760,6 +760,10 @@ export class SimulatorWsHub {
           this.broadcastJson({ type: 'state_changed' });
         }
       },
+      onHinge: (degrees) => {
+        if (this.simInput !== session) return;
+        if (this.manager.setFoldHinge(udid, degrees)) this.broadcastJson({ type: 'state_changed' });
+      },
     });
     this.simInput = session;
   }
@@ -782,18 +786,17 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Folds the active foldable closed or open through the in-simulator helper and resolves once SpringBoard has moved
-   * to the matching display (or after 3 s) to the position it ends in; null when the simulator does not fold or the
-   * helper is not available.
+   * Folds the active foldable to `position` through the in-simulator helper and resolves, once the helper reports
+   * that position (or after 3 s), to the position it ends in; null when the simulator does not fold or the helper is
+   * not available.
    */
-  async fold(udid: string, open: boolean): Promise<'closed' | 'open' | null> {
+  async fold(udid: string, position: FoldPosition): Promise<FoldPosition | null> {
     const session = await this.helperFor(udid, 'touchscreen');
     if (!session || !session.foldReady) return null;
-    session.setHinge(open ? 180 : 0, 500);
-    const wanted = open ? 'inner' : 'cover';
+    session.setHinge(FOLD_HINGE_DEGREES[position], 500);
     const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && session.display?.name !== wanted && this.simInput === session) await sleep(50);
-    return session.display?.name === 'inner' ? 'open' : 'closed';
+    while (Date.now() < deadline && this.manager.foldPosition(udid) !== position && this.simInput === session) await sleep(50);
+    return this.manager.foldPosition(udid) ?? 'closed';
   }
 
   private stopSimInput(): void {

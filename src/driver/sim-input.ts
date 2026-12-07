@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { isUIKitOrientation, type UIKitOrientation } from '../shared/orientation.js';
+import type { FoldPosition } from '../shared/types.js';
 
 /** A running `native/sim-input` inside one simulator (see the protocol comment in sim-input.m). */
 export interface SimInputSession {
@@ -16,6 +17,8 @@ export interface SimInputSession {
   readonly foldReady: boolean;
   /** A foldable's display in use (cover while closed, inner while open), with its size in pixels. */
   readonly display: FoldDisplay | null;
+  /** A foldable's hinge angle in degrees as CoreMotion last reported it (0 closed, 180 open). */
+  readonly hinge: number | null;
   /** The orientation of the app on screen, once the helper has reported it. */
   readonly interfaceOrientation: UIKitOrientation | null;
   /** The orientation of the simulated device, once the helper has reported it. */
@@ -48,6 +51,18 @@ export interface SimInputSession {
   stop(): void;
 }
 
+/** The hinge angle each fold position is set to. At 130° SpringBoard keeps the inner screen whether the hinge comes from closed or from open. */
+export const FOLD_HINGE_DEGREES: Record<FoldPosition, number> = { closed: 0, half_open: 130, open: 180 };
+
+/**
+ * A foldable's position from the display in use and the hinge angle last read. Readings trail a moving hinge by tens
+ * of degrees, so half open and open are told apart halfway between their angles.
+ */
+export function foldPositionOf(display: FoldDisplay['name'], hinge: number | null): FoldPosition {
+  if (display === 'cover') return 'closed';
+  return hinge !== null && hinge <= (FOLD_HINGE_DEGREES.half_open + FOLD_HINGE_DEGREES.open) / 2 ? 'half_open' : 'open';
+}
+
 /** Which of a foldable's displays is in use, and its size in pixels. */
 export interface FoldDisplay {
   name: 'cover' | 'inner';
@@ -61,11 +76,14 @@ export interface SimInputCallbacks {
   onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
   /** A foldable's display in use changed (or was first reported). */
   onDisplay?: (display: FoldDisplay) => void;
+  /** A foldable's hinge angle changed by a degree or more. */
+  onHinge?: (degrees: number) => void;
 }
 
 export type SimInputStatus =
   | { kind: 'touchscreen' | 'keyboard' | 'buttons' | 'accessibility' | 'fold'; ready: boolean }
   | { kind: 'display'; display: FoldDisplay }
+  | { kind: 'hinge'; degrees: number }
   | { kind: 'orientation' | 'device'; orientation: UIKitOrientation };
 
 /**
@@ -92,6 +110,11 @@ export class SimInputStatusParser {
         this.onStatus({ kind: 'display', display: { name: display[1] as 'cover' | 'inner', width: Number(display[2]), height: Number(display[3]) } });
         continue;
       }
+      const hinge = /^hinge (\d+(?:\.\d+)?)$/.exec(trimmed);
+      if (hinge) {
+        this.onStatus({ kind: 'hinge', degrees: Number(hinge[1]) });
+        continue;
+      }
       const orientation = /^(orientation|device) ([1-4])$/.exec(trimmed);
       const value = orientation ? Number(orientation[2]) : null;
       if (orientation && isUIKitOrientation(value)) this.onStatus({ kind: orientation[1] as 'orientation' | 'device', orientation: value });
@@ -106,6 +129,7 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
   let appAccessibility: boolean | null = null;
   let foldReady = false;
   let foldDisplay: FoldDisplay | null = null;
+  let hinge: number | null = null;
   let screen: UIKitOrientation | null = null;
   let device: UIKitOrientation | null = null;
   let ended = false;
@@ -115,6 +139,11 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
       const changed = foldDisplay?.name !== status.display.name;
       foldDisplay = status.display;
       if (changed && !ended) callbacks.onDisplay?.(status.display);
+      return;
+    }
+    if (status.kind === 'hinge') {
+      hinge = status.degrees;
+      if (!ended) callbacks.onHinge?.(status.degrees);
       return;
     }
     if ('ready' in status) {
@@ -166,6 +195,9 @@ export function startSimInput(binary: string, udid: string, callbacks: SimInputC
     },
     get display() {
       return ended ? null : foldDisplay;
+    },
+    get hinge() {
+      return ended ? null : hinge;
     },
     get interfaceOrientation() {
       return screen;

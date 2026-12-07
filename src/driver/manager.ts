@@ -1,5 +1,5 @@
 import { clockwiseDegrees, fromPanelRect, isLandscape, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
-import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FramePayload } from '../shared/types.js';
+import type { AxNode, BackendCapabilities, DeviceFrame, DeviceInfo, EnvStatus, FoldPosition, FramePayload } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -10,7 +10,7 @@ import type {
 import type { NativeHelperPaths } from './native-helpers.js';
 import { renderDeviceFrame } from './device-frames.js';
 import { isUnloadedApp, SimAxError, startSimAx, type DeviceTypeScreen, type SimAxSession, type SimAxTree } from './sim-ax.js';
-import { startSimInput, type FoldDisplay, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
+import { foldPositionOf, startSimInput, type FoldDisplay, type SimInputCallbacks, type SimInputSession } from './sim-input.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
 import { probeEnvironment } from './env-check.js';
@@ -41,6 +41,8 @@ export class BackendManager {
   private logHandle: LogStreamHandle | null = null;
   /** A foldable's display in use, as the in-simulator helper reports it; its size replaces the cover screen's. */
   private foldDisplays = new Map<string, FoldDisplay>();
+  /** A foldable's hinge angle as the in-simulator helper last reported it; it tells half open from open. */
+  private foldHinges = new Map<string, number>();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
   private booting = new Set<string>();
   /** Interface orientation reported from inside a booted simulator; it overrides the driver's guess. */
@@ -247,19 +249,35 @@ export class BackendManager {
     return changed;
   }
 
+  /** Records a foldable's hinge angle; returns true when its position (closed, half open or open) changed. */
+  setFoldHinge(udid: string, degrees: number): boolean {
+    const before = this.foldPosition(udid);
+    this.foldHinges.set(udid, degrees);
+    const device = this.devicesCache.find((d) => d.udid === udid);
+    if (device) this.applyFold(device);
+    return this.foldPosition(udid) !== before;
+  }
+
   /** The display a foldable uses now (`cover` for any other device). */
   foldDisplay(udid: string): 'cover' | 'inner' {
     return this.foldDisplays.get(udid)?.name ?? 'cover';
   }
 
+  /** A foldable's position, or null before its helper has reported the display in use (or for another device). */
+  foldPosition(udid: string): FoldPosition | null {
+    const display = this.foldDisplays.get(udid);
+    return display ? foldPositionOf(display.name, this.foldHinges.get(udid) ?? null) : null;
+  }
+
   private applyFold(device: DeviceInfo): void {
     if (device.state !== 'Booted') {
       this.foldDisplays.delete(device.udid);
+      this.foldHinges.delete(device.udid);
       return;
     }
     const display = this.foldDisplays.get(device.udid);
     if (!display) return;
-    device.fold = display.name === 'inner' ? 'open' : 'closed';
+    device.fold = foldPositionOf(display.name, this.foldHinges.get(device.udid) ?? null);
     if (display.name === 'inner') {
       const scale = device.screenPoints.scale || 1;
       const width = Math.round(Math.min(display.width, display.height) / scale);

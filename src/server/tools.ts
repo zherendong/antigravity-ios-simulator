@@ -12,6 +12,7 @@ import { isLandscape, isUIKitOrientation, toPortraitOrLandscape, type UIKitOrien
 import type {
   Appearance,
   DeviceInfo,
+  FoldPosition,
   HardwareButton,
   Orientation,
   PrivateAppSnapshot,
@@ -21,6 +22,13 @@ import type {
 import type { BackendManager } from '../driver/manager.js';
 import type { PluginStore } from './store.js';
 import type { SimulatorWsHub } from './ws-hub.js';
+
+/** A foldable's positions as tool replies and recorded steps name them. */
+const FOLD_WORDS: Record<FoldPosition, string> = { closed: 'closed', half_open: 'half open', open: 'open' };
+
+function isFoldPosition(value: unknown): value is FoldPosition {
+  return value === 'closed' || value === 'half_open' || value === 'open';
+}
 
 export const APP_URI = 'ui://ios-simulator/app.html';
 export const STATE_URI = 'sim://state';
@@ -108,7 +116,7 @@ const MODEL_TOOLS = [
     name: 'sim_interact',
     title: 'Interact with Simulator',
     description:
-      'Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), rotation, or folding (a foldable such as the iPhone Duo, closed or open) to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
+      'Send taps, swipes, two-finger pinches, text input, keys, hardware buttons (home, lock, siri), rotation, or folding (a foldable such as the iPhone Duo: closed, half open or open) to an iOS Simulator using logical device points (pt) or accessibility label/identifier. A pinch moves two fingers apart (scale above 1, zoom in) or together (below 1, zoom out) around (x, y), default the screen center, optionally turning them by angle degrees clockwise. A swipe that starts within 10 pt of the screen edge (16 pt at the bottom) is a system edge gesture: up from the bottom goes home, a short swipe up from the bottom with a long durationMs opens the app switcher, down from the top shows Notification Center, down from the top-right corner shows Control Center.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -144,8 +152,9 @@ const MODEL_TOOLS = [
         },
         state: {
           type: 'string',
-          enum: ['closed', 'open'],
-          description: 'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen, open the inner screen.',
+          enum: ['closed', 'half_open', 'open'],
+          description:
+            'action="fold", for a foldable such as the iPhone Duo: closed shows the cover screen; half_open (the hinge at 130 degrees) and open show the inner screen.',
         },
         udid: { type: 'string' },
       },
@@ -789,9 +798,9 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       }
 
       if (action === 'fold') {
-        const want = args.state === 'closed' ? 'closed' : args.state === 'open' ? 'open' : null;
-        if (!want) throw new Error('action="fold" needs state: "closed" or "open".');
-        const result = await hub.fold(udid, want === 'open');
+        const want = isFoldPosition(args.state) ? args.state : null;
+        if (!want) throw new Error('action="fold" needs state: "closed", "half_open" or "open".');
+        const result = await hub.fold(udid, want);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager.refreshDevices();
         hub.broadcastJson({ type: 'state_changed' });
@@ -805,7 +814,12 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
             ? ` The screen is now ${long}x${short} pt (landscape).`
             : ` The screen is now ${short}x${long} pt (portrait).`;
         return {
-          content: [{ type: 'text', text: result === want ? `Folded ${target.name} ${want}.${size}` : `Asked to fold ${target.name} ${want}, but it is still ${result}.` }],
+          content: [
+            {
+              type: 'text',
+              text: result === want ? `Folded ${target.name} ${FOLD_WORDS[want]}.${size}` : `Asked to fold ${target.name} ${FOLD_WORDS[want]}, but it is ${FOLD_WORDS[result]}.`,
+            },
+          ],
         };
       }
 
@@ -1051,10 +1065,10 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         if (onScreen === null) await backend.setOrientation(target.udid, next);
         manager.coordinator.recordHumanStep({ kind: 'rotate', summary: `Rotated to ${next}` });
       } else if (action === 'fold') {
-        const open = payload.state === 'open';
-        const result = await hub.fold(target.udid, open);
+        if (!isFoldPosition(payload.state)) throw new Error('A fold needs state: "closed", "half_open" or "open".');
+        const result = await hub.fold(target.udid, payload.state);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        manager.coordinator.recordHumanStep({ kind: 'fold', summary: `Folded ${result}` });
+        manager.coordinator.recordHumanStep({ kind: 'fold', summary: `Folded ${FOLD_WORDS[result]}` });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
         await backend.setAppearance(target.udid, appearance);

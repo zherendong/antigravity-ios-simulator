@@ -310,8 +310,12 @@ describe('BackendManager element tree', () => {
     expect(manager.foldDisplay(UDID)).toBe('inner');
     const [listed] = await manager.refreshDevices();  // kept across a device list refresh
     expect(listed).toMatchObject({ fold: 'open', screenPoints: { width: 669, height: 951 } });
+    expect(manager.setFoldHinge(UDID, 130)).toBe(true);
+    expect(manager.getActiveDevice()).toMatchObject({ fold: 'half_open', screenPoints: { width: 669, height: 951 } });
+    expect(manager.setFoldHinge(UDID, 131)).toBe(false);
     expect(manager.setFoldDisplay(UDID, { name: 'cover', width: 1398, height: 2034 })).toBe(true);
     expect(manager.getActiveDevice()).toMatchObject({ fold: 'closed', screenPoints: { width: 466, height: 678, scale: 3 } });
+    expect(manager.foldPosition(UDID)).toBe('closed');
   });
 
   it("puts an open foldable's element frames in the upright screen, from the home screen and from apps", async () => {
