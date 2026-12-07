@@ -47,6 +47,8 @@ let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
 let lastRemeasureKey: string | null = null;
+/** The newest painted frame at full size: shown at display resolution, and used for screenshots/annotations. */
+let lastFrame: { source: VideoFrame | ImageBitmap; width: number; height: number } | null = null;
 let prevActiveState: string | null = null;
 // H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
 let h264Supported = false;
@@ -100,16 +102,43 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
         bmp.close();
         continue;
       }
-      if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
-        screenCanvas.width = bmp.width;
-        screenCanvas.height = bmp.height;
-      }
-      screenCtx.drawImage(bmp, 0, 0);
-      notePaintedFrame(next.udid, bmp.width, bmp.height);
-      bmp.close();
+      keepLastFrame(bmp, bmp.width, bmp.height);
+      notePaintedFrame(next.udid, bmp.width, bmp.height);  // may resize the screen box first
+      drawLastFrame();
     } catch {}
   }
   rendering = false;
+}
+
+function keepLastFrame(source: VideoFrame | ImageBitmap, width: number, height: number) {
+  if (lastFrame && lastFrame.source !== source) lastFrame.source.close();
+  lastFrame = { source, width, height };
+}
+
+function clearLastFrame() {
+  lastFrame?.source.close();
+  lastFrame = null;
+  screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+}
+
+/**
+ * Draws the newest frame into the screen canvas at the size it is actually shown (box size x zoom x device
+ * pixel ratio) with high-quality smoothing. Letting the browser shrink a full-size canvas through CSS uses a
+ * cheap filter that blurs and aliases text.
+ */
+function drawLastFrame() {
+  if (!lastFrame) return;
+  const rect = screenCanvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const width = rect.width > 0 ? Math.min(lastFrame.width, Math.round(rect.width * dpr)) : lastFrame.width;
+  const height = rect.height > 0 ? Math.min(lastFrame.height, Math.round(rect.height * dpr)) : lastFrame.height;
+  if (screenCanvas.width !== width || screenCanvas.height !== height) {
+    screenCanvas.width = width;
+    screenCanvas.height = height;
+  }
+  screenCtx.imageSmoothingEnabled = true;
+  screenCtx.imageSmoothingQuality = 'high';
+  screenCtx.drawImage(lastFrame.source, 0, 0, width, height);
 }
 
 /** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
@@ -228,19 +257,18 @@ function decodeVideoChunk(gen: number, udid: string, key: boolean, timestamp: nu
 }
 
 function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
+  let kept = false;
   try {
     // While Inspect/Annotate freeze the picture, keep decoding (so the decoder stays in sync) but do not paint.
     if (gen !== transportGen || (snapshot?.activeUdid && udid !== snapshot.activeUdid) || isScreenFrozen()) return;
     const width = frame.displayWidth;
     const height = frame.displayHeight;
-    if (screenCanvas.width !== width || screenCanvas.height !== height) {
-      screenCanvas.width = width;
-      screenCanvas.height = height;
-    }
-    screenCtx.drawImage(frame, 0, 0);
-    notePaintedFrame(udid, width, height);
+    keepLastFrame(frame, width, height);
+    kept = true;
+    notePaintedFrame(udid, width, height);  // may resize the screen box first
+    drawLastFrame();
   } finally {
-    frame.close();
+    if (!kept) frame.close();
   }
 }
 
@@ -543,7 +571,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     displayedFrameUdid = null;
     displayedFrameSize = null;
     displayedFrameOrientation = next.activeDevice?.orientation ?? null;
-    screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+    clearLastFrame();
     resetLivePointer();
     // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
     if (uiMode !== 'live') setUiMode('live');
@@ -593,7 +621,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
   prevActiveState = dev?.state ?? null;
   if (activeStateChanged) {
     if (dev?.state !== 'Booted') {
-      screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+      clearLastFrame();
       displayedFrameUdid = null;
     }
     startTransport();
@@ -696,6 +724,7 @@ function applyZoom() {
   } else {
     bezel.style.transform = `scale(${zoomFactor})`;
   }
+  drawLastFrame();
 }
 
 window.addEventListener('resize', () => {
@@ -1171,10 +1200,10 @@ overlayCanvas.addEventListener('lostpointercapture', stopAnnotateDraw);
 
 async function captureCompositeBase64(includeOverlay: boolean): Promise<string> {
   const out = document.createElement('canvas');
-  out.width = screenCanvas.width || 393;
-  out.height = screenCanvas.height || 852;
+  out.width = lastFrame?.width || screenCanvas.width || 393;
+  out.height = lastFrame?.height || screenCanvas.height || 852;
   const ctx = out.getContext('2d')!;
-  ctx.drawImage(screenCanvas, 0, 0, out.width, out.height);
+  ctx.drawImage(lastFrame ? lastFrame.source : screenCanvas, 0, 0, out.width, out.height);
   if (includeOverlay) {
     ctx.drawImage(overlayCanvas, 0, 0, out.width, out.height);
   }

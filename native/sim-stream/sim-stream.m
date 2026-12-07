@@ -6,7 +6,7 @@
 // callbacks: each new frame is encoded right away, at most --fps times per second (the simulator draws
 // up to 120 Hz), so a still screen costs nothing and motion is not re-sampled on a fixed clock.
 //
-// Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 12000] [--developer-dir <dir>]
+// Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>]
 //
 // stdout: binary messages, each [1-byte type][4-byte big-endian payload length][payload]
 //   type 1  video config  UTF-8 JSON {"codec","width","height","description"}; description is the
@@ -138,7 +138,7 @@ static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFl
 static VTCompressionSessionRef session;
 static int32_t sessionWidth, sessionHeight;
 static double fps = 120, scale = 1.0;
-static int kbps = 12000;
+static int kbps = 24000;
 
 static void setProperty(CFStringRef key, CFTypeRef value) { VTSessionSetProperty(session, key, value); }
 
@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
       else if ([flag isEqualToString:@"--developer-dir"]) developerDir = value;
       else fail([NSString stringWithFormat:@"Unknown option %@", flag]);
     }
-    if (!udid) fail(@"Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 12000] [--developer-dir <dir>]");
+    if (!udid) fail(@"Usage: sim-stream --udid <UDID> [--fps 120] [--scale 1.0] [--kbps 24000] [--developer-dir <dir>]");
 
     if (!dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW)) {
       fail(@"CoreSimulator.framework is not available");
