@@ -53,8 +53,15 @@ const ui = await esbuild.build({
 const template = fs.readFileSync(path.join(root, 'src', 'ui', 'template.html'), 'utf8');
 const htmlWithPlaceholder = template.replace('/*__INLINE_SCRIPT__*/', () => ui.outputFiles[0].text);
 
-// 3. Build id from the content itself, so the same sources always give the same dist/
-const buildId = crypto.createHash('sha256').update(serverJs).update(htmlWithPlaceholder).digest('hex').slice(0, 12);
+// 3. Build id from the version and the content, so the same sources always give the same dist/, and a release
+//    that only changes the version still counts as a new build for the launcher
+const buildId = crypto
+  .createHash('sha256')
+  .update(pkg.version)
+  .update(serverJs)
+  .update(htmlWithPlaceholder)
+  .digest('hex')
+  .slice(0, 12);
 const html = htmlWithPlaceholder.split(BUILD_ID_PLACEHOLDER).join(buildId);
 
 // 4. Licenses of every bundled package

@@ -27,6 +27,8 @@ The native helpers (`native/`) are compiled into the plugin's data folder on the
 
 ## Releasing
 
+`agy plugin install https://github.com/zherendong/antigravity-ios-simulator` clones the default branch as it is at that moment, and running it again replaces the installation, so every push to `main` reaches users who install or update from GitHub. Keep `main` releasable.
+
 1. Set the same new version in `package.json` and `plugin.json` (the build fails if they differ). Antigravity uses the `plugin.json` version to detect updates.
 2. `npm run build`, then commit `dist/` with the version change.
 3. Tag the commit (for example `v0.2.0`) and push.
