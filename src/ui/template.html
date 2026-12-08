@@ -223,9 +223,9 @@
       transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
       transform-origin: center center;
     }
-    /* Pressing the frame starts a touch at the screen's edge (see beginPointer in main.ts). */
+    /* Pressing the frame starts a touch at the screen's edge (see beginPointer in touch.ts). */
     .bezel.touchable { cursor: var(--touch-cursor, pointer); }
-    /* The two fingers of an Option-drag (see FingerPair in main.ts). */
+    /* The two fingers of an Option-drag (see FingerPair in touch.ts). */
     .finger-dot {
       position: fixed;
       width: 24px;
@@ -243,7 +243,7 @@
     /* iPads: a narrower frame and smaller screen corners than an iPhone's. */
     .bezel.ipad { border-radius: 24px; padding: 11px; }
     .bezel.ipad .screen-box { border-radius: 12px; }
-    /* A model's frame drawn from Xcode's device artwork (see layoutDeviceFrame in main.ts); the screen takes the
+    /* A model's frame drawn from Xcode's device artwork (see layoutDeviceFrame in layout.ts); the screen takes the
        model's own shape from a mask. */
     .bezel.chrome {
       border-radius: 0;
@@ -260,8 +260,8 @@
     }
     /* Turning the device for a change of screen (a foldable opening or closing) is not animated: the fold is. */
     .bezel.instant { transition: none; }
-    /* A foldable drawn as a solid model while it folds, half open or turning over (see duo-model.ts and the
-       foldables section of main.ts): the bezel's own picture gives way to it. */
+    /* A foldable drawn as a solid model while it folds, half open or turning over (see duo-model.ts and
+       fold.ts): the bezel's own picture gives way to it. */
     .bezel.folded { background-image: none !important; background-color: transparent !important; box-shadow: none !important; }
     .bezel.folded > .screen-box { visibility: hidden; }
     .duo-host { position: absolute; left: 50%; top: 50%; width: 0; height: 0; display: none; pointer-events: none; }
@@ -280,7 +280,7 @@
     .duo-side { position: absolute; left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
     .duo-hinge { position: absolute; left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
     .duo-shade { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
-    /* A foldable's hinge angle, above the toolbar: it moves with every fold (see updateFoldControls in main.ts). */
+    /* A foldable's hinge angle, above the toolbar: it moves with every fold (see updateFoldControls in fold.ts). */
     .hinge-slider {
       position: absolute;
       bottom: 62px;
@@ -335,7 +335,7 @@
       display: block;
       transform: translate(-50%, -50%);
     }
-    /* The hand cursors are set up by installTouchCursors() in main.ts. */
+    /* The hand cursors are set up by installTouchCursors() in touch.ts. */
     canvas#screen { touch-action: none; cursor: var(--touch-cursor, pointer); }
     canvas#screen.pressing { cursor: var(--touch-cursor-pressed, pointer); }
     canvas#overlay { pointer-events: none; }
@@ -679,7 +679,7 @@
 
       <div id="toast" class="toast"></div>
 
-      <!-- A foldable's hinge angle, 0 closed to 180 open; the position buttons are its presets (see the fold controls in main.ts). -->
+      <!-- A foldable's hinge angle, 0 closed to 180 open; the position buttons are its presets (see the fold controls in fold.ts). -->
       <div class="hinge-slider" id="hinge-slider" title="Hinge angle">
         <input type="range" id="hinge-range" min="0" max="180" step="1" value="130" aria-label="Hinge angle" />
         <output id="hinge-value">130°</output>
@@ -690,7 +690,7 @@
         <button class="icon-btn" id="pill-home" title="Home Button">⌂</button>
         <button class="icon-btn" id="pill-rotate-left" title="Rotate Left">⟲</button>
         <button class="icon-btn" id="pill-rotate-right" title="Rotate Right">⟳</button>
-        <!-- A foldable's position (see updateFoldControls in main.ts); hidden for other devices. -->
+        <!-- A foldable's position (see updateFoldControls in fold.ts); hidden for other devices. -->
         <button class="icon-btn fold-btn" id="pill-fold-closed" title="Closed (cover screen)" style="display:none">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4" y="1.5" width="6" height="11" rx="1.2"/></svg>
         </button>
