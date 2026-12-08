@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import type { AxNode, DeviceFrame, DeviceInfo, FoldPosition, FoldScreen, FoldState, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
 import { DuoModel, rightTurnFor } from './duo-model.js';
+import { foldPositionAt } from '../shared/types.js';
 import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
@@ -949,8 +950,15 @@ function targetHinge(): number {
   return activeFold()?.hinge ?? 180;
 }
 let lastHingeSent = 0;
-/** How long the pane's own drawing of a fold, or of a turn to the other screen, takes. */
-const FOLD_DRAW_MS = 450;
+/**
+ * How long the pane draws a fold of `degrees`: about two thirds of a second all the way, less for less, so the hinge
+ * moves at a steady pace whichever position it goes to.
+ */
+function foldDrawMs(degrees: number): number {
+  return Math.round(260 + 420 * Math.min(1, Math.abs(degrees) / 180));
+}
+/** A turn to the other screen takes at least this long, however little the hinge moves. */
+const TURN_MS = 400;
 /** A screen the pane switched to ahead of the server stands this long at most (a fold SpringBoard does not follow at once takes a few seconds). */
 const PENDING_SCREEN_MS = 9000;
 const HALF_OPEN_DEGREES = 130;
@@ -1119,8 +1127,10 @@ function setShownScreen(screen: FoldScreen) {
     drawLastFrame();
   }
   if (activeFold() && foldSyncedUdid === snapshot?.activeUdid) {
-    animateFacing(facingFor(screen));
-    animateHinge(targetHinge());
+    // The device turns over while the hinge moves, both over the same time.
+    const ms = Math.max(TURN_MS, foldDrawMs(targetHinge() - shownHinge));
+    animateFacing(facingFor(screen), ms);
+    animateHinge(targetHinge(), undefined, ms);
   }
   updateModel();
 }
@@ -1132,7 +1142,7 @@ function endPendingScreen() {
 }
 
 /** Moves the drawn hinge to `to` degrees (easing out), then runs `then`. */
-function animateHinge(to: number, then?: () => void, ms = FOLD_DRAW_MS) {
+function animateHinge(to: number, then?: () => void, ms = foldDrawMs(to - shownHinge)) {
   if (Math.abs(to - shownHinge) < 0.5 && !then) {
     if (!hingeAnimation) {
       shownHinge = to;
@@ -1145,7 +1155,7 @@ function animateHinge(to: number, then?: () => void, ms = FOLD_DRAW_MS) {
 }
 
 /** Turns the drawn device toward `to` (0 the inner screen facing the viewer, 1 the cover). */
-function animateFacing(to: number, ms = FOLD_DRAW_MS) {
+function animateFacing(to: number, ms = TURN_MS) {
   if (Math.abs(to - shownFacing) < 0.001) {
     facingAnimation = null;
     shownFacing = to;
@@ -1177,8 +1187,10 @@ function stepHinge(now: number) {
   if (!hinge && !facing) return;
   let hingeDone = false;
   if (hinge) {
+    // A fold eases in and out like a hinge moved by hand; the short steps of a dragged slider only ease out.
     const t = Math.min(1, (now - hinge.start) / hinge.ms);
-    shownHinge = hinge.from + (hinge.to - hinge.from) * ease(t);
+    const e = hinge.ms > 150 ? (1 - Math.cos(Math.PI * t)) / 2 : ease(t);
+    shownHinge = hinge.from + (hinge.to - hinge.from) * e;
     hingeDone = t >= 1;
   }
   if (facing) {
@@ -1186,8 +1198,10 @@ function stepHinge(now: number) {
     const t = Math.min(1, (now - facing.start) / facing.ms);
     const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
     shownFacing = facing.from + (facing.to - facing.from) * e;
-    // The right half moves from where it was to where it ends up for the hinge drawn now; the left swings about it.
-    shownRight = facing.rightFrom + (rightTurnFor(shownHinge, facing.to) - facing.rightFrom) * e;
+    // The right half moves straight from where it was to where it ends up, for the angle the hinge is heading to; the
+    // left half swings about it.
+    const heading = hingeAnimation?.to ?? shownHinge;
+    shownRight = facing.rightFrom + (rightTurnFor(heading, facing.to) - facing.rightFrom) * e;
     if (t >= 1) {
       facingAnimation = null;
       shownRight = null;
@@ -1205,8 +1219,9 @@ function stepHinge(now: number) {
   if (hingeAnimation || facingAnimation) scheduleHingeStep();
 }
 
-/** Shows the model or the flat frame, and poses the model as drawn now. */
+/** Shows the model or the flat frame, poses the model as drawn now, and moves the fold controls with it. */
 function updateModel() {
+  updateFoldControls();
   const shown = modelShown();
   $('bezel').classList.toggle('folded', shown);
   duoHost.classList.toggle('visible', shown);
@@ -1215,16 +1230,20 @@ function updateModel() {
   paintModelScreen();
 }
 
-/** The position buttons and, half open, the hinge slider (shown once the server has read the foldable). */
+/**
+ * The position buttons and the hinge slider, one control (shown once the server has read the foldable): the slider
+ * follows the hinge as drawn, moving with every fold, and the button lit is the position being folded to (the slider
+ * while it is dragged, the pane's own request while it stands, else the server's report).
+ */
 function updateFoldControls() {
   const fold = activeFold();
+  const target = fold ? foldPositionAt(targetHinge()) : null;
   for (const [id, position] of FOLD_BUTTONS) {
     $(id).style.display = fold ? 'inline-flex' : 'none';
-    $(id).classList.toggle('active', fold?.position === position);
+    $(id).classList.toggle('active', target === position);
   }
-  const halfOpen = fold?.position === 'half_open';
-  $('hinge-slider').classList.toggle('visible', halfOpen);
-  if (halfOpen && !paneFolding()) setSliderValue(fold.hinge);
+  $('hinge-slider').classList.toggle('visible', Boolean(fold));
+  if (fold && !hingeDragging) setSliderValue(shownHinge);
 }
 
 function setSliderValue(degrees: number) {
@@ -1263,16 +1282,11 @@ async function foldTo(degrees: number) {
   void refreshState(false).catch(() => {});
 }
 
+/** The position buttons are the slider's presets: closed at 0 degrees, half open at 130 (the inner screen in use), open at 180. */
 function foldDevice(position: FoldPosition) {
-  const fold = activeFold();
-  if (!fold) return;
-  // Half open starts at 130 degrees, where the inner screen is in use; the slider moves it from there.
-  if (fold.position === position) return;
+  if (!activeFold()) return;
   const degrees = position === 'closed' ? 0 : position === 'open' ? 180 : HALF_OPEN_DEGREES;
-  if (position === 'half_open') {
-    setSliderValue(degrees);
-    $('hinge-slider').classList.add('visible');
-  }
+  if (Math.abs(targetHinge() - degrees) < 1) return;  // there already, or on the way
   void foldTo(degrees);
 }
 
