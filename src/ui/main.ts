@@ -2068,11 +2068,27 @@ async function loadInspectTree(): Promise<void> {
   }
 }
 
+/** The overlay's size in the app's points: it is drawn in points (see clearOverlay). */
+let overlayPoints = { width: 393, height: 852 };
+
+/**
+ * Blanks the overlay for a redraw, with as many canvas pixels per point as it is shown with (at most 4), so boxes,
+ * badges and strokes are sharp; drawing stays in points. The canvas is resized only when that size changes.
+ */
 function clearOverlay() {
   const dims = getOverlayDimensions();
-  overlayCanvas.width = dims.width;
-  overlayCanvas.height = dims.height;
-  overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  overlayPoints = dims;
+  const shownWidth = isLandscape(screenOrientation()) ? currentScreenBox.height : currentScreenBox.width;
+  const pixelsPerPoint = Math.min(4, Math.max(1, (shownWidth * currentScale * (window.devicePixelRatio || 1)) / dims.width));
+  const width = Math.round(dims.width * pixelsPerPoint);
+  const height = Math.round(dims.height * pixelsPerPoint);
+  if (overlayCanvas.width !== width || overlayCanvas.height !== height) {
+    overlayCanvas.width = width;
+    overlayCanvas.height = height;
+  }
+  overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
+  overlayCtx.clearRect(0, 0, width, height);
+  overlayCtx.setTransform(width / dims.width, 0, 0, height / dims.height, 0, 0);
 }
 
 function drawInspectBadge(node: AxNode, selected: boolean) {
@@ -2081,20 +2097,20 @@ function drawInspectBadge(node: AxNode, selected: boolean) {
   const namePart = rawName.length > 60 ? `${rawName.slice(0, 59)}…` : rawName;
   const text = `${node.type}${namePart ? ` · ${namePart}` : ''} (${Math.round(node.frame.width)}×${Math.round(node.frame.height)})`;
   // Sized by the screen's short side, so the tag stays the same size in landscape.
-  const fontSize = Math.max(11, Math.round(Math.min(overlayCanvas.width, overlayCanvas.height) * 0.028));
+  const fontSize = Math.max(11, Math.round(Math.min(overlayPoints.width, overlayPoints.height) * 0.028));
   overlayCtx.save();
   overlayCtx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
   const padX = 7;
   const badgeH = fontSize + 8;
-  const maxW = Math.max(80, overlayCanvas.width - 12);
+  const maxW = Math.max(80, overlayPoints.width - 12);
   let display = text;
   while (display.length > 6 && overlayCtx.measureText(display).width + padX * 2 > maxW) {
     display = `${display.slice(0, -2)}…`;
   }
   const badgeW = Math.min(maxW, Math.ceil(overlayCtx.measureText(display).width) + padX * 2);
-  const bx = Math.max(4, Math.min(overlayCanvas.width - badgeW - 4, Math.round(node.frame.x)));
+  const bx = Math.max(4, Math.min(overlayPoints.width - badgeW - 4, Math.round(node.frame.x)));
   const aboveY = Math.round(node.frame.y) - badgeH - 4;
-  const by = aboveY >= 4 ? aboveY : Math.min(overlayCanvas.height - badgeH - 4, Math.max(4, Math.round(node.frame.y) + 4));
+  const by = aboveY >= 4 ? aboveY : Math.min(overlayPoints.height - badgeH - 4, Math.max(4, Math.round(node.frame.y) + 4));
 
   overlayCtx.fillStyle = selected ? '#1d4ed8' : '#2563eb';
   overlayCtx.beginPath();
