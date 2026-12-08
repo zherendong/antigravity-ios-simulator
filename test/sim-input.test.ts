@@ -4,6 +4,7 @@ import { SimInputStatusParser } from '../src/driver/sim-input.js';
 import { foldPositionAt } from '../src/shared/types.js';
 import { fromPanelRect, isLandscape, toPanelPoint, turnDevice, type UIKitOrientation } from '../src/shared/orientation.js';
 import { SimulatorWsHub } from '../src/server/ws-hub.js';
+import type { VideoStreamCallbacks } from '../src/driver/backend.js';
 
 const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
@@ -86,6 +87,7 @@ describe('fromPanelRect', () => {
 function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
+  const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number }[] = [];
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
@@ -192,10 +194,13 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     ensureLogStream() {},
     stopLogStream() {},
     refreshDevices: async () => [],
-    // Video runs once a viewer that decodes H.264 connects; each start is noted with the screen it captures.
-    startVideoStream: (_c: unknown, screen?: string) => {
+    // Video runs once a viewer that decodes H.264 connects; each start is noted with the screen it captures, and kept
+    // so a test can send its format and frames.
+    startVideoStream: (c: VideoStreamCallbacks, screen?: string) => {
       backendCalls.push(`video ${screen}`);
-      return { stop() {}, requestKeyframe() {} };
+      const stream = { screen, callbacks: c, stopped: false, keyframesAsked: 0 };
+      videoStreams.push(stream);
+      return { stop: () => void (stream.stopped = true), requestKeyframe: () => void stream.keyframesAsked++ };
     },
     foldScreen: () => known ?? 'cover',
     foldSettledAt: () => (bothLit ? null : Date.now()),
@@ -223,12 +228,10 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard };
+  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** A slider's hold on the video lasts 3 seconds after its last move; the lit screen is re-read every 3 seconds after that. */
-const QUICK_AIM_WAIT_MS = 6500;
 
 async function connect(hub: SimulatorWsHub) {
   const ws = new WebSocket(hub.getWsUrl()!);
@@ -464,35 +467,38 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls.filter((c) => c.startsWith('hinge') || c.startsWith('button'))).toEqual(['hinge 0 500', 'button lock 50', 'button lock 50']);
   }, 25_000);
 
-  it("starts the video on a fold's new screen as the fold starts, and back on the lit screen if the fold does not take", async () => {
+  it("streams both of a foldable's screens all along, each frame naming its screen", async () => {
     const made = setup(true);
     hub = made.hub;
     await hub.start();
-    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264&screens=both`);
+    const configs: any[] = [];
+    const packets: Buffer[] = [];
+    ws.on('message', (data, binary) => {
+      if (binary) packets.push(data as Buffer);
+      else if (JSON.parse(String(data)).type === 'video_config') configs.push(JSON.parse(String(data)));
+    });
     await new Promise((r) => ws.once('open', r));
     made.session.foldReady = true;
     await hub.fold(UDID, 0);
-    const videos = () => made.backendCalls.filter((c) => c.startsWith('video') || c.startsWith('lit'));
-    made.backendCalls.length = 0;
-    const opening = hub.fold(UDID, 180);
-    await sleep(50);
-    expect(videos()).toEqual(['video inner']);  // as the fold starts, before SpringBoard has switched
-    await opening;
-    expect(videos()).toEqual(['video inner', 'lit inner']);  // the inner screen lit: the video is already there
-    made.backendCalls.length = 0;
-    const closing = hub.fold(UDID, 0);
-    await sleep(50);
-    expect(videos()).toEqual(['video cover']);
-    await closing;
-    expect(videos()).toEqual(['video cover', 'lit cover']);  // the cover lit: the video is already there
-
-    // A close that never takes (the helper has no lock button here): the video goes back to the lit inner screen.
+    // Once the foldable's screens are read, both stream, and folds do not restart them.
+    const running = () => made.videoStreams.filter((v) => !v.stopped);
+    expect(running().map((v) => v.screen)).toEqual(['cover', 'inner']);
+    const starts = made.videoStreams.length;
     await hub.fold(UDID, 180);
-    made.backendCalls.length = 0;
-    made.springBoard.stuck = true;
-    made.session.pressButton = (button: string) => void made.helperCalls.push(`button ${button}`);
     await hub.fold(UDID, 0);
-    expect(videos()).toEqual(['video cover', 'video inner']);
+    expect(made.videoStreams.length).toBe(starts);
+    // Each stream's format and frames name its screen (flags bits 1 and 2), and a viewer gets a stream from its
+    // keyframe on.
+    const [cover, inner] = running();
+    inner.callbacks.onConfig({ codec: 'avc1.640034', width: 2007, height: 2853, description: 'AA==' });
+    inner.callbacks.onChunk({ key: false, timestampUs: 1, data: Buffer.from([9]) });
+    inner.callbacks.onChunk({ key: true, timestampUs: 2, data: Buffer.from([1]) });
+    cover.callbacks.onChunk({ key: true, timestampUs: 3, data: Buffer.from([2]) });
+    inner.callbacks.onChunk({ key: false, timestampUs: 4, data: Buffer.from([3]) });
+    await tick();
+    expect(configs.map((c) => [c.screen, c.width])).toEqual([['inner', 2007]]);
+    expect(packets.map((p) => p[2 + p[1]])).toEqual([1 | 4, 1 | 2, 4]);
     ws.close();
   }, 20_000);
 
@@ -587,26 +593,39 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
-  it("keeps the video on the screen a dragged slider's angle calls for, until the drag rests", async () => {
+  it('gives a pane that draws one screen the stream of the screen in use, switching with it', async () => {
     const made = setup(true);
     hub = made.hub;
     await hub.start();
     const ws = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    const configs: any[] = [];
+    const packets: Buffer[] = [];
+    ws.on('message', (data, binary) => {
+      if (binary) packets.push(data as Buffer);
+      else if (JSON.parse(String(data)).type === 'video_config') configs.push(JSON.parse(String(data)));
+    });
     await new Promise((r) => ws.once('open', r));
     made.session.foldReady = true;
-    await hub.fold(UDID, 60);
-    made.springBoard.opensIgnored = 100;  // SpringBoard stays on the cover throughout
-    const videos = () => made.backendCalls.filter((c) => c.startsWith('video'));
-    made.backendCalls.length = 0;
-    for (const degrees of [70, 90, 110, 120]) await hub.fold(UDID, degrees, true);
-    expect(videos()).toEqual(['video inner']);  // from 100 degrees
-    for (const degrees of [95, 85, 75]) await hub.fold(UDID, degrees, true);
-    expect(videos()).toEqual(['video inner', 'video cover']);  // back at 80 degrees, where the cover is in use
-    await hub.fold(UDID, 110, true);
-    expect(videos()).toEqual(['video inner', 'video cover', 'video inner']);
-    // The slider is not released (the pane went away): the video goes back to the screen in use.
-    await sleep(QUICK_AIM_WAIT_MS);
-    expect(videos()).toEqual(['video inner', 'video cover', 'video inner', 'video cover']);
+    await hub.fold(UDID, 0);
+    const [cover, inner] = made.videoStreams.filter((v) => !v.stopped);
+    cover.callbacks.onConfig({ codec: 'avc1.640034', width: 1398, height: 2034, description: 'AA==' });
+    inner.callbacks.onConfig({ codec: 'avc1.640034', width: 2007, height: 2853, description: 'AA==' });
+    cover.callbacks.onChunk({ key: true, timestampUs: 1, data: Buffer.from([1]) });
+    inner.callbacks.onChunk({ key: true, timestampUs: 2, data: Buffer.from([2]) });
+    await tick();
+    expect(configs.map((c) => c.screen)).toEqual(['cover']);
+    expect(packets.map((p) => p[2 + p[1]])).toEqual([1 | 2]);
+    // With the inner screen in use: its format, and its frames from its next keyframe on.
+    const asked = inner.keyframesAsked;
+    await hub.fold(UDID, 180);
+    await tick();
+    expect(configs.map((c) => c.screen)).toEqual(['cover', 'inner']);
+    expect(inner.keyframesAsked).toBeGreaterThan(asked);
+    inner.callbacks.onChunk({ key: false, timestampUs: 3, data: Buffer.from([3]) });
+    cover.callbacks.onChunk({ key: true, timestampUs: 4, data: Buffer.from([4]) });
+    inner.callbacks.onChunk({ key: true, timestampUs: 5, data: Buffer.from([5]) });
+    await tick();
+    expect(packets.map((p) => p[2 + p[1]])).toEqual([1 | 2, 1 | 4]);
     ws.close();
   }, 20_000);
 

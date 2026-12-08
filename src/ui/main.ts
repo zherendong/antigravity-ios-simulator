@@ -59,13 +59,16 @@ let selectedAxNode: AxNode | null = null;
 let selectedAxCompact: string | null = null;
 let inspectRequestSeq = 0;
 let lastRemeasureKey: string | null = null;
-/** The newest painted frame at full size: shown at display resolution, and used for screenshots/annotations. */
 /**
- * The newest frame. Video frames come in the panel's portrait layout; image frames (screenshots) come upright
- * for the app and carry `turn`, the clockwise degrees that put them in the panel's layout.
+ * A frame at full size: shown at display resolution, and used for screenshots and annotations. Video frames come in
+ * the panel's portrait layout; image frames (screenshots) come upright for the app and carry `turn`, the clockwise
+ * degrees that put them in the panel's layout.
  */
-/** The newest frame, and for a foldable's video the screen it shows (image frames do not say). */
-let lastFrame: { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHeight: number; turn: number; screen?: FoldScreen } | null = null;
+interface ScreenFrame { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHeight: number; turn: number }
+/** Which screen a frame shows: a foldable's video names its screen; image frames and a one-screen device's video do not. */
+type FrameKey = FoldScreen | 'main';
+/** The newest frame of each screen. */
+const screenFrames = new Map<FrameKey, ScreenFrame>();
 /** Device and app orientations the in-simulator helper reported over the WebSocket (UIKit numbering). */
 let reportedDevice: UIKitOrientation | null = null;
 let reportedScreen: UIKitOrientation | null = null;
@@ -84,10 +87,12 @@ let currentScale = 1;
 let prevActiveState: string | null = null;
 // H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
 let h264Supported = false;
-let videoDecoder: VideoDecoder | null = null;
-/** The H.264 stream; for a foldable, `screen` is the screen it captures. */
-let videoStream: { gen: number; udid: string; config: VideoDecoderConfig; screen?: FoldScreen } | null = null;
-let videoNeedsKey = true;
+/**
+ * An H.264 stream and its decoder: the device's screen, or one of a foldable's two (the server streams both, so a
+ * screen lighting up during a fold shows at once).
+ */
+interface VideoChannel { gen: number; udid: string; screen?: FoldScreen; config: VideoDecoderConfig; decoder: VideoDecoder | null; needsKey: boolean }
+const videoChannels = new Map<FrameKey, VideoChannel>();
 let videoErrorTimes: number[] = [];
 const INSPECT_IDLE_LABEL = 'Inspect (paused) — hover & click';
 /** Recent log lines of the active simulator: all of them, and those from installed apps kept apart. */
@@ -210,7 +215,7 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
       // Screenshots come upright for the app; the screen canvas holds the panel's portrait layout.
       const current = screenOrientation();
       const shown: UIKitOrientation = bmp.width > bmp.height ? (isLandscape(current) ? current : 3) : current === 2 ? 2 : 1;
-      keepLastFrame(bmp, bmp.width, bmp.height, -clockwiseDegrees(shown));
+      keepFrame('main', { source: bmp, sourceWidth: bmp.width, sourceHeight: bmp.height, turn: -clockwiseDegrees(shown) });
       const quarter = isLandscape(shown);
       notePaintedFrame(next.udid, quarter ? bmp.height : bmp.width, quarter ? bmp.width : bmp.height);
       drawLastFrame();
@@ -219,27 +224,30 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
   rendering = false;
 }
 
-function keepLastFrame(source: VideoFrame | ImageBitmap, sourceWidth: number, sourceHeight: number, turn = 0, screen?: FoldScreen) {
-  if (lastFrame && lastFrame.source !== source) lastFrame.source.close();
-  lastFrame = { source, sourceWidth, sourceHeight, turn, screen };
+/** Keeps a screen's newest frame, closing the one it replaces. */
+function keepFrame(key: FrameKey, frame: ScreenFrame) {
+  const previous = screenFrames.get(key);
+  if (previous && previous.source !== frame.source) previous.source.close();
+  screenFrames.set(key, frame);
 }
 
 /**
- * The newest frame belongs on the screen drawn now: a foldable's video frame when it comes from that screen, an image
- * frame (which does not say) once the pane is not switching screens ahead of the server.
+ * The frame of the screen drawn now: a foldable's own video frame of that screen, else an image frame (which does
+ * not name its screen) once the pane is not switching screens ahead of the server.
  */
-function lastFrameFits(): boolean {
-  if (!lastFrame) return false;
-  return lastFrame.screen ? lastFrame.screen === shownScreen : !pendingScreen;
+function shownFrame(): ScreenFrame | null {
+  const own = activeFold() ? screenFrames.get(shownScreen) : undefined;
+  if (own) return own;
+  const main = screenFrames.get('main');
+  return main && !(activeFold() && pendingScreen) ? main : null;
 }
 
-/** The last frame's size in the panel's portrait layout. */
-function lastFramePanelSize(): { width: number; height: number } | null {
-  if (!lastFrame) return null;
-  const quarter = lastFrame.turn % 180 !== 0;
-  return quarter
-    ? { width: lastFrame.sourceHeight, height: lastFrame.sourceWidth }
-    : { width: lastFrame.sourceWidth, height: lastFrame.sourceHeight };
+/** The shown frame's size in the panel's portrait layout. */
+function shownFramePanelSize(): { width: number; height: number } | null {
+  const frame = shownFrame();
+  if (!frame) return null;
+  const quarter = frame.turn % 180 !== 0;
+  return quarter ? { width: frame.sourceHeight, height: frame.sourceWidth } : { width: frame.sourceWidth, height: frame.sourceHeight };
 }
 
 /** Draws `source` turned clockwise by `turn` degrees (a multiple of 90) so it fills a w x h canvas. */
@@ -254,20 +262,23 @@ function drawTurned(ctx: CanvasRenderingContext2D, source: CanvasImageSource, tu
   ctx.restore();
 }
 
-function clearLastFrame() {
-  lastFrame?.source.close();
-  lastFrame = null;
+/** Drops every screen's frame (the device or the connection changed) and blanks the screen. */
+function clearFrames() {
+  for (const frame of screenFrames.values()) frame.source.close();
+  screenFrames.clear();
+  paintedFaces.clear();
   screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
 }
 
 /**
- * Draws the newest frame into the screen canvas at the size it is actually shown (box size x zoom x device
+ * Draws the shown frame into the screen canvas at the size it is actually shown (box size x zoom x device
  * pixel ratio) with high-quality smoothing. Letting the browser shrink a full-size canvas through CSS uses a
  * cheap filter that blurs and aliases text.
  */
 function drawLastFrame() {
-  const panel = lastFramePanelSize();
-  if (!lastFrame || !panel || !lastFrameFits()) return;
+  const frame = shownFrame();
+  const panel = shownFramePanelSize();
+  if (!frame || !panel) return;
   // The device may be turned, so the on-screen size comes from the box and zoom, not the rotated bounds.
   const dpr = window.devicePixelRatio || 1;
   const width = Math.min(panel.width, Math.round(currentScreenBox.width * currentScale * dpr));
@@ -278,7 +289,7 @@ function drawLastFrame() {
   }
   screenCtx.imageSmoothingEnabled = true;
   screenCtx.imageSmoothingQuality = 'high';
-  drawTurned(screenCtx, lastFrame.source, lastFrame.turn, width, height);
+  drawTurned(screenCtx, frame.source, frame.turn, width, height);
   if (screenFading) {
     // The first picture of a foldable's screen just switched to fades in.
     screenFading = false;
@@ -318,28 +329,28 @@ function base64ToBytes(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 }
 
-function closeVideoDecoder() {
-  if (videoDecoder) {
-    try { videoDecoder.close(); } catch {}
+function closeVideoDecoders() {
+  for (const channel of videoChannels.values()) {
+    try { channel.decoder?.close(); } catch {}
   }
-  videoDecoder = null;
-  videoStream = null;
-  videoNeedsKey = true;
+  videoChannels.clear();
 }
 
-/** Ask the server for a keyframe, e.g. after the decoder lost sync or a frozen mode ended. */
-function requestKeyframe() {
-  if (videoStream && ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'request_keyframe' }));
+/** Ask the server for a keyframe of one stream (a foldable screen's), or of all, e.g. after a decoder lost sync. */
+function requestKeyframe(screen?: FoldScreen) {
+  if (videoChannels.size > 0 && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'request_keyframe', ...(screen ? { screen } : {}) }));
   }
 }
 
 function configureVideo(gen: number, msg: any) {
-  closeVideoDecoder();
-  videoStream = {
+  const screen: FoldScreen | undefined = msg.screen === 'cover' || msg.screen === 'inner' ? msg.screen : undefined;
+  const key: FrameKey = screen ?? 'main';
+  try { videoChannels.get(key)?.decoder?.close(); } catch {}
+  const channel: VideoChannel = {
     gen,
     udid: String(msg.udid),
-    screen: msg.screen === 'cover' || msg.screen === 'inner' ? msg.screen : undefined,
+    screen,
     config: {
       codec: String(msg.codec),
       description: base64ToBytes(String(msg.description)),
@@ -348,18 +359,19 @@ function configureVideo(gen: number, msg: any) {
       optimizeForLatency: true,
       hardwareAcceleration: 'prefer-hardware',
     },
+    decoder: null,
+    needsKey: true,
   };
-  createVideoDecoder();
+  videoChannels.set(key, channel);
+  createVideoDecoder(channel);
 }
 
-function createVideoDecoder() {
-  const stream = videoStream;
-  if (!stream) return;
+function createVideoDecoder(channel: VideoChannel) {
   const decoder = new VideoDecoder({
-    output: (frame) => paintVideoFrame(stream.gen, stream.udid, frame),
+    output: (frame) => paintVideoFrame(channel, frame),
     error: () => {
-      if (videoDecoder !== decoder) return;
-      videoDecoder = null;
+      if (channel.decoder !== decoder) return;
+      channel.decoder = null;
       const now = Date.now();
       videoErrorTimes = [...videoErrorTimes.filter((t) => now - t < 10_000), now];
       if (videoErrorTimes.length >= 3) {
@@ -369,42 +381,45 @@ function createVideoDecoder() {
         startTransport();
         return;
       }
-      createVideoDecoder();
-      requestKeyframe();
+      createVideoDecoder(channel);
+      requestKeyframe(channel.screen);
     },
   });
-  decoder.configure(stream.config);
-  videoDecoder = decoder;
-  videoNeedsKey = true;
+  decoder.configure(channel.config);
+  channel.decoder = decoder;
+  channel.needsKey = true;
 }
 
-function decodeVideoChunk(gen: number, udid: string, key: boolean, timestamp: number, data: Uint8Array) {
-  const stream = videoStream;
-  if (!videoDecoder || !stream || stream.gen !== gen || stream.udid !== udid) return;
-  if (videoNeedsKey && !key) return;
-  if (!key && videoDecoder.decodeQueueSize > 6) {
+function decodeVideoChunk(gen: number, udid: string, screen: FoldScreen | undefined, key: boolean, timestamp: number, data: Uint8Array) {
+  const channel = videoChannels.get(screen ?? 'main');
+  const decoder = channel?.decoder;
+  if (!channel || !decoder || channel.gen !== gen || channel.udid !== udid) return;
+  if (channel.needsKey && !key) return;
+  if (!key && decoder.decodeQueueSize > 6) {
     // Decoder is behind: skip to the next keyframe rather than show ever-older frames.
-    videoNeedsKey = true;
-    requestKeyframe();
+    channel.needsKey = true;
+    requestKeyframe(channel.screen);
     return;
   }
-  videoNeedsKey = false;
-  videoDecoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data }));
+  channel.needsKey = false;
+  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp, data }));
 }
 
-function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
+function paintVideoFrame(channel: VideoChannel, frame: VideoFrame) {
   let kept = false;
   try {
     // While Inspect/Annotate freeze the picture, keep decoding (so the decoder stays in sync) but do not paint.
-    if (gen !== transportGen || (snapshot?.activeUdid && udid !== snapshot.activeUdid) || isScreenFrozen()) return;
+    if (channel.gen !== transportGen || (snapshot?.activeUdid && channel.udid !== snapshot.activeUdid) || isScreenFrozen()) return;
     const width = frame.displayWidth;
     const height = frame.displayHeight;
-    // A foldable's frames show only on the screen they come from. One from the other screen (the video moves to a
-    // fold's new screen as the fold starts) waits until the pane draws that screen.
-    keepLastFrame(frame, width, height, 0, activeFold() ? videoStream?.screen : undefined);
+    keepFrame(channel.screen ?? 'main', { source: frame, sourceWidth: width, sourceHeight: height, turn: 0 });
     kept = true;
-    if (!lastFrameFits()) return;
-    notePaintedFrame(udid, width, height);  // may resize the screen box first
+    if (shownFrame()?.source !== frame) {
+      // The other screen of a foldable: its face of the model shows it (a screen lighting up during a fold).
+      if (channel.screen) paintModelFace(channel.screen);
+      return;
+    }
+    notePaintedFrame(channel.udid, width, height);  // may resize the screen box first
     drawLastFrame();
   } finally {
     if (!kept) frame.close();
@@ -414,7 +429,7 @@ function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
 function stopTransport() {
   transportGen++;
   latestFrame = null;
-  closeVideoDecoder();
+  closeVideoDecoders();
   wsIntentionalClose = true;
   if (ws) {
     try { ws.close(); } catch {}
@@ -493,7 +508,8 @@ function startTransport() {
     serverSupportsTouch = false;
     serverSupportsTwoFingers = false;
     serverSupportsHinge = false;
-    const sock = new WebSocket(h264Supported ? `${url}&video=h264` : url);
+    // A pane that decodes H.264 draws both of a foldable's screens from their own streams.
+    const sock = new WebSocket(h264Supported ? `${url}&video=h264&screens=both` : url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
@@ -534,12 +550,15 @@ function startTransport() {
       const view = new Uint8Array(ev.data);
       if (view.length < 3) return;
       if (view[0] === 4) {
-        // H.264: [4][udidLen][udid][flags][8-byte BE timestamp µs][AVCC access unit]
+        // H.264: [4][udidLen][udid][flags][8-byte BE timestamp µs][AVCC access unit]; flags: bit 0 a keyframe, bits 1
+        // and 2 the foldable screen the stream captures (cover, inner).
         const at = 2 + view[1];
         if (view.length <= at + 9) return;
         const frameUdid = textDecoder.decode(view.subarray(2, at));
         const timestamp = Number(new DataView(view.buffer, view.byteOffset + at + 1, 8).getBigUint64(0));
-        decodeVideoChunk(wsGen, frameUdid, (view[at] & 1) === 1, timestamp, view.subarray(at + 9));
+        const flags = view[at];
+        const screen: FoldScreen | undefined = flags & 2 ? 'cover' : flags & 4 ? 'inner' : undefined;
+        decodeVideoChunk(wsGen, frameUdid, screen, (flags & 1) === 1, timestamp, view.subarray(at + 9));
         return;
       }
       if (isScreenFrozen()) return;
@@ -555,7 +574,7 @@ function startTransport() {
       ws = null;
       transportGen++;
       latestFrame = null;
-      closeVideoDecoder();
+      closeVideoDecoders();
       displayedFrameUdid = null;
       displayedFrameSize = null;
       resetLivePointer();
@@ -575,7 +594,7 @@ function startTransport() {
 
 window.setInterval(() => {
   if ((ws && ws.readyState === WebSocket.OPEN) || fallbackTimer !== null) {
-    $('fps-badge').textContent = `${wsFramesInSec} fps${videoStream ? ' · H.264' : ''}`;
+    $('fps-badge').textContent = `${wsFramesInSec} fps${videoChannels.size > 0 ? ' · H.264' : ''}`;
   }
   wsFramesInSec = 0;
 }, 1000);
@@ -743,7 +762,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     reportedFoldScreen = null;
     requestedDevice = null;
     lastRequestedDevice = null;
-    clearLastFrame();
+    clearFrames();
     resetLivePointer();
     // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
     if (uiMode !== 'live') setUiMode('live');
@@ -790,7 +809,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
   prevActiveState = dev?.state ?? null;
   if (activeStateChanged) {
     if (dev?.state !== 'Booted') {
-      clearLastFrame();
+      clearFrames();
       displayedFrameUdid = null;
     }
     startTransport();
@@ -934,8 +953,6 @@ let shownFollow = 0;
 let followAnimation: { from: number; to: number; start: number; ms: number } | null = null;
 let hingeFrame: number | null = null;
 let hingeDragging = false;
-/** The screen left, which goes dark once the device has turned away from it. */
-let darkenAfterTurn: FoldScreen | null = null;
 /** The screen just switched to shows no picture yet; its first one fades in (see drawLastFrame). */
 let screenFading = false;
 /** The foldable whose state the pane drew last: a new one is drawn as it is, without folding into place. */
@@ -1032,23 +1049,43 @@ function ensureDuoModel() {
 function layoutModel() {
   if (!duoModelReady) return;
   duoModel.root.style.transform = `rotate(${-naturalAngle()}deg) scale(${foldScale()}) translate(-50%, -50%)`;
+  paintedFaces.clear();  // the model may be new, or drawn at another size
   paintModelScreen();
 }
 
-/**
- * Draws the picture of the screen in use onto its face of the model: straight from the newest video frame, which is
- * in the panel's layout already, so the picture is scaled once; else from the screen canvas (blank while the screen
- * waits for its first picture).
- */
+/** The picture each face of the model shows, so that a step of an animation does not redraw an unchanged one. */
+const paintedFaces = new Map<FoldScreen, { source: CanvasImageSource; pixels: number }>();
+
+/** Draws each screen's newest picture onto its face of the model (see paintModelFace). */
 function paintModelScreen() {
+  paintModelFace('inner');
+  paintModelFace('cover');
+}
+
+/**
+ * Draws a screen's newest picture onto its face of the model: its own video frame, in the panel's layout already, so
+ * the picture is scaled once; for the screen drawn now without one, the screen canvas (image frames, or blank while
+ * it waits for its first picture). Any other screen is dark. A dark screen's video is black, so each face shows what
+ * its screen shows, both of them while a fold lights both.
+ */
+function paintModelFace(screen: FoldScreen) {
   if (!modelShown()) return;
   const pixels = foldScale() * currentScale * (window.devicePixelRatio || 1);
-  const frame = lastFrame && lastFrame.turn === 0 && lastFrameFits() ? lastFrame : null;
+  const own = screenFrames.get(screen);
+  const frame = own && own.turn === 0 ? own : null;
+  if (!frame && screen !== shownScreen) {
+    if (paintedFaces.has(screen)) duoModel.clearScreen(screen);
+    paintedFaces.delete(screen);
+    return;
+  }
   const source = frame ? frame.source : screenCanvas;
+  const painted = paintedFaces.get(screen);
+  if (frame && painted?.source === source && painted.pixels === pixels) return;
   const width = frame ? frame.sourceWidth : screenCanvas.width;
   const height = frame ? frame.sourceHeight : screenCanvas.height;
-  if (shownScreen === 'inner') duoModel.drawInner(source, width, height, pixels);
+  if (screen === 'inner') duoModel.drawInner(source, width, height, pixels);
   else duoModel.drawCover(source, width, height, pixels);
+  paintedFaces.set(screen, { source, pixels });
 }
 
 /** Follows the server's report: the screen in use and the hinge angle. */
@@ -1105,9 +1142,9 @@ function followHinge(degrees: number) {
 }
 
 /**
- * Draws the device with `screen`. A change of screen turns the device over (see DuoPose) while the hinge moves; the
- * screen left keeps its picture until the device has turned away from it, and the new screen is dark until its first
- * picture, which fades in.
+ * Draws the device with `screen`. A change of screen turns the device over (see DuoPose) while the hinge moves. Each
+ * face keeps showing its own screen (see paintModelFace): the new screen's picture shows at once when it lit up
+ * during the fold, else it is dark until its first picture, which fades in.
  */
 function setShownScreen(screen: FoldScreen) {
   if (screen === shownScreen) return;
@@ -1116,16 +1153,24 @@ function setShownScreen(screen: FoldScreen) {
   const bezel = $('bezel');
   bezel.classList.add('instant');
   window.setTimeout(() => bezel.classList.remove('instant'), 80);
-  // The box takes the new screen's size until its frames arrive; one may have arrived already (see paintVideoFrame).
-  const waiting = lastFrame?.screen === screen ? lastFrame : null;
-  if (waiting) screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
-  else clearLastFrame();
+  // An image frame (which does not name its screen) was the screen left's.
+  const image = screenFrames.get('main');
+  if (image) image.source.close();
+  screenFrames.delete('main');
+  // The box takes the new screen's size; its own video frame may have arrived already (see paintVideoFrame).
+  const waiting = screenFrames.get(screen) ?? null;
+  screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   screenCanvas.style.transition = 'none';
-  screenCanvas.style.opacity = '0';
-  screenFading = true;
-  duoModel.clearScreen(screen);
-  duoModel.showScreen(screen, false);
-  darkenAfterTurn = previous;
+  screenCanvas.style.opacity = waiting ? '1' : '0';
+  screenFading = !waiting;
+  duoModel.showScreen(previous, true);
+  if (waiting) {
+    duoModel.showScreen(screen, true);
+  } else {
+    duoModel.clearScreen(screen);
+    duoModel.showScreen(screen, false);
+    paintedFaces.delete(screen);
+  }
   displayedFrameSize = null;
   updateScreenBoxSize();
   updateDeviceRotation();
@@ -1228,8 +1273,6 @@ function stepHinge(now: number) {
     if (t >= 1) {
       facingAnimation = null;
       shownRight = null;
-      if (darkenAfterTurn && darkenAfterTurn !== shownScreen) duoModel.clearScreen(darkenAfterTurn);
-      darkenAfterTurn = null;
     }
   }
   updateModel();
@@ -2125,15 +2168,15 @@ overlayCanvas.addEventListener('lostpointercapture', stopAnnotateDraw);
 /** The screen as the app draws it (upright for the app, like `simctl io screenshot`), plus the overlay. */
 async function captureCompositeBase64(includeOverlay: boolean): Promise<string> {
   const out = document.createElement('canvas');
-  const panel = lastFramePanelSize() ?? { width: screenCanvas.width || 393, height: screenCanvas.height || 852 };
+  const panel = shownFramePanelSize() ?? { width: screenCanvas.width || 393, height: screenCanvas.height || 852 };
   const screen = screenOrientation();
   const quarter = isLandscape(screen);
   out.width = quarter ? panel.height : panel.width;
   out.height = quarter ? panel.width : panel.height;
   const ctx = out.getContext('2d')!;
   // The panel holds the app turned by minus its clockwise angle; turning back by that angle makes it upright.
-  const source = lastFrame ? lastFrame.source : screenCanvas;
-  drawTurned(ctx, source, (lastFrame?.turn ?? 0) + clockwiseDegrees(screen), out.width, out.height);
+  const frame = shownFrame();
+  drawTurned(ctx, frame ? frame.source : screenCanvas, (frame?.turn ?? 0) + clockwiseDegrees(screen), out.width, out.height);
   if (includeOverlay) {
     ctx.drawImage(overlayCanvas, 0, 0, out.width, out.height);
   }

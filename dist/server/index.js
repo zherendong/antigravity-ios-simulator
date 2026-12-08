@@ -39084,7 +39084,10 @@ var MIME_TAG = {
   "image/bmp": 3
 };
 var VIDEO_TAG = 4;
+var VIDEO_KEY_FLAG = 1;
+var VIDEO_SCREEN_FLAG = { cover: 2, inner: 4 };
 var MAX_BUFFERED_BYTES = 512 * 1024;
+var videoKey = (screen) => screen ?? "main";
 function directRoute(session, device) {
   const orientation = session.interfaceOrientation;
   const short = Math.min(device.screenPoints.width, device.screenPoints.height);
@@ -39114,7 +39117,6 @@ var FOLD_SWEEP_MS = 500;
 var FOLD_WAIT_MS = 2e3;
 var NUDGE_MS = 300;
 var SETTLE_GRACE_MS = 300;
-var QUICK_AIM_MS = 3e3;
 var QUICK_MOVE_MS = 150;
 var WAKE_AFTER_SLEEP_MS = 1e3;
 var HINGE_SETTLE_MS = 3e3;
@@ -39160,7 +39162,7 @@ var SimulatorWsHub = class {
     });
     this.wss.on("connection", (ws, req) => {
       const url2 = new URL(req.url || "/", "http://127.0.0.1");
-      this.handleConnection(ws, url2.searchParams.get("video") === "h264");
+      this.handleConnection(ws, url2.searchParams.get("video") === "h264", url2.searchParams.get("screens") === "both");
     });
   }
   token = crypto4.randomBytes(16).toString("hex");
@@ -39169,16 +39171,12 @@ var SimulatorWsHub = class {
   clients = /* @__PURE__ */ new Set();
   clientState = /* @__PURE__ */ new Map();
   frameHandle = null;
-  videoHandle = null;
-  /** The video stream's format, and for a foldable the screen it captures (frames of the other screen are not drawn). */
-  lastVideoConfig = null;
-  /** The foldable screen the running video captures. */
-  videoScreen;
   /**
-   * The screen a fold under way is heading to. The video moves there as the fold starts, so the new screen's picture
-   * arrives as soon as SpringBoard draws there (a stream takes about half a second to start).
+   * The running H.264 streams: one, or for a foldable one per screen. Both of a foldable's screens stream all along: a
+   * screen draws nothing while it is dark, and a stream started while the hinge moves gets no frames until SpringBoard
+   * has settled, so only a stream already running shows a screen lighting up during a fold.
    */
-  foldAim = null;
+  videos = /* @__PURE__ */ new Map();
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -39256,10 +39254,10 @@ var SimulatorWsHub = class {
   broadcastLog(udid, entry) {
     this.broadcastJson({ type: "log", udid, entry });
   }
-  handleConnection(ws, h264) {
+  handleConnection(ws, h264, bothScreens) {
     this.clients.add(ws);
     this.startDeviceWatch();
-    const state = { h264, needsKeyframe: true, touch: null };
+    const state = { h264, bothScreens, keyed: /* @__PURE__ */ new Set(), touch: null };
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -39273,9 +39271,12 @@ var SimulatorWsHub = class {
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
       ws.send(JSON.stringify({ type: "orientation", ...this.lastOrientation }));
     }
-    if (this.videoHandle && h264) {
-      if (this.lastVideoConfig) ws.send(JSON.stringify({ type: "video_config", ...this.lastVideoConfig }));
-      this.videoHandle.requestKeyframe();
+    if (h264) {
+      for (const stream of this.videos.values()) {
+        if (!this.viewerGets(state, stream)) continue;
+        if (stream.config) ws.send(JSON.stringify({ type: "video_config", ...stream.config }));
+        stream.handle.requestKeyframe();
+      }
     }
     this.ensureFrameStream();
     this.ensureSimInput();
@@ -39292,8 +39293,12 @@ var SimulatorWsHub = class {
           return;
         }
         if (msg?.type === "request_keyframe") {
-          state.needsKeyframe = true;
-          this.videoHandle?.requestKeyframe();
+          const screen = msg.screen === "cover" || msg.screen === "inner" ? msg.screen : void 0;
+          for (const [key, stream] of this.videos) {
+            if (screen && stream.screen !== screen) continue;
+            state.keyed.delete(key);
+            stream.handle.requestKeyframe();
+          }
           return;
         }
         await this.handleClientCommand(ws, msg);
@@ -39746,9 +39751,8 @@ var SimulatorWsHub = class {
     if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: "state_changed" });
   }
   /**
-   * Re-reads which of a foldable's screens is in use and makes touches go to it; moves the video to the screen it
-   * should capture (see videoScreenFor), and when the screen in use changed, tells the panes. Concurrent callers share
-   * one read.
+   * Re-reads which of a foldable's screens is in use and makes touches go to it; once the screens are known, streams
+   * both (see videos), and when the screen in use changed, tells the panes. Concurrent callers share one read.
    */
   checkScreens(udid) {
     if (this.screenCheck) return this.screenCheck;
@@ -39759,10 +39763,11 @@ var SimulatorWsHub = class {
         if (!session || this.manager.getActiveUdid() !== udid) return;
         const screen = this.manager.foldScreen(udid);
         session.useScreen(screen);
-        if (!changed) return this.followScreen(udid);
+        if (this.clients.size > 0) this.ensureFrameStream();
+        if (!changed) return;
         if (screen === "cover") session.orientDevice(1);
-        if (this.videoHandle) this.followScreen(udid);
-        else this.restartVideo();
+        if (this.videos.size > 0) this.followScreenInUse(udid);
+        else this.restartFrameStream();
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
         this.broadcastJson({ type: "state_changed" });
       } catch {
@@ -39853,19 +39858,32 @@ var SimulatorWsHub = class {
     this.lastOrientation = { udid, device: held, screen, ...fold ? { fold: fold.screen } : {} };
     this.broadcastJson({ type: "orientation", ...this.lastOrientation });
   }
-  /** The screen a foldable's video should capture: the one a fold under way is heading to, else the one in use. */
-  videoScreenFor(udid) {
-    if (!this.manager.foldState(udid)) return void 0;
-    const aim = this.foldAim;
-    return aim?.udid === udid && Date.now() < aim.until ? aim.screen : this.manager.foldScreen(udid);
+  /** The video streams the active simulator needs: one per screen of a foldable whose screens are known, else one. */
+  videoScreensFor(udid) {
+    return this.manager.foldState(udid) ? ["cover", "inner"] : [void 0];
   }
-  /** Moves a foldable's video to the screen it should capture, when it captures the other one. */
-  followScreen(udid) {
-    if (!this.videoHandle || this.manager.getActiveUdid() !== udid) return;
-    if (this.videoScreen !== this.videoScreenFor(udid)) this.restartVideo();
+  /** Whether a viewer gets a stream: all of them if it draws both of a foldable's screens, else the screen in use's. */
+  viewerGets(state, stream) {
+    return !stream.screen || state.bothScreens || stream.screen === this.manager.foldScreen(stream.udid);
   }
-  /** Restarts only the video (a foldable switched displays), keeping the input helper and its session. */
-  restartVideo() {
+  /**
+   * The screen in use changed: viewers that draw only that screen switch to its stream, with its format and from its
+   * next keyframe.
+   */
+  followScreenInUse(udid) {
+    const stream = this.videos.get(this.manager.foldScreen(udid));
+    if (!stream || stream.udid !== udid) return;
+    let asked = false;
+    for (const [ws, state] of this.clientState) {
+      if (state.bothScreens || !state.h264 || ws.readyState !== 1) continue;
+      if (stream.config) ws.send(JSON.stringify({ type: "video_config", ...stream.config }));
+      state.keyed.delete(videoKey(stream.screen));
+      asked = true;
+    }
+    if (asked) stream.handle.requestKeyframe();
+  }
+  /** Restarts the picture streams (image frames, which come from the screen in use), keeping the input helper. */
+  restartFrameStream() {
     this.stopFrameStream();
     this.videoFailedUdid = null;
     if (this.clients.size > 0) this.ensureFrameStream();
@@ -39888,52 +39906,35 @@ var SimulatorWsHub = class {
       session.setHinge(to, ms);
     };
     const from = this.hingeAsked.get(udid)?.degrees;
-    const heading = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
-    if (heading) {
-      const until = quick ? Date.now() + QUICK_AIM_MS : Infinity;
-      this.foldAim = heading === this.manager.foldScreen(udid) ? null : { udid, screen: heading, request, until };
-    } else if (!quick) {
-      this.foldAim = null;
-    } else if (this.foldAim?.udid === udid) {
-      this.foldAim.until = Date.now() + QUICK_AIM_MS;
-    }
-    this.followScreen(udid);
-    try {
-      this.noteHinge(udid, target);
-      const released = !quick && from !== void 0 && Math.abs(from - target) < 10;
-      const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
-      move(target, sweepMs);
-      if (quick) {
-        this.watchScreens(udid, 2e3);
-        return this.manager.foldState(udid);
-      }
-      const wanted = heading;
-      if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
-      else await this.waitForSwitch(udid, wanted, sweepMs, current);
-      if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
-        const end = wanted === "inner" ? 180 : 0;
-        if (target !== end) {
-          move(end, NUDGE_MS);
-          await this.waitForSwitch(udid, wanted, NUDGE_MS, current);
-        }
-        if (this.manager.foldScreen(udid) !== wanted && current() && await this.buttonDirect(udid, "lock")) {
-          await sleep(WAKE_AFTER_SLEEP_MS);
-          await this.buttonDirect(udid, "lock");
-          await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
-        }
-        if (target !== end && current()) {
-          move(target, NUDGE_MS);
-          await sleep(NUDGE_MS);
-        }
-      }
-      this.watchScreens(udid, 3e3);
+    const wanted = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
+    this.noteHinge(udid, target);
+    const released = !quick && from !== void 0 && Math.abs(from - target) < 10;
+    const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
+    move(target, sweepMs);
+    if (quick) {
+      this.watchScreens(udid, 2e3);
       return this.manager.foldState(udid);
-    } finally {
-      if (!quick && this.foldAim?.udid === udid && this.foldAim.request === request) {
-        this.foldAim = null;
-        this.followScreen(udid);
+    }
+    if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
+    else await this.waitForSwitch(udid, wanted, sweepMs, current);
+    if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
+      const end = wanted === "inner" ? 180 : 0;
+      if (target !== end) {
+        move(end, NUDGE_MS);
+        await this.waitForSwitch(udid, wanted, NUDGE_MS, current);
+      }
+      if (this.manager.foldScreen(udid) !== wanted && current() && await this.buttonDirect(udid, "lock")) {
+        await sleep(WAKE_AFTER_SLEEP_MS);
+        await this.buttonDirect(udid, "lock");
+        await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
+      }
+      if (target !== end && current()) {
+        move(target, NUDGE_MS);
+        await sleep(NUDGE_MS);
       }
     }
+    this.watchScreens(udid, 3e3);
+    return this.manager.foldState(udid);
   }
   stopSimInput() {
     const session = this.simInput;
@@ -39980,60 +39981,77 @@ var SimulatorWsHub = class {
   ensureFrameStream() {
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== "Booted") return;
-    const wantVideo = this.wantsVideo(device.udid);
-    if (wantVideo && this.videoHandle || !wantVideo && this.frameHandle) return;
+    if (!this.wantsVideo(device.udid)) {
+      if (this.frameHandle) return;
+      this.stopFrameStream();
+      this.startImageStream(device.udid);
+      return;
+    }
+    const screens = this.videoScreensFor(device.udid);
+    const running = screens.every((screen) => this.videos.get(videoKey(screen))?.udid === device.udid);
+    if (running && this.videos.size === screens.length) return;
     this.stopFrameStream();
-    if (wantVideo && this.startVideoStream(device.udid)) return;
+    if (this.startVideoStreams(device.udid, screens)) return;
     this.startImageStream(device.udid);
   }
-  startVideoStream(streamUdid) {
-    for (const state of this.clientState.values()) state.needsKeyframe = true;
-    const screen = this.videoScreenFor(streamUdid);
-    let handle = null;
-    handle = this.manager.startVideoStream({
-      onConfig: (config2) => {
-        if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
-        this.lastVideoConfig = { ...config2, udid: streamUdid, ...screen ? { screen } : {} };
-        this.broadcastJson({ type: "video_config", ...this.lastVideoConfig });
-      },
-      onChunk: (chunk) => {
-        if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
-        this.sendVideoChunk(streamUdid, chunk);
-      },
-      onError: (err) => {
-        if (this.videoHandle !== handle) return;
-        this.videoHandle = null;
-        this.lastVideoConfig = null;
-        this.videoFailedUdid = streamUdid;
-        this.broadcastJson({ type: "stream_error", udid: streamUdid, message: `${err.message}; switching to image frames.` });
-        this.ensureFrameStream();
+  /** Starts a video stream per screen; on any failure none runs (the caller falls back to image frames). */
+  startVideoStreams(udid, screens) {
+    for (const screen of screens) {
+      const key = videoKey(screen);
+      for (const state of this.clientState.values()) state.keyed.delete(key);
+      const stream = { handle: null, udid, ...screen ? { screen } : {}, config: null };
+      const live = () => this.videos.get(key) === stream && this.manager.getActiveUdid() === udid;
+      const handle = this.manager.startVideoStream({
+        onConfig: (config2) => {
+          if (!live()) return;
+          stream.config = { ...config2, udid, ...screen ? { screen } : {} };
+          const text = JSON.stringify({ type: "video_config", ...stream.config });
+          for (const [ws, state] of this.clientState) {
+            if (ws.readyState === 1 && this.viewerGets(state, stream)) ws.send(text);
+          }
+        },
+        onChunk: (chunk) => {
+          if (live()) this.sendVideoChunk(stream, chunk);
+        },
+        onError: (err) => {
+          if (this.videos.get(key) !== stream) return;
+          this.stopFrameStream();
+          this.videoFailedUdid = udid;
+          this.broadcastJson({ type: "stream_error", udid, message: `${err.message}; switching to image frames.` });
+          this.ensureFrameStream();
+        }
+      }, screen);
+      if (!handle) {
+        this.stopFrameStream();
+        this.videoFailedUdid = udid;
+        return false;
       }
-    }, screen);
-    this.videoHandle = handle;
-    this.videoScreen = handle ? screen : void 0;
-    if (!handle) this.videoFailedUdid = streamUdid;
-    return handle !== null;
+      stream.handle = handle;
+      this.videos.set(key, stream);
+    }
+    return true;
   }
-  sendVideoChunk(udid, chunk) {
-    const udidBytes = Buffer.from(udid, "utf8");
+  sendVideoChunk(stream, chunk) {
+    const udidBytes = Buffer.from(stream.udid, "utf8");
     const head = 2 + udidBytes.length;
     const packet = Buffer.allocUnsafe(head + 9 + chunk.data.length);
     packet[0] = VIDEO_TAG;
     packet[1] = udidBytes.length;
     udidBytes.copy(packet, 2);
-    packet[head] = chunk.key ? 1 : 0;
+    packet[head] = (chunk.key ? VIDEO_KEY_FLAG : 0) | (stream.screen ? VIDEO_SCREEN_FLAG[stream.screen] : 0);
     packet.writeBigUInt64BE(BigInt(chunk.timestampUs), head + 1);
     chunk.data.copy(packet, head + 9);
+    const key = videoKey(stream.screen);
     for (const [ws, state] of this.clientState) {
-      if (ws.readyState !== 1) continue;
-      if (state.needsKeyframe && !chunk.key) continue;
+      if (ws.readyState !== 1 || !this.viewerGets(state, stream)) continue;
+      if (!state.keyed.has(key) && !chunk.key) continue;
       if (ws.bufferedAmount >= MAX_BUFFERED_BYTES) {
-        state.needsKeyframe = true;
-        this.videoHandle?.requestKeyframe();
+        state.keyed.delete(key);
+        stream.handle.requestKeyframe();
         continue;
       }
       ws.send(packet, { binary: true });
-      if (chunk.key) state.needsKeyframe = false;
+      if (chunk.key) state.keyed.add(key);
     }
   }
   startImageStream(streamUdid) {
@@ -40063,13 +40081,9 @@ var SimulatorWsHub = class {
       this.frameHandle.stop();
       this.frameHandle = null;
     }
-    if (this.videoHandle) {
-      const handle = this.videoHandle;
-      this.videoHandle = null;
-      handle.stop();
-    }
-    this.lastVideoConfig = null;
-    this.videoScreen = void 0;
+    const streams = [...this.videos.values()];
+    this.videos.clear();
+    for (const stream of streams) stream.handle.stop();
   }
   close() {
     this.stopDeviceWatch();
