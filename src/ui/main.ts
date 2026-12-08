@@ -291,14 +291,23 @@ function drawLastFrame() {
   screenCtx.imageSmoothingEnabled = true;
   screenCtx.imageSmoothingQuality = 'high';
   drawTurned(screenCtx, frame.source, frame.turn, width, height);
-  if (screenFading) {
-    // The first picture of a foldable's screen just switched to fades in.
-    screenFading = false;
-    screenCanvas.style.transition = 'opacity 0.22s ease-out';
-    screenCanvas.style.opacity = '1';
-    duoModel.showScreen(shownScreen, true);
-  }
+  fadeInNewScreen();
   paintModelScreen();
+}
+
+/** The frame on screen is gone (its transport or its device changed): input waits for the next one. */
+function forgetShownFrame(keepSize = false) {
+  latestFrame = null;
+  displayedFrameUdid = null;
+  if (!keepSize) displayedFrameSize = null;
+}
+
+function setDisplayedFrameUdid(udid: string | null) {
+  displayedFrameUdid = udid;
+}
+
+function setDisplayedFrameSize(size: { width: number; height: number } | null) {
+  displayedFrameSize = size;
 }
 
 /** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
@@ -315,6 +324,11 @@ function notePaintedFrame(udid: string, width: number, height: number) {
 }
 
 // --- H.264 video (WebCodecs) ---
+/** Whether this pane can decode H.264, found out once as it starts. */
+async function initVideoSupport() {
+  h264Supported = await detectH264();
+}
+
 async function detectH264(): Promise<boolean> {
   try {
     if (typeof VideoDecoder === 'undefined') return false;
@@ -427,9 +441,23 @@ function paintVideoFrame(channel: VideoChannel, frame: VideoFrame) {
   }
 }
 
+/** The next command number for messages over the WebSocket. */
+function nextCmdSeq(): number {
+  return ++cmdSeq;
+}
+
+function setWsUrl(url: string) {
+  wsUrlPrivate = url;
+}
+
+/** Frames and answers on their way belong to an older transport from now on (the device changed). */
+function bumpTransportGen() {
+  transportGen++;
+}
+
 function stopTransport() {
   transportGen++;
-  latestFrame = null;
+  forgetShownFrame();
   closeVideoDecoders();
   wsIntentionalClose = true;
   if (ws) {
@@ -440,8 +468,6 @@ function stopTransport() {
     window.clearTimeout(fallbackTimer);
     fallbackTimer = null;
   }
-  displayedFrameUdid = null;
-  displayedFrameSize = null;
   resetLivePointer();
   $('fps-badge').style.display = 'none';
 }
@@ -453,8 +479,7 @@ const POLL_IDLE_MS = 1000;
 function startFallbackPoll() {
   if (fallbackTimer) return;
   const pollGen = ++transportGen;
-  latestFrame = null;
-  displayedFrameUdid = null;
+  forgetShownFrame(true);
   $('fps-badge').style.display = 'inline-block';
   // Each poll is a screenshot (hundreds of kilobytes), so polls come every POLL_MS while the screen changes, and
   // further apart, up to POLL_IDLE_MS, while it does not.
@@ -548,8 +573,7 @@ function startTransport() {
             serverSupportsTwoFingers = msg.features?.twoFingers === true;
             serverSupportsHinge = msg.features?.hinge === true;
             serverSupportsViewScale = msg.features?.viewScale === true;
-            sentViewScale = null;  // a new connection: the server has not heard it yet
-            reportViewScale();
+            reportViewScaleAfresh();  // a new connection: the server has not heard it yet
           } else if (msg.type === 'logs' && Array.isArray(msg.entries) && msg.udid) {
             appendLogs(String(msg.udid), msg.entries);
           } else if (msg.type === 'log' && msg.entry && msg.udid) {
@@ -596,10 +620,8 @@ function startTransport() {
       if (ws !== sock) return;
       ws = null;
       transportGen++;
-      latestFrame = null;
+      forgetShownFrame();
       closeVideoDecoders();
-      displayedFrameUdid = null;
-      displayedFrameSize = null;
       resetLivePointer();
       try { sock.close(); } catch {}
       if (!wsIntentionalClose && !document.hidden) {
@@ -765,42 +787,34 @@ function renderSetupWizard(snap: PublicAppSnapshot) {
 }
 
 // --- Render full UI from PrivateAppSnapshot ---
+function setSnapshot(next: PrivateAppSnapshot) {
+  snapshot = next;
+}
+
 function applySnapshot(next: PrivateAppSnapshot) {
   const prevUdid = snapshot?.activeUdid ?? null;
   const deviceChanged = prevUdid !== next.activeUdid;
   const gotNewWsUrl = Boolean(next.wsUrl && next.wsUrl !== wsUrlPrivate);
 
-  snapshot = next;
-  if (next.wsUrl) {
-    wsUrlPrivate = next.wsUrl;
-  }
+  setSnapshot(next);
+  if (next.wsUrl) setWsUrl(next.wsUrl);
 
   if (deviceChanged) {
-    transportGen++;
-    latestFrame = null;
-    displayedFrameUdid = null;
-    displayedFrameSize = null;
-    reportedDevice = null;
-    reportedScreen = null;
-    reportedFoldScreen = null;
-    requestedDevice = null;
-    lastRequestedDevice = null;
+    bumpTransportGen();
+    forgetShownFrame();
+    forgetOrientationReports();
     clearFrames();
     resetLivePointer();
     // Inspect and Annotate work on one device's frozen screen; leave them when the device changes.
     if (uiMode !== 'live') setUiMode('live');
-    setLogs([]);
-    logsUdid = null;
-    logsRequestSeq++;
-    renderLogs();
+    resetLogs();
   }
 
   if (!prefsHydrated) {
     prefsHydrated = true;
-    if (next.prefs.zoom !== undefined) zoomFactor = next.prefs.zoom;
-    if (next.prefs.showBezel !== undefined) showBezel = next.prefs.showBezel;
-    if (next.prefs.showSystemLogs !== undefined) showSystemLogs = next.prefs.showSystemLogs;
-    $<HTMLInputElement>('log-show-system').checked = showSystemLogs;
+    if (next.prefs.zoom !== undefined) setZoomFactor(next.prefs.zoom);
+    if (next.prefs.showBezel !== undefined) setShowBezel(next.prefs.showBezel);
+    setShowSystemLogs(next.prefs.showSystemLogs ?? showSystemLogs);
   }
 
   const badge = $('cap-badge');
@@ -833,7 +847,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
   if (activeStateChanged) {
     if (dev?.state !== 'Booted') {
       clearFrames();
-      displayedFrameUdid = null;
+      setDisplayedFrameUdid(null);
     }
     startTransport();
   }
@@ -871,8 +885,8 @@ function applySnapshot(next: PrivateAppSnapshot) {
     }
   }
   if (deviceChanged) {
-    innerFrame = null;
-    pendingScreen = null;
+    forgetInnerFrame();
+    forgetPendingScreen();
   }
   syncFold();
   updateScreenBoxSize();
@@ -1209,7 +1223,7 @@ function setShownScreen(screen: FoldScreen) {
     duoModel.showScreen(screen, false);
     paintedFaces.delete(screen);
   }
-  displayedFrameSize = null;
+  setDisplayedFrameSize(null);
   updateScreenBoxSize();
   updateDeviceRotation();
   applyZoom();
@@ -1226,6 +1240,20 @@ function setShownScreen(screen: FoldScreen) {
     animateHinge(targetHinge(), undefined, ms);
   }
   updateModel();
+}
+
+/** The first picture of a foldable's screen just switched to fades in (see setShownScreen). */
+function fadeInNewScreen() {
+  if (!screenFading) return;
+  screenFading = false;
+  screenCanvas.style.transition = 'opacity 0.22s ease-out';
+  screenCanvas.style.opacity = '1';
+  duoModel.showScreen(shownScreen, true);
+}
+
+/** The device changed: no screen switch is pending any more. */
+function forgetPendingScreen() {
+  pendingScreen = null;
 }
 
 /** The server has confirmed the screen the pane switched to (or it gave up on it): image frames draw again. */
@@ -1521,6 +1549,27 @@ function layoutOverlay() {
   overlayCanvas.style.transform = `translate(-50%, -50%) rotate(${-clockwiseDegrees(screen)}deg)`;
 }
 
+/** The device changed: the helper's and the pane's own orientation reports no longer apply. */
+function forgetOrientationReports() {
+  reportedDevice = null;
+  reportedScreen = null;
+  reportedFoldScreen = null;
+  requestedDevice = null;
+  lastRequestedDevice = null;
+}
+
+function setShowBezel(show: boolean) {
+  showBezel = show;
+}
+
+function setZoomFactor(next: number | 'fit') {
+  zoomFactor = next;
+}
+
+function forgetInnerFrame() {
+  innerFrame = null;
+}
+
 function setZoom(next: number | 'fit') {
   zoomFactor = next;
   applyZoom();
@@ -1619,6 +1668,11 @@ function viewScale(): number | null {
 }
 
 let sentViewScale: number | null = null;
+/** A new connection has not heard how large the pane draws: tell it. */
+function reportViewScaleAfresh() {
+  sentViewScale = null;
+  reportViewScale();
+}
 let viewScaleTimer: number | null = null;
 /** Tells the server how large the pane draws the screen (it encodes the video no larger), once the layout has settled. */
 function reportViewScale() {
@@ -1833,16 +1887,14 @@ function showPress(on: boolean) {
 function sendHingeMove(degrees: number): boolean {
   const udid = snapshot?.activeUdid;
   if (!ws || ws.readyState !== WebSocket.OPEN || !serverSupportsHinge || !udid || displayedFrameUdid !== udid) return false;
-  cmdSeq++;
-  ws.send(JSON.stringify({ type: 'hinge', degrees, expectedUdid: udid, seq: cmdSeq }));
+  ws.send(JSON.stringify({ type: 'hinge', degrees, expectedUdid: udid, seq: nextCmdSeq() }));
   return true;
 }
 
 function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string, second?: LogicalPoint | null): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-  cmdSeq++;
   const pair = second ? { x2: second.x, y2: second.y } : {};
-  ws.send(JSON.stringify({ type: 'touch', phase, x: pt.x, y: pt.y, ...pair, expectedUdid: udid, seq: cmdSeq }));
+  ws.send(JSON.stringify({ type: 'touch', phase, x: pt.x, y: pt.y, ...pair, expectedUdid: udid, seq: nextCmdSeq() }));
   return true;
 }
 
@@ -2432,6 +2484,19 @@ function getFilteredLogs(): LogEntry[] {
   return filtered.slice(-200);
 }
 
+/** The device changed: its logs are dropped, and an answer on its way for the old one is ignored. */
+function resetLogs() {
+  setLogs([]);
+  logsUdid = null;
+  logsRequestSeq++;
+  renderLogs();
+}
+
+function setShowSystemLogs(show: boolean) {
+  showSystemLogs = show;
+  $<HTMLInputElement>('log-show-system').checked = show;
+}
+
 function setLogs(entries: LogEntry[]) {
   logs = entries.slice(-ALL_LOG_LIMIT);
   appLogs = entries.filter((e) => e.source === 'app').slice(-APP_LOG_LIMIT);
@@ -2612,7 +2677,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
     } else if (act === 'zoom-100') {
       setZoom(1);
     } else if (act === 'toggle-bezel') {
-      showBezel = !showBezel;
+      setShowBezel(!showBezel);
       $('bezel').classList.toggle('frameless', !showBezel);
       layoutDeviceFrame();
       updateBezelTouchable();
@@ -2686,7 +2751,7 @@ document.addEventListener('keydown', (e) => {
 
 async function selectDevice(udid: string) {
   if (!udid || udid === snapshot?.activeUdid) return;
-  displayedFrameUdid = null; // Immediately gate input until new simulator boots & emits a frame
+  setDisplayedFrameUdid(null);  // Immediately gate input until new simulator boots & emits a frame
   // Show the chosen device's frame now; the server's answer follows.
   const found = snapshot?.devices.find((d) => d.udid === udid);
   if (snapshot && found) {
@@ -2708,7 +2773,7 @@ $('btn-boot').addEventListener('click', async () => {
   if (!snapshot?.activeUdid || button.disabled) return;
   button.disabled = true;  // the server reports the device as Booting until it is up
   button.textContent = 'Booting…';
-  displayedFrameUdid = null;
+  setDisplayedFrameUdid(null);
   try {
     const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({
@@ -2795,7 +2860,7 @@ app.onhostcontextchanged = (ctx: any) => {
 };
 
 async function init() {
-  h264Supported = await detectH264();
+  await initVideoSupport();
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
