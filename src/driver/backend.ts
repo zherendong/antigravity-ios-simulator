@@ -31,6 +31,8 @@ export interface VideoStreamHandle {
   stop(): void;
   /** Ask for a keyframe soon (a viewer joined or lost sync). */
   requestKeyframe(): void;
+  /** Encode at `scale` times the screen's size from now on (a new config and keyframe follow). */
+  setScale?(scale: number): void;
 }
 
 export interface SimulatorBackend {

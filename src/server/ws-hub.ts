@@ -20,6 +20,10 @@ const MIME_TAG: Record<FramePayload['mimeType'], number> = {
 const VIDEO_TAG = 4;
 const VIDEO_KEY_FLAG = 1;
 const VIDEO_SCREEN_FLAG: Record<FoldScreen, number> = { cover: 2, inner: 4 };
+/** The shares of a screen's size the video is encoded at (see encodeScale). */
+const ENCODE_SCALES = [0.5, 0.75, 1];
+/** A pane that has not said how large it draws this long after connecting is taken to draw at full size. */
+const VIEW_SCALE_GRACE_MS = 1000;
 /** Log lines go to the panes together this often, at most this many at a time (a pane keeps 1000). */
 const LOG_BATCH_MS = 150;
 const MAX_LOG_BATCH = 1000;
@@ -31,6 +35,8 @@ interface VideoStream {
   handle: VideoStreamHandle;
   udid: string;
   screen?: FoldScreen;
+  /** The share of the screen's size it is encoded at (see ENCODE_SCALES). */
+  scale: number;
   /** The stream's format, sent to each viewer before its frames. */
   config: (VideoConfig & { udid: string; screen?: FoldScreen }) | null;
 }
@@ -50,6 +56,12 @@ interface ClientState {
   keyed: Set<VideoKey>;
   /** The pane takes log lines in batches (declared with ?logs=batched); otherwise one message a line. */
   logBatches: boolean;
+  /**
+   * How large the pane draws the screen, as a share of the screen's own pixels (from `view_scale` messages); null
+   * until it says. A pane that has not said within VIEW_SCALE_GRACE_MS of connecting gets the full size.
+   */
+  viewScale: number | null;
+  connectedAt: number;
   /** The finger this pane currently has down on the simulator, if any. */
   touch: TouchGesture | null;
 }
@@ -368,7 +380,11 @@ export class SimulatorWsHub {
     this.clients.add(ws);
     this.startDeviceWatch();
     const { h264 } = declared;
-    const state: ClientState = { ...declared, keyed: new Set(), touch: null };
+    const state: ClientState = { ...declared, keyed: new Set(), touch: null, viewScale: null, connectedAt: Date.now() };
+    // A pane says how large it draws within moments of connecting; one that does not (an older pane) gets the full size.
+    setTimeout(() => {
+      if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
+    }, VIEW_SCALE_GRACE_MS).unref?.();
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -376,7 +392,7 @@ export class SimulatorWsHub {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true, twoFingers: true, hinge: true },
+        features: { touch: true, twoFingers: true, hinge: true, viewScale: true },
       }),
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -403,6 +419,13 @@ export class SimulatorWsHub {
           this.handleTouch(ws, state, msg);
           return;
         }
+        if (msg?.type === 'view_scale') {
+          // How large the pane now draws the screen: the video is encoded no larger than the largest pane needs.
+          const scale = Number(msg.scale);
+          state.viewScale = Number.isFinite(scale) && scale > 0 ? scale : null;
+          this.applyEncodeScale();
+          return;
+        }
         if (msg?.type === 'request_keyframe') {
           // A decoder of the pane's lost sync (error or backlog): resend that stream (all, unnamed) from a fresh keyframe.
           const screen = msg.screen === 'cover' || msg.screen === 'inner' ? msg.screen : undefined;
@@ -427,6 +450,7 @@ export class SimulatorWsHub {
       }
       this.clients.delete(ws);
       this.clientState.delete(ws);
+      this.applyEncodeScale();
       if (this.clients.size === 0) {
         this.stopFrameStream();
         this.stopSimInput();
@@ -1044,6 +1068,33 @@ export class SimulatorWsHub {
     if (asked) stream.handle.requestKeyframe();
   }
 
+  /**
+   * The share of the screen's size to encode at: the smallest of ENCODE_SCALES that covers every pane's drawing (a
+   * pane that has not said how large it draws within VIEW_SCALE_GRACE_MS gets the full size). Encoding the Duo's inner screen at full size takes
+   * about 10 ms a frame, which caps it near 65 fps, and both screens at once while it folds near 56-65; at half size
+   * it takes 3.3 ms, and both reach 110-120 fps.
+   */
+  private encodeScale(): number {
+    let needed = 0;
+    const now = Date.now();
+    for (const state of this.clientState.values()) {
+      const silent = now - state.connectedAt < VIEW_SCALE_GRACE_MS ? 0 : 1;  // not heard yet: just connected, or older
+      needed = Math.max(needed, state.viewScale ?? silent);
+    }
+    return ENCODE_SCALES.find((scale) => scale >= needed) ?? 1;
+  }
+
+  /** Moves the running video streams to the scale the panes need now (see encodeScale). */
+  private applyEncodeScale(): void {
+    if (this.clientState.size === 0) return;
+    const scale = this.encodeScale();
+    for (const stream of this.videos.values()) {
+      if (stream.scale === scale) continue;
+      stream.scale = scale;
+      stream.handle.setScale?.(scale);
+    }
+  }
+
   /** Restarts the picture streams (image frames, which come from the screen in use), keeping the input helper. */
   private restartFrameStream(): void {
     this.stopFrameStream();
@@ -1180,7 +1231,8 @@ export class SimulatorWsHub {
     for (const screen of screens) {
       const key = videoKey(screen);
       for (const state of this.clientState.values()) state.keyed.delete(key);
-      const stream: VideoStream = { handle: null as unknown as VideoStreamHandle, udid, ...(screen ? { screen } : {}), config: null };
+      const scale = this.encodeScale();
+      const stream: VideoStream = { handle: null as unknown as VideoStreamHandle, udid, ...(screen ? { screen } : {}), scale, config: null };
       const live = () => this.videos.get(key) === stream && this.manager.getActiveUdid() === udid;
       const handle = this.manager.startVideoStream({
         onConfig: (config) => {
@@ -1201,7 +1253,7 @@ export class SimulatorWsHub {
           this.broadcastJson({ type: 'stream_error', udid, message: `${err.message}; switching to image frames.` });
           this.ensureFrameStream();
         },
-      }, screen);
+      }, screen, scale);
       if (!handle) {
         // Not available here (helper not built, demo mode): stay on image frames instead of retrying per viewer.
         this.stopFrameStream();

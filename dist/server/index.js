@@ -33540,10 +33540,11 @@ var SimStreamParser = class {
     }
   }
 };
-function startSimStream(binary, udid, developerDir, callbacks, display = "cover") {
+function startSimStream(binary, udid, developerDir, callbacks, display = "cover", scale = 1) {
   const args = ["--udid", udid];
   if (developerDir) args.push("--developer-dir", developerDir);
   if (display === "inner") args.push("--display", "inner");
+  if (scale < 1) args.push("--scale", String(scale));
   const child = spawn3(binary, args, { stdio: ["pipe", "pipe", "pipe"] });
   let ended = false;
   let stderrTail = "";
@@ -33595,6 +33596,10 @@ function startSimStream(binary, udid, developerDir, callbacks, display = "cover"
         child.kill("SIGTERM");
       } catch {
       }
+    },
+    setScale(next) {
+      if (!ended) child.stdin.write(`scale ${next}
+`);
     },
     requestKeyframe() {
       if (ended || pendingRequest) return;
@@ -35789,11 +35794,12 @@ var BackendManager = class {
    * (demo mode, environment not ready, non-macOS, or the helper is not built yet). A foldable's stream captures
    * `screen`, by default the one lit now.
    */
-  startVideoStream(callbacks, screen) {
+  /** Streams the active simulator's screen (a foldable's `screen`) as H.264, encoded at `scale` times its size. */
+  startVideoStream(callbacks, screen, scale = 1) {
     if (this.demoMode || this.env.state !== "ready" || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid), scale);
   }
   /**
    * Starts the in-simulator input helper for the active simulator, or returns null when it is not available
@@ -39138,6 +39144,8 @@ var MIME_TAG = {
 var VIDEO_TAG = 4;
 var VIDEO_KEY_FLAG = 1;
 var VIDEO_SCREEN_FLAG = { cover: 2, inner: 4 };
+var ENCODE_SCALES = [0.5, 0.75, 1];
+var VIEW_SCALE_GRACE_MS = 1e3;
 var LOG_BATCH_MS = 150;
 var MAX_LOG_BATCH = 1e3;
 var MAX_BUFFERED_BYTES = 512 * 1024;
@@ -39358,7 +39366,10 @@ var SimulatorWsHub = class {
     this.clients.add(ws);
     this.startDeviceWatch();
     const { h264 } = declared;
-    const state = { ...declared, keyed: /* @__PURE__ */ new Set(), touch: null };
+    const state = { ...declared, keyed: /* @__PURE__ */ new Set(), touch: null, viewScale: null, connectedAt: Date.now() };
+    setTimeout(() => {
+      if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
+    }, VIEW_SCALE_GRACE_MS).unref?.();
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -39366,7 +39377,7 @@ var SimulatorWsHub = class {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true, twoFingers: true, hinge: true }
+        features: { touch: true, twoFingers: true, hinge: true, viewScale: true }
       })
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -39388,6 +39399,12 @@ var SimulatorWsHub = class {
         const msg = JSON.parse(raw.toString("utf8"));
         if (msg?.type === "touch") {
           this.handleTouch(ws, state, msg);
+          return;
+        }
+        if (msg?.type === "view_scale") {
+          const scale = Number(msg.scale);
+          state.viewScale = Number.isFinite(scale) && scale > 0 ? scale : null;
+          this.applyEncodeScale();
           return;
         }
         if (msg?.type === "request_keyframe") {
@@ -39412,6 +39429,7 @@ var SimulatorWsHub = class {
       }
       this.clients.delete(ws);
       this.clientState.delete(ws);
+      this.applyEncodeScale();
       if (this.clients.size === 0) {
         this.stopFrameStream();
         this.stopSimInput();
@@ -39983,6 +40001,31 @@ var SimulatorWsHub = class {
     }
     if (asked) stream.handle.requestKeyframe();
   }
+  /**
+   * The share of the screen's size to encode at: the smallest of ENCODE_SCALES that covers every pane's drawing (a
+   * pane that has not said how large it draws within VIEW_SCALE_GRACE_MS gets the full size). Encoding the Duo's inner screen at full size takes
+   * about 10 ms a frame, which caps it near 65 fps, and both screens at once while it folds near 56-65; at half size
+   * it takes 3.3 ms, and both reach 110-120 fps.
+   */
+  encodeScale() {
+    let needed = 0;
+    const now = Date.now();
+    for (const state of this.clientState.values()) {
+      const silent = now - state.connectedAt < VIEW_SCALE_GRACE_MS ? 0 : 1;
+      needed = Math.max(needed, state.viewScale ?? silent);
+    }
+    return ENCODE_SCALES.find((scale) => scale >= needed) ?? 1;
+  }
+  /** Moves the running video streams to the scale the panes need now (see encodeScale). */
+  applyEncodeScale() {
+    if (this.clientState.size === 0) return;
+    const scale = this.encodeScale();
+    for (const stream of this.videos.values()) {
+      if (stream.scale === scale) continue;
+      stream.scale = scale;
+      stream.handle.setScale?.(scale);
+    }
+  }
   /** Restarts the picture streams (image frames, which come from the screen in use), keeping the input helper. */
   restartFrameStream() {
     this.stopFrameStream();
@@ -40098,7 +40141,8 @@ var SimulatorWsHub = class {
     for (const screen of screens) {
       const key = videoKey(screen);
       for (const state of this.clientState.values()) state.keyed.delete(key);
-      const stream = { handle: null, udid, ...screen ? { screen } : {}, config: null };
+      const scale = this.encodeScale();
+      const stream = { handle: null, udid, ...screen ? { screen } : {}, scale, config: null };
       const live = () => this.videos.get(key) === stream && this.manager.getActiveUdid() === udid;
       const handle = this.manager.startVideoStream({
         onConfig: (config2) => {
@@ -40119,7 +40163,7 @@ var SimulatorWsHub = class {
           this.broadcastJson({ type: "stream_error", udid, message: `${err.message}; switching to image frames.` });
           this.ensureFrameStream();
         }
-      }, screen);
+      }, screen, scale);
       if (!handle) {
         this.stopFrameStream();
         this.videoFailedUdid = udid;

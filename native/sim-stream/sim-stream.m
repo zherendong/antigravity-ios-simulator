@@ -18,7 +18,9 @@
 //   type 2  video frame   [1-byte flags, bit 0 = keyframe][8-byte big-endian timestamp in microseconds]
 //                         [one H.264 access unit in AVCC form: 4-byte length-prefixed NAL units]
 // stdin:  newline-separated commands. "keyframe" makes the next frame a keyframe and sends it even
-//         if the screen is still. The helper exits when stdin closes, so it never outlives its parent.
+//         if the screen is still. "scale S" encodes at S times the screen's size from now on (0.1 to 1;
+//         the viewer draws it no larger), starting with a keyframe and a new config. The helper exits when
+//         stdin closes, so it never outlives its parent.
 // stderr: "ready <width>x<height>" once streaming; otherwise human-readable errors. Exit code 1 means
 //         the stream could not start or the encoder failed, and the caller should use another source.
 
@@ -350,6 +352,14 @@ int main(int argc, char **argv) {
       while (fgets(line, sizeof line, stdin)) {
         if (strncmp(line, "keyframe", 8) == 0) {
           dispatch_async(queue, ^{
+            forceKey = YES;
+            frameArrived();
+          });
+        } else if (strncmp(line, "scale ", 6) == 0) {
+          double wanted = MAX(0.1, MIN(1.0, atof(line + 6)));
+          dispatch_async(queue, ^{
+            if (wanted == scale) return;
+            scale = wanted;  // the next frame starts a session of the new size (a keyframe, with its config)
             forceKey = YES;
             frameArrived();
           });

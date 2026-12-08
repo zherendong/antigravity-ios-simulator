@@ -35,6 +35,8 @@ Antigravity (or another MCP Apps host)
 
 `native/sim-stream` reads the simulator's screen buffer through CoreSimulator's screen API and encodes it with VideoToolbox (H.264 High profile, no B-frames, low-latency rate control). It encodes each frame the simulator draws as it arrives, up to 120 fps, and nothing while the screen is still. The pane decodes with WebCodecs `VideoDecoder` and draws each frame at its on-screen size with high-quality scaling.
 
+Each pane tells the server how large it draws the screen, as a share of the screen's own pixels, and the video is encoded at the smallest of 0.5, 0.75 or full size that covers every pane (a pane that has not said within a second of connecting counts as full size); a change starts a new encoder session with a keyframe. Encoding time grows with the picture: measured on an Apple M5, a frame of the iPhone Duo's inner screen (2008×2854) takes about 10 ms at full size, which caps it near 65 fps, and both of its screens at once, as while it folds, run near 56–65 fps; at half size a frame takes 3.3 ms and both reach 110–120 fps. A pane drawing the Duo at its fitted size needs about a third of its pixels.
+
 The stream carries the screen's colour as the simulator tags its framebuffer (Display P3 on most iPhones and a foldable's cover, sRGB primaries on the iPhone Duo's inner screen, both with the sRGB transfer function), and the pane draws into Display P3 canvases, so wide-colour screens keep their colours.
 
 H.264 allows at most 2,073,600 macroblocks (16×16 pixels) a second at its highest level, 5.2, and the hardware encoder encodes nothing past it, so a larger screen gets a lower frame rate: an iPad Pro 13-inch (2064×2752) streams at up to 93 fps.

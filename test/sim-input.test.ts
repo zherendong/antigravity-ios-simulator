@@ -87,7 +87,7 @@ describe('fromPanelRect', () => {
 function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
-  const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number }[] = [];
+  const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number; scales: number[] }[] = [];
   const logStreams: { onEntry: (entry: any) => void; includeSystem: boolean }[] = [];
   let screenReads = 0;
   let callbacks: {
@@ -198,11 +198,15 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     refreshDevices: async () => [],
     // Video runs once a viewer that decodes H.264 connects; each start is noted with the screen it captures, and kept
     // so a test can send its format and frames.
-    startVideoStream: (c: VideoStreamCallbacks, screen?: string) => {
+    startVideoStream: (c: VideoStreamCallbacks, screen?: string, scale = 1) => {
       backendCalls.push(`video ${screen}`);
-      const stream = { screen, callbacks: c, stopped: false, keyframesAsked: 0 };
+      const stream = { screen, callbacks: c, stopped: false, keyframesAsked: 0, scales: [scale] };
       videoStreams.push(stream);
-      return { stop: () => void (stream.stopped = true), requestKeyframe: () => void stream.keyframesAsked++ };
+      return {
+        stop: () => void (stream.stopped = true),
+        requestKeyframe: () => void stream.keyframesAsked++,
+        setScale: (next: number) => void stream.scales.push(next),
+      };
     },
     foldScreen: () => known ?? 'cover',
     foldSettledAt: () => (bothLit ? null : Date.now()),
@@ -636,6 +640,39 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(acks.map((a) => a.ok)).toEqual([true, true, true]);
     ws.close();
   });
+
+  it('encodes the video no larger than the largest pane draws it', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const open = async () => {
+      const ws = new WebSocket(`${hub!.getWsUrl()}&video=h264&screens=both`);
+      await new Promise((r) => ws.once('open', r));
+      return ws;
+    };
+    const small = await open();
+    made.session.foldReady = true;
+    await hub.fold(UDID, 0);
+    const running = () => made.videoStreams.filter((v) => !v.stopped);
+    const scales = () => running().map((v) => v.scales.at(-1));
+    expect(scales()).toEqual([0.5, 0.5]);  // the pane has a moment to say how large it draws
+    send(small, { type: 'view_scale', scale: 0.3 });
+    await tick();
+    expect(scales()).toEqual([0.5, 0.5]);
+    const large = await open();
+    expect(scales()).toEqual([0.5, 0.5]);  // a pane just connected has a moment to say how large it draws
+    send(large, { type: 'view_scale', scale: 0.7 });
+    await tick();
+    expect(scales()).toEqual([0.75, 0.75]);
+    large.close();
+    await tick();
+    expect(scales()).toEqual([0.5, 0.5]);
+    const older = await open();  // a pane that never says (an older one) gets the full size
+    await sleep(1100);
+    expect(scales()).toEqual([1, 1]);
+    older.close();
+    small.close();
+  }, 10_000);
 
   it('gives a pane that draws one screen the stream of the screen in use, switching with it', async () => {
     const made = setup(true);

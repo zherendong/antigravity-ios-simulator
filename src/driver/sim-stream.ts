@@ -59,10 +59,12 @@ export function startSimStream(
   developerDir: string | null,
   callbacks: VideoStreamCallbacks,
   display: 'cover' | 'inner' = 'cover',
+  scale = 1,
 ): VideoStreamHandle {
   const args = ['--udid', udid];
   if (developerDir) args.push('--developer-dir', developerDir);
   if (display === 'inner') args.push('--display', 'inner');  // a foldable's inner screen, while it is open
+  if (scale < 1) args.push('--scale', String(scale));
   const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
   let ended = false;
   let stderrTail = '';
@@ -109,6 +111,9 @@ export function startSimStream(
       ended = true;
       try { child.stdin.end(); } catch {}
       try { child.kill('SIGTERM'); } catch {}
+    },
+    setScale(next: number) {
+      if (!ended) child.stdin.write(`scale ${next}\n`);
     },
     requestKeyframe() {
       if (ended || pendingRequest) return;

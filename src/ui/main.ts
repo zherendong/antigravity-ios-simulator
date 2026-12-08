@@ -509,6 +509,7 @@ function startTransport() {
     serverSupportsTouch = false;
     serverSupportsTwoFingers = false;
     serverSupportsHinge = false;
+    serverSupportsViewScale = false;
     // A pane that decodes H.264 draws both of a foldable's screens from their own streams; log lines come in batches.
     const sock = new WebSocket(`${url}${h264Supported ? '&video=h264&screens=both' : ''}&logs=batched`);
     sock.binaryType = 'arraybuffer';
@@ -530,6 +531,9 @@ function startTransport() {
             serverSupportsTouch = msg.features?.touch === true;
             serverSupportsTwoFingers = msg.features?.twoFingers === true;
             serverSupportsHinge = msg.features?.hinge === true;
+            serverSupportsViewScale = msg.features?.viewScale === true;
+            sentViewScale = null;  // a new connection: the server has not heard it yet
+            reportViewScale();
           } else if (msg.type === 'logs' && Array.isArray(msg.entries) && msg.udid) {
             appendLogs(String(msg.udid), msg.entries);
           } else if (msg.type === 'log' && msg.entry && msg.udid) {
@@ -1540,6 +1544,37 @@ function applyZoom() {
   }
   bezel.style.transform = `scale(${currentScale.toFixed(3)}) rotate(${angle}deg)`;
   drawLastFrame();
+  reportViewScale();
+}
+
+/**
+ * How large the pane draws the screen, as a share of the screen's own pixels: a foldable's screens at the model's
+ * scale, any other screen at its box's.
+ */
+function viewScale(): number | null {
+  const dev = snapshot?.activeDevice;
+  if (!dev || !(dev.screenPoints.scale > 0)) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const pixelsPerPoint = activeFold()
+    ? foldScale() * currentScale * dpr
+    : (Math.max(currentScreenBox.width, currentScreenBox.height) / Math.max(dev.screenPoints.width, dev.screenPoints.height)) * currentScale * dpr;
+  return pixelsPerPoint / dev.screenPoints.scale;
+}
+
+let sentViewScale: number | null = null;
+let viewScaleTimer: number | null = null;
+/** Tells the server how large the pane draws the screen (it encodes the video no larger), once the layout has settled. */
+function reportViewScale() {
+  if (viewScaleTimer !== null) return;
+  viewScaleTimer = window.setTimeout(() => {
+    viewScaleTimer = null;
+    const scale = viewScale();
+    if (scale === null || !serverSupportsViewScale || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const rounded = Math.round(scale * 100) / 100;
+    if (rounded === sentViewScale) return;
+    sentViewScale = rounded;
+    ws.send(JSON.stringify({ type: 'view_scale', scale: rounded }));
+  }, 200);
 }
 
 window.addEventListener('resize', () => {
@@ -1587,6 +1622,8 @@ let serverSupportsTouch = false;
 let serverSupportsTwoFingers = false;
 /** The server takes a dragged hinge slider's moves over the WebSocket. */
 let serverSupportsHinge = false;
+/** The server encodes the video at the size the pane says it draws (see reportViewScale). */
+let serverSupportsViewScale = false;
 /**
  * A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release.
  * `pair` marks a two-finger gesture, and `second` is where its other finger is.

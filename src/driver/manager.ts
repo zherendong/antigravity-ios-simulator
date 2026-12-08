@@ -571,11 +571,12 @@ export class BackendManager {
    * (demo mode, environment not ready, non-macOS, or the helper is not built yet). A foldable's stream captures
    * `screen`, by default the one lit now.
    */
-  startVideoStream(callbacks: VideoStreamCallbacks, screen?: FoldScreen): VideoStreamHandle | null {
+  /** Streams the active simulator's screen (a foldable's `screen`) as H.264, encoded at `scale` times its size. */
+  startVideoStream(callbacks: VideoStreamCallbacks, screen?: FoldScreen, scale = 1): VideoStreamHandle | null {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid), scale);
   }
 
   /**
