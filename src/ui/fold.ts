@@ -139,7 +139,7 @@ export function naturalAngle(): number {
 /** Builds the model once both screens' artwork is in (each foldable model has its own). */
 export function ensureDuoModel() {
   const dev = snapshot?.activeDevice;
-  if (!dev?.fold || !innerFrame || !deviceFrame || snapshot?.demoMode) return;
+  if (!dev?.fold || !innerFrame || !deviceFrame || snapshot?.demoMode || !duoModel.supported) return;
   const key = dev.deviceTypeIdentifier ?? dev.udid;
   if (key === duoModelKey) {
     layoutModel();
@@ -196,10 +196,7 @@ export function paintModelFace(screen: FoldScreen) {
   const source = frame ? frame.source : screenCanvas;
   const painted = paintedFaces.get(screen);
   if (frame && painted?.source === source && painted.pixels === pixels) return;
-  const width = frame ? frame.sourceWidth : screenCanvas.width;
-  const height = frame ? frame.sourceHeight : screenCanvas.height;
-  if (screen === 'inner') duoModel.drawInner(source, width, height, pixels);
-  else duoModel.drawCover(source, width, height, pixels);
+  duoModel.drawScreen(screen, source, pixels);
   paintedFaces.set(screen, { source, pixels });
 }
 

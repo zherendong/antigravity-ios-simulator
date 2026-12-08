@@ -4,18 +4,13 @@
  * hinge upright. Closing turns the left half over onto the right one, so the closed device shows the cover with the
  * hinge on its left.
  *
- * Built with CSS 3D transforms over Xcode's frame artwork, in the open device's own units (points); the caller zooms
- * and places `root`. The slabs' sides are strips along each half's outline, shaded by how they face a fixed light.
+ * Drawn with WebGL 2 from Xcode's frame artwork, in the open device's own units (points), as a CSS `perspective` of
+ * PERSPECTIVE device heights would show it: lying flat, every point is drawn where the flat frame draws it, and
+ * pointOnFace traces a point of the drawing back onto a screen. The caller zooms and places `root`. The slabs' sides
+ * are rounded metal bands along each half's outline and a hinge barrel joins their backs; the metal and the glass over
+ * the screens reflect a soft studio light.
  */
 import type { DeviceFrame } from '../shared/types.js';
-
-/**
- * A screen face's drawing context, in Display P3 so a wide-colour screen's picture keeps its colours (the video says
- * which colours it carries). Every use goes through here: a canvas keeps the colour space its first context asked for.
- */
-function screenContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
-  return canvas.getContext('2d', { colorSpace: 'display-p3' })!;
-}
 
 export interface DuoPose {
   /** Hinge angle: 0 shut, 180 flat. */
@@ -117,6 +112,9 @@ interface Box {
   height: number;
 }
 
+type Vec3 = [number, number, number];
+type Screen = 'inner' | 'cover';
+
 /** The light falls from the upper left, in front (x right, y down, z toward the viewer). */
 const LIGHT = normalize([-0.35, -0.45, 1]);
 /** How thick each half is, as a share of the device's height, when the cover's artwork does not show it. */
@@ -126,24 +124,36 @@ const THICKNESS = 0.037;
  * halves, with a gentle bend of its top and bottom edges at the hinge.
  */
 const PERSPECTIVE = 6.6;
-/** How many straight strips stand in for the hinge barrel's outside. */
-const BARREL_STRIPS = 12;
-/** How many straight strips stand in for each rounded corner of a slab's side. */
-const CORNER_STRIPS = 7;
+/** Pixels per point of the artwork the model measures and draws. */
+const ARTWORK_SCALE = 2;
+/** Segments of each rounded corner of a slab's outline. */
+const CORNER_SEGMENTS = 12;
+/** Segments of the hinge barrel's outside. */
+const BARREL_SEGMENTS = 32;
+/** Samples across a side band, front to back. */
+const BAND_SAMPLES = 12;
+/** How far a side band's rounded edges reach in from the slab's outline, as a share of its thickness. */
+const BAND_ROUNDING = 0.24;
+/** Room around the open device in the drawing, in device heights: a half turned toward the viewer looks larger. */
+const MARGIN = 0.12;
+/** The largest drawing along either side, in pixels. */
+const MAX_CANVAS = 4096;
+/** How long a screen's first picture takes to fade in, in milliseconds. */
+const FADE_MS = 220;
 
-function normalize(v: number[]): [number, number, number] {
+function normalize(v: number[]): Vec3 {
   const n = Math.hypot(v[0], v[1], v[2]) || 1;
   return [v[0] / n, v[1] / n, v[2] / n];
 }
 
 /** A direction turned by CSS rotateY(degrees). */
-function turnY(v: [number, number, number], degrees: number): [number, number, number] {
+function turnY(v: Vec3, degrees: number): Vec3 {
   const a = (degrees * Math.PI) / 180;
   return [v[0] * Math.cos(a) + v[2] * Math.sin(a), v[1], -v[0] * Math.sin(a) + v[2] * Math.cos(a)];
 }
 
 /** How brightly a surface facing `normal` is lit, 0 to 1. */
-function lit(normal: [number, number, number], ambient: number): number {
+function lit(normal: Vec3, ambient: number): number {
   const d = normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2];
   return Math.min(1, ambient + (1 - ambient) * Math.max(0, d));
 }
@@ -175,21 +185,263 @@ function alphaOf(canvas: HTMLCanvasElement): (x: number, y: number) => number {
   return (x, y) => data[(Math.round(y) * canvas.width + Math.round(x)) * 4 + 3];
 }
 
-interface Half {
-  side: 'left' | 'right';
-  el: HTMLDivElement;
-  frontShade: HTMLDivElement;
-  screen: HTMLCanvasElement;
-  backShade: HTMLDivElement;
-  strips: { el: HTMLDivElement; normal: [number, number, number] }[];
+/**
+ * A matrix (column-major, for WebGL) that turns a half by CSS rotateY(`degrees`) about the hinge line (x = hingeX,
+ * z = 0) and then moves it by (dx, dy, dz).
+ */
+function turnMatrix(degrees: number, hingeX: number, dx: number, dy: number, dz: number): Float32Array {
+  const a = (degrees * Math.PI) / 180;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, hingeX - c * hingeX + dx, dy, s * hingeX + dz, 1]);
+}
+
+function transform(m: Float32Array, p: Vec3): Vec3 {
+  return [
+    m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+    m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+    m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+  ];
+}
+
+/** Vertices hold a position, a normal and a point on the face's own drawing (x, y, z, nx, ny, nz, u, v). */
+const STRIDE = 8;
+
+/**
+ * Orders each triangle's corners so that they turn clockwise as seen from the side its vertices' normals point to
+ * (x right, y down): drawn, the triangles facing the viewer are the clockwise ones, and WebGL leaves out the rest.
+ */
+function wind(vertices: number[], indices: number[]): number[] {
+  const at = (i: number, k: number) => vertices[i * STRIDE + k];
+  for (let t = 0; t < indices.length; t += 3) {
+    const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+    const e1 = [at(b, 0) - at(a, 0), at(b, 1) - at(a, 1), at(b, 2) - at(a, 2)];
+    const e2 = [at(c, 0) - at(a, 0), at(c, 1) - at(a, 1), at(c, 2) - at(a, 2)];
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    let dot = 0;
+    for (const v of [a, b, c]) for (let k = 0; k < 3; k++) dot += n[k] * at(v, 3 + k);
+    if (dot < 0) [indices[t + 1], indices[t + 2]] = [c, b];
+  }
+  return indices;
+}
+
+interface Mesh {
+  vao: WebGLVertexArrayObject;
+  buffer: WebGLBuffer;
+  count: number;
+}
+
+function createMesh(gl: WebGL2RenderingContext, vertices: number[], indices: number[], dynamic = false): Mesh {
+  const vao = gl.createVertexArray()!;
+  gl.bindVertexArray(vao);
+  const buffer = gl.createBuffer()!;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+  const index = gl.createBuffer()!;
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(wind(vertices, indices)), gl.STATIC_DRAW);
+  const bytes = STRIDE * 4;
+  for (const [location, size, offset] of [[0, 3, 0], [1, 3, 12], [2, 2, 24]] as const) {
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, size, gl.FLOAT, false, bytes, offset);
+  }
+  gl.bindVertexArray(null);
+  return { vao, buffer, count: indices.length };
+}
+
+/** A flat rectangle on a face: `corners` maps a point of the face's drawing to the device. */
+function quad(gl: WebGL2RenderingContext, x0: number, y0: number, x1: number, y1: number, corners: (u: number, v: number) => Vec3, normal: Vec3): Mesh {
+  const vertices: number[] = [];
+  for (const [u, v] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) vertices.push(...corners(u, v), ...normal, u, v);
+  return createMesh(gl, vertices, [0, 1, 2, 0, 2, 3]);
+}
+
+const VERTEX_SHADER = `#version 300 es
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aPoint;
+uniform mat4 uModel;
+// 1 / the drawing's half width, 1 / its half height, 1 / the depth range, 1 / the viewer's distance.
+uniform vec4 uProject;
+out vec3 vPosition;
+out vec3 vNormal;
+out vec2 vPoint;
+void main() {
+  vec4 p = uModel * vec4(aPosition, 1.0);
+  vPosition = p.xyz;
+  vNormal = mat3(uModel) * aNormal;
+  vPoint = aPoint;
+  // As CSS perspective draws it: (x, y) scaled by P / (P - z), seen from z = P; y points down on the page.
+  gl_Position = vec4(p.x * uProject.x, -p.y * uProject.y, -p.z * uProject.z, 1.0 - p.z * uProject.w);
+}`;
+
+/** The light around the device, which metal and glass reflect: a soft box at the light, a bright ceiling, a dark floor. */
+const STUDIO = `
+uniform vec3 uLight;
+uniform float uEye;
+vec3 studio(vec3 d) {
+  float up = -d.y;
+  vec3 room = mix(vec3(0.05, 0.05, 0.06), vec3(0.34, 0.34, 0.36), smoothstep(-0.6, 0.9, up));
+  float box = smoothstep(0.78, 0.97, dot(d, uLight));
+  return room + vec3(0.95 * box);
+}
+vec3 toEye(vec3 p) {
+  return normalize(vec3(0.0, 0.0, uEye) - p);
+}`;
+
+const METAL_SHADER = `#version 300 es
+precision highp float;
+in vec3 vPosition;
+in vec3 vNormal;
+uniform vec3 uBase;
+uniform float uAmbient;
+uniform float uShine;
+out vec4 outColor;
+${STUDIO}
+void main() {
+  vec3 n = normalize(vNormal);
+  vec3 v = toEye(vPosition);
+  float facing = max(dot(n, v), 0.0);
+  float fresnel = uShine + (1.0 - uShine) * pow(1.0 - facing, 5.0);
+  vec3 color = uBase * (uAmbient + (1.0 - uAmbient) * max(dot(n, uLight), 0.0));
+  color += studio(reflect(-v, n)) * fresnel * 0.7;
+  color += vec3(0.4) * pow(max(dot(n, normalize(uLight + v)), 0.0), 80.0);
+  outColor = vec4(color, 1.0);
+}`;
+
+const FACE_SHADER = `#version 300 es
+precision highp float;
+in vec3 vPosition;
+in vec3 vNormal;
+in vec2 vPoint;
+uniform sampler2D uArt;
+uniform vec4 uArtBox;      // where the artwork lies on the face: x, y, width, height
+uniform float uArtFrom;    // the artwork shows from here across the face (the cover's stops at the hinge)
+uniform sampler2D uPicture;
+uniform sampler2D uMask;
+uniform bool uHasMask;
+uniform vec4 uScreenBox;   // where the screen lies on the face; no screen when its width is 0
+uniform bool uTurned;      // the picture is the panel's portrait layout, turned a quarter clockwise on the face
+uniform float uLevel;      // how much of the picture shows: 0 dark, 1 all
+uniform float uShade;      // how much facing away from the light darkens the body
+uniform float uGlass;      // how strongly the glass reflects
+out vec4 outColor;
+${STUDIO}
+// How much of this pixel lies within lo..hi (in the face's points): a soft edge a pixel wide, so that edges slanted by
+// the perspective are smooth.
+float within(vec2 p, vec2 lo, vec2 hi) {
+  vec2 w = max(fwidth(p), vec2(1e-4));
+  vec2 c = clamp(min(p - lo, hi - p) / w + 0.5, 0.0, 1.0);
+  return c.x * c.y;
+}
+void main() {
+  vec2 p = vPoint;
+  // Every texture is read on every pixel, and what lies outside it masked off afterwards: read only on some pixels,
+  // a texture is read at an undefined level of detail on the pixels beside them (the edges would show a blur of it).
+  vec2 a = (p - uArtBox.xy) / uArtBox.zw;
+  vec4 art = texture(uArt, a);
+  float shown = within(p, uArtBox.xy, uArtBox.xy + uArtBox.zw) * within(p, vec2(uArtFrom, p.y - 1e5), p + 1e5);
+  vec4 color = vec4(art.rgb * (1.0 - uShade), art.a) * shown;
+  vec2 s = (p - uScreenBox.xy) / max(uScreenBox.zw, vec2(1e-3));
+  vec2 t = uTurned ? vec2(s.y, 1.0 - s.x) : s;
+  vec3 picture = texture(uPicture, t).rgb;
+  float m = (uHasMask ? texture(uMask, t).a : 1.0) * within(p, uScreenBox.xy, uScreenBox.xy + uScreenBox.zw) * step(1e-3, uScreenBox.z);
+  color = vec4(picture * uLevel, 1.0) * m + color * (1.0 - m);
+  if (color.a < 0.004) discard;
+  vec3 n = normalize(vNormal);
+  vec3 v = toEye(vPosition);
+  float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  color.rgb += studio(reflect(-v, n)) * fresnel * uGlass * color.a;
+  outColor = color;
+}`;
+
+function compile(gl: WebGL2RenderingContext, fragment: string): WebGLProgram {
+  const program = gl.createProgram()!;
+  const logs: string[] = [];
+  for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX_SHADER], [gl.FRAGMENT_SHADER, fragment]] as const) {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) logs.push(gl.getShaderInfoLog(shader) ?? '');
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`model shader: ${logs.join(' ') || gl.getProgramInfoLog(program)}`);
+  return program;
+}
+
+interface Program {
+  program: WebGLProgram;
+  u: Record<string, WebGLUniformLocation | null>;
+}
+
+function program(gl: WebGL2RenderingContext, fragment: string, names: string[]): Program {
+  const p = compile(gl, fragment);
+  return { program: p, u: Object.fromEntries(names.map((n) => [n, gl.getUniformLocation(p, n)])) };
+}
+
+/** A face of a half: the front's artwork and inner screen, or the back's (the cover, or the device's plain back). */
+interface Face {
+  half: 'left' | 'right';
+  mesh: Mesh;
+  /** Which way it faces before the half is turned. */
+  normal: Vec3;
+  /** Its middle, to draw the farther faces first. */
+  middle: Vec3;
+  art: WebGLTexture;
+  artBox: Box;
+  /** Where across the face its artwork starts showing. */
+  artFrom: number;
+  screen: Screen | null;
+  screenBox: Box;
+  glass: number;
+}
+
+/** What the model draws with, made from the artwork (and made again if the page loses its WebGL context). */
+interface Scene {
+  faces: Face[];
+  bands: Record<'left' | 'right', Mesh>;
+  barrel: Mesh;
+  textures: WebGLTexture[];
+  pictures: Record<Screen, WebGLTexture>;
+  masks: Record<Screen, WebGLTexture | null>;
+}
+
+/** The artwork the model is built from, measured. */
+interface Artwork {
+  /** The inner artwork, landscape, and the inner screen's shape in the panel's portrait layout. */
+  art: HTMLCanvasElement;
+  innerMask: HTMLImageElement | null;
+  /** The cover's artwork and its screen's shape. */
+  coverArt: HTMLCanvasElement;
+  coverMask: HTMLImageElement | null;
+  /** The device's plain back behind the right half, drawn as seen from behind. */
+  back: HTMLCanvasElement;
+  /** The radius of the slabs' outer corners. */
+  radius: number;
+  /** Where the cover's artwork lies on the left half's back, measured from the hinge. */
+  coverArtBox: Box;
+}
+
+/** A screen's picture: whether one has been drawn, and how much of it shows (it fades in when first shown). */
+interface ScreenState {
+  picture: boolean;
+  shown: boolean;
+  since: number;
 }
 
 export class DuoModel {
   readonly root: HTMLDivElement;
-  private readonly device: HTMLDivElement;
-  private halves: [Half, Half] | null = null;
+  /** False where the page cannot draw with WebGL 2: the pane then shows the flat frame only. */
+  readonly supported: boolean;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext | null;
+  private face: Program | null = null;
+  private metal: Program | null = null;
+  private anisotropy: { ext: EXT_texture_filter_anisotropic; max: number } | null = null;
+  private scene: Scene | null = null;
+  private artwork: Artwork | null = null;
   /** The cover screen, on the back of the left half, and where it is on that face (from the hinge, in points). */
-  private coverScreen: HTMLCanvasElement | null = null;
   private coverBox: Box = { x: 0, y: 0, width: 0, height: 0 };
   /** The open device's size, its body (the slabs' outline), the inner screen, and where the hinge is. */
   private width = 0;
@@ -204,16 +456,53 @@ export class DuoModel {
   private hingeInCover = 0;
   private spine = { y: 0, height: 0 };
   private pose: DuoPose = { hinge: 180, cover: 0 };
-  /** The hinge barrel: strips around the hinge, covering the outside between the halves' backs (see placeBarrel). */
-  private barrel: HTMLDivElement[] = [];
+  /** Canvas pixels per point. */
+  private pixels = 2;
+  private margin = 0;
+  private screens: Record<Screen, ScreenState> = {
+    inner: { picture: false, shown: true, since: 0 },
+    cover: { picture: false, shown: true, since: 0 },
+  };
+  private drawQueued = false;
+  private fadeFrame = 0;
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
     this.root.className = 'duo-model';
-    this.device = document.createElement('div');
-    this.device.className = 'duo-device';
-    this.root.appendChild(this.device);
+    this.canvas = document.createElement('canvas');
+    this.root.appendChild(this.canvas);
     parent.appendChild(this.root);
+    this.gl = this.canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true });
+    this.supported = Boolean(this.gl);
+    if (!this.gl) return;
+    this.setUp();
+    this.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.scene = null;
+    });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.setUp();
+      if (this.artwork) this.scene = this.buildScene(this.artwork);
+      this.screens.inner.picture = false;
+      this.screens.cover.picture = false;
+      this.draw();
+    });
+  }
+
+  private setUp(): void {
+    const gl = this.gl!;
+    // Wide-colour screens keep their colours: pictures and artwork are taken in, and drawn, in Display P3.
+    gl.drawingBufferColorSpace = 'display-p3';
+    gl.unpackColorSpace = 'display-p3';
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+    this.anisotropy = ext ? { ext, max: Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number) } : null;
+    const projection = ['uModel', 'uProject', 'uLight', 'uEye'];
+    this.metal = program(gl, METAL_SHADER, [...projection, 'uBase', 'uAmbient', 'uShine']);
+    this.face = program(gl, FACE_SHADER, [
+      ...projection,
+      'uArt', 'uArtBox', 'uArtFrom', 'uPicture', 'uMask', 'uHasMask', 'uScreenBox', 'uTurned', 'uLevel', 'uShade', 'uGlass',
+    ]);
   }
 
   /**
@@ -227,7 +516,7 @@ export class DuoModel {
       loadImage(cover.image),
       cover.screenMask ? loadImage(cover.screenMask) : Promise.resolve(null),
     ]);
-    const S = 2;  // pixels per point for the artwork the model reads and shows
+    const S = ARTWORK_SCALE;
     // The inner artwork, landscape.
     this.width = inner.height;
     this.height = inner.width;
@@ -255,8 +544,8 @@ export class DuoModel {
     while (radius < this.body.height / 4 && a(left + 1, top + radius) < 128) radius++;
     const cornerRadius = radius / S;
     // The thickness of a half: the closed device's spine as the cover's artwork draws it, from its outer edge to the
-    // hinge (the cover's artwork lies centered on the body turned over, see build). The hinge barrel then draws the
-    // spine where the artwork does, so the closed model and the flat frame meet without a step.
+    // hinge (the cover's artwork lies centered on the body turned over, see buildScene). The hinge barrel then draws
+    // the spine where the artwork does, so the closed model and the flat frame meet without a step.
     const coverArt = document.createElement('canvas');
     coverArt.width = Math.round(cover.width * S);
     coverArt.height = Math.round(cover.height * S);
@@ -276,316 +565,411 @@ export class DuoModel {
     const coverTop = this.height / 2 - cover.height / 2;
     this.spine = { y: coverTop + spineTop / S, height: (spineBottom + 1 - spineTop) / S };
 
+    // The cover's artwork on the left half's back, placed so that closed it lies exactly where the flat frame draws
+    // it: centered where the turned-over body faces the viewer (see halfTurns). Measured on that face from the hinge.
+    const center = this.width / 2 - this.hingeX + (this.hingeX - this.body.x) / 2;
+    const coverArtBox = { x: center - cover.width / 2, y: coverTop, width: cover.width, height: cover.height };
+    this.coverBox = { x: coverArtBox.x + cover.screenX, y: coverArtBox.y + cover.screenY, width: cover.screenWidth, height: cover.screenHeight };
     this.coverPoints = { width: cover.screenWidth, height: cover.screenHeight };
-    this.build(art, innerMask, cornerRadius, cover, coverMask, S);
-    this.setPose(this.pose);
+    this.margin = this.height * MARGIN;
+    this.artwork = { art, innerMask, coverArt, coverMask, back: this.drawBack(cornerRadius), radius: cornerRadius, coverArtBox };
+    if (this.gl) this.scene = this.buildScene(this.artwork);
+    this.sizeCanvas();
+    this.draw();
   }
 
-  private build(
-    art: HTMLCanvasElement,
-    innerMask: HTMLImageElement | null,
-    radius: number,
-    cover: DeviceFrame,
-    coverMask: HTMLImageElement | null,
-    S: number,
-  ): void {
-    this.device.replaceChildren();
-    Object.assign(this.root.style, { width: `${this.width}px`, height: `${this.height}px`, perspective: `${this.height * PERSPECTIVE}px` });
-    Object.assign(this.device.style, { width: `${this.width}px`, height: `${this.height}px` });
-    const artUrl = art.toDataURL('image/png');
-    const innerMaskUrl = innerMask ? quarterTurned(innerMask, this.innerScreen.height, this.innerScreen.width, S).toDataURL('image/png') : '';
-    const halves = (['left', 'right'] as const).map((side) => {
-      const x0 = side === 'left' ? 0 : this.hingeX;
-      const w = side === 'left' ? this.hingeX : this.width - this.hingeX;
-      const el = document.createElement('div');
-      el.className = `duo-half ${side}`;
-      Object.assign(el.style, {
-        left: `${x0}px`,
-        top: '0px',
-        width: `${w}px`,
-        height: `${this.height}px`,
-        transformOrigin: side === 'left' ? '100% 50%' : '0% 50%',
-      });
+  /** The device's plain back behind the right half, as seen from behind (the hinge on its right). */
+  private drawBack(radius: number): HTMLCanvasElement {
+    const S = ARTWORK_SCALE;
+    const w = this.width - this.hingeX;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(w * S);
+    canvas.height = Math.round(this.height * S);
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(S, S);
+    const bodyWidth = this.body.x + this.body.width - this.hingeX;
+    const x = w - bodyWidth;
+    const { y, height } = this.body;
+    ctx.beginPath();
+    ctx.roundRect(x, y, bodyWidth, height, [radius, 0, 0, radius]);
+    ctx.clip();
+    const gradient = ctx.createLinearGradient(x, y, x + height, y + height);
+    gradient.addColorStop(0, '#3c3c40');
+    gradient.addColorStop(1, '#232326');
+    ctx.fillStyle = gradient;
+    ctx.fill();
+    // A dark rim inside a thin light edge, both inside the outline (the clip keeps the stroke's outer half off).
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#222224';
+    ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#6f6f73';
+    ctx.stroke();
+    return canvas;
+  }
 
-      // Front: this half of the inner artwork and of the inner screen.
-      const front = document.createElement('div');
-      front.className = 'duo-face front';
-      Object.assign(front.style, {
-        width: `${w}px`,
-        height: `${this.height}px`,
-        backgroundImage: `url("${artUrl}")`,
-        backgroundSize: `${this.width}px ${this.height}px`,
-        backgroundPosition: `${-x0}px 0px`,
-      });
-      const screenBox = document.createElement('div');
-      screenBox.className = 'duo-screen';
-      const sx = side === 'left' ? this.innerScreen.x : 0;
-      const sw = side === 'left' ? this.hingeX - this.innerScreen.x : this.innerScreen.x + this.innerScreen.width - this.hingeX;
-      Object.assign(screenBox.style, {
-        left: `${sx}px`,
-        top: `${this.innerScreen.y}px`,
-        width: `${sw}px`,
-        height: `${this.innerScreen.height}px`,
-      });
-      if (innerMaskUrl) {
-        const mask = `url("${innerMaskUrl}")`;
-        const pos = `${side === 'left' ? 0 : -(this.hingeX - this.innerScreen.x)}px 0px`;
-        Object.assign(screenBox.style, {
-          maskImage: mask,
-          webkitMaskImage: mask,
-          maskSize: `${this.innerScreen.width}px ${this.innerScreen.height}px`,
-          webkitMaskSize: `${this.innerScreen.width}px ${this.innerScreen.height}px`,
-          maskPosition: pos,
-          webkitMaskPosition: pos,
-          maskRepeat: 'no-repeat',
-          webkitMaskRepeat: 'no-repeat',
-        });
-      }
-      const screen = document.createElement('canvas');
-      screenBox.appendChild(screen);
-      // The shade covers the body only: the artwork itself is its mask.
-      const frontShade = document.createElement('div');
-      frontShade.className = 'duo-shade';
-      Object.assign(frontShade.style, {
-        maskImage: `url("${artUrl}")`,
-        webkitMaskImage: `url("${artUrl}")`,
-        maskSize: `${this.width}px ${this.height}px`,
-        webkitMaskSize: `${this.width}px ${this.height}px`,
-        maskPosition: `${-x0}px 0px`,
-        webkitMaskPosition: `${-x0}px 0px`,
-        maskRepeat: 'no-repeat',
-        webkitMaskRepeat: 'no-repeat',
-      });
-      front.append(screenBox, frontShade);
+  private texture(source: TexImageSource | null, mipmaps: boolean): WebGLTexture {
+    const gl = this.gl!;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    if (this.anisotropy) gl.texParameterf(gl.TEXTURE_2D, this.anisotropy.ext.TEXTURE_MAX_ANISOTROPY_EXT, this.anisotropy.max);
+    if (source) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    }
+    return tex;
+  }
 
-      // Back: the cover on the left half, the device's back on the right. Drawn as seen from behind (turned over),
-      // so its own left edge is at the hinge.
-      const back = document.createElement('div');
-      back.className = 'duo-face back';
-      const bodyInHalf: Box = {
-        x: side === 'left' ? this.body.x : 0,
-        y: this.body.y,
-        width: side === 'left' ? this.hingeX - this.body.x : this.body.x + this.body.width - this.hingeX,
-        height: this.body.height,
-      };
-      Object.assign(back.style, {
-        width: `${w}px`,
-        height: `${this.height}px`,
-        transform: `translateZ(${-this.thickness}px) rotateY(180deg)`,
+  private buildScene(artwork: Artwork): Scene {
+    const gl = this.gl!;
+    if (this.scene) this.dispose(this.scene);
+    const t = this.thickness;
+    const W = this.width;
+    const H = this.height;
+    const art = this.texture(artwork.art, true);
+    const coverArt = this.texture(artwork.coverArt, true);
+    const back = this.texture(artwork.back, true);
+    const pictures = { inner: this.texture(null, false), cover: this.texture(null, false) };
+    const masks = {
+      inner: artwork.innerMask ? this.texture(artwork.innerMask, true) : null,
+      cover: artwork.coverMask ? this.texture(artwork.coverMask, true) : null,
+    };
+    const none: Box = { x: 0, y: 0, width: 0, height: 0 };
+    const whole = (box: Box): [number, number, number, number] => [box.x, box.y, box.x + box.width, box.y + box.height];
+    const faces: Face[] = [];
+    // Fronts: each half of the inner artwork and the inner screen; a point on the face is a point of the device.
+    for (const half of ['left', 'right'] as const) {
+      const [x0, x1] = half === 'left' ? [0, this.hingeX] : [this.hingeX, W];
+      faces.push({
+        half,
+        mesh: quad(gl, x0, 0, x1, H, (u, v) => [u, v, 0], [0, 0, 1]),
+        normal: [0, 0, 1],
+        middle: [(x0 + x1) / 2, H / 2, 0],
+        art,
+        artBox: { x: 0, y: 0, width: W, height: H },
+        artFrom: -Infinity,
+        screen: 'inner',
+        screenBox: this.innerScreen,
+        glass: 0.55,
       });
-      let coverScreen: HTMLCanvasElement | null = null;
-      const backShade = document.createElement('div');
-      backShade.className = 'duo-shade';
-      if (side === 'left') {
-        // The cover's own artwork, placed so that closed it lies exactly where the flat frame draws it: centered where
-        // the turned-over body faces the viewer (see setPose). Measured on this face from the hinge.
-        const center = this.width / 2 - this.hingeX + (this.hingeX - this.body.x) / 2;
-        const left = center - cover.width / 2;
-        const top = this.height / 2 - cover.height / 2;
-        const art = document.createElement('div');
-        art.className = 'duo-cover-art';
-        Object.assign(art.style, {
-          left: `${left}px`,
-          top: `${top}px`,
-          width: `${cover.width}px`,
-          height: `${cover.height}px`,
-          backgroundImage: `url("${cover.image}")`,
-          // The spine the artwork draws left of the hinge is the hinge barrel's (see placeBarrel).
-          clipPath: `inset(0 0 0 ${this.hingeInCover}px)`,
-        });
-        this.coverBox = { x: left + cover.screenX, y: top + cover.screenY, width: cover.screenWidth, height: cover.screenHeight };
-        const box = document.createElement('div');
-        box.className = 'duo-screen cover';
-        Object.assign(box.style, {
-          left: `${this.coverBox.x}px`,
-          top: `${this.coverBox.y}px`,
-          width: `${this.coverBox.width}px`,
-          height: `${this.coverBox.height}px`,
-        });
-        if (coverMask) {
-          const mask = `url("${coverMask.src}")`;
-          Object.assign(box.style, { maskImage: mask, webkitMaskImage: mask, maskSize: '100% 100%', webkitMaskSize: '100% 100%' });
-        }
-        coverScreen = document.createElement('canvas');
-        box.appendChild(coverScreen);
-        // The shade covers the artwork's body only: the artwork is its mask.
-        const mask = `url("${cover.image}")`;
-        Object.assign(backShade.style, {
-          left: art.style.left,
-          top: art.style.top,
-          width: art.style.width,
-          height: art.style.height,
-          right: 'auto',
-          bottom: 'auto',
-          maskImage: mask,
-          webkitMaskImage: mask,
-          maskSize: '100% 100%',
-          webkitMaskSize: '100% 100%',
-          clipPath: art.style.clipPath,
-        });
-        back.append(art, box);
-      } else {
-        // The device's plain back. Seen from behind, the hinge is at this face's right.
-        const backBody = document.createElement('div');
-        backBody.className = 'duo-back-body';
-        Object.assign(backBody.style, {
-          left: `${w - bodyInHalf.width}px`,
-          top: `${bodyInHalf.y}px`,
-          width: `${bodyInHalf.width}px`,
-          height: `${bodyInHalf.height}px`,
-          borderRadius: `${radius}px 0 0 ${radius}px`,
-        });
-        Object.assign(backShade.style, {
-          left: backBody.style.left,
-          top: backBody.style.top,
-          width: backBody.style.width,
-          height: backBody.style.height,
-          right: 'auto',
-          bottom: 'auto',
-          borderRadius: backBody.style.borderRadius,
-        });
-        back.appendChild(backBody);
-      }
-      back.appendChild(backShade);
-
-      // The sides: strips along the body's outline, each standing out of the face plane.
-      const strips = this.sideStrips(side, bodyInHalf, radius).map(({ cx, cy, length, angle }) => {
-        const strip = document.createElement('div');
-        strip.className = 'duo-side';
-        Object.assign(strip.style, {
-          width: `${length + 0.6}px`,
-          height: `${this.thickness}px`,
-          transform: `translate3d(${cx}px, ${cy}px, ${-this.thickness / 2}px) rotateZ(${angle}deg) rotateX(90deg) translate(-50%, -50%)`,
-        });
-        const a = (angle * Math.PI) / 180;
-        return { el: strip, normal: [Math.sin(a), -Math.cos(a), 0] as [number, number, number] };
-      });
-      el.append(...strips.map((s) => s.el), back, front);
-      this.device.appendChild(el);
-      if (coverScreen) this.coverScreen = coverScreen;
-      return { side, el, frontShade, screen, backShade, strips } as Half;
+    }
+    // Backs, drawn as seen from behind (turned over), so a point on the face is measured from the hinge on the left
+    // half and from the outer edge on the right one.
+    const coverBox = artwork.coverArtBox;
+    const leftBack: Box = {
+      x: Math.min(0, coverBox.x),
+      y: Math.min(0, coverBox.y),
+      width: Math.max(this.hingeX, coverBox.x + coverBox.width) - Math.min(0, coverBox.x),
+      height: Math.max(H, coverBox.y + coverBox.height) - Math.min(0, coverBox.y),
+    };
+    faces.push({
+      half: 'left',
+      mesh: quad(gl, leftBack.x, leftBack.y, leftBack.x + leftBack.width, leftBack.y + leftBack.height, (u, v) => [this.hingeX - u, v, -t], [0, 0, -1]),
+      normal: [0, 0, -1],
+      middle: [this.hingeX / 2, H / 2, -t],
+      art: coverArt,
+      artBox: coverBox,
+      // The spine the cover's artwork draws left of the hinge is the hinge barrel's.
+      artFrom: coverBox.x + this.hingeInCover,
+      screen: 'cover',
+      screenBox: this.coverBox,
+      glass: 0.55,
     });
-    this.halves = [halves[0], halves[1]];
-    this.barrel = Array.from({ length: BARREL_STRIPS }, () => {
-      const strip = document.createElement('div');
-      strip.className = 'duo-hinge';
-      strip.style.height = `${this.spine.height}px`;
-      this.device.appendChild(strip);
-      return strip;
+    const rightWidth = W - this.hingeX;
+    faces.push({
+      half: 'right',
+      mesh: quad(gl, 0, 0, rightWidth, H, (u, v) => [W - u, v, -t], [0, 0, -1]),
+      normal: [0, 0, -1],
+      middle: [(this.hingeX + W) / 2, H / 2, -t],
+      art: back,
+      artBox: { x: 0, y: 0, width: rightWidth, height: H },
+      artFrom: -Infinity,
+      screen: null,
+      screenBox: none,
+      glass: 0.25,
     });
+    const scene: Scene = {
+      faces,
+      bands: { left: this.band('left', artwork.radius), right: this.band('right', artwork.radius) },
+      barrel: this.barrel(),
+      textures: [art, coverArt, back, pictures.inner, pictures.cover, ...[masks.inner, masks.cover].filter((m): m is WebGLTexture => Boolean(m))],
+      pictures,
+      masks,
+    };
+    return scene;
+  }
+
+  private dispose(scene: Scene): void {
+    const gl = this.gl!;
+    for (const tex of scene.textures) gl.deleteTexture(tex);
+    for (const mesh of [...scene.faces.map((f) => f.mesh), scene.bands.left, scene.bands.right, scene.barrel]) {
+      gl.deleteVertexArray(mesh.vao);
+      gl.deleteBuffer(mesh.buffer);
+    }
   }
 
   /**
-   * Straight pieces along one half's outline but its hinge edge (the hinge barrel covers that), clockwise on screen (so
-   * each piece's outward side is to its left as drawn): `cx, cy` its middle in the half's own box, `angle` its
-   * direction in degrees.
+   * A half's side: a band along its outline but the hinge edge (the hinge barrel covers that), flat across its middle
+   * and rounding in toward the front and back faces, which overhang it a little.
    */
-  private sideStrips(side: 'left' | 'right', body: Box, r: number) {
-    const pts: [number, number][] = [];
+  private band(side: 'left' | 'right', r: number): Mesh {
+    // The outline, each point with its outward direction.
+    const outline: [number, number, number, number][] = [];
     const arc = (cx: number, cy: number, from: number, to: number) => {
-      for (let i = 0; i <= CORNER_STRIPS; i++) {
-        const t = ((from + ((to - from) * i) / CORNER_STRIPS) * Math.PI) / 180;
-        pts.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]);
+      for (let i = 0; i <= CORNER_SEGMENTS; i++) {
+        const a = ((from + ((to - from) * i) / CORNER_SEGMENTS) * Math.PI) / 180;
+        outline.push([cx + r * Math.cos(a), cy + r * Math.sin(a), Math.cos(a), Math.sin(a)]);
       }
     };
-    const top = body.y;
-    const bottom = body.y + body.height;
+    const top = this.body.y;
+    const bottom = this.body.y + this.body.height;
     if (side === 'left') {
-      // The hinge is the right edge (x = width of this half): straight; the outer corners are on the left.
-      const hinge = this.hingeX;
-      const left = body.x;
-      pts.push([hinge, bottom]);
+      const left = this.body.x;
+      outline.push([this.hingeX, bottom, 0, 1]);
       arc(left + r, bottom - r, 90, 180);
       arc(left + r, top + r, 180, 270);
-      pts.push([hinge, top]);
+      outline.push([this.hingeX, top, 0, -1]);
     } else {
-      const right = body.width;
-      pts.push([0, top]);
+      const right = this.body.x + this.body.width;
+      outline.push([this.hingeX, top, 0, -1]);
       arc(right - r, top + r, 270, 360);
       arc(right - r, bottom - r, 0, 90);
-      pts.push([0, bottom]);
+      outline.push([this.hingeX, bottom, 0, 1]);
     }
-    const strips: { cx: number; cy: number; length: number; angle: number }[] = [];
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const [ax, ay] = pts[i];
-      const [bx, by] = pts[i + 1];
-      const length = Math.hypot(bx - ax, by - ay);
-      if (length < 0.01) continue;
-      strips.push({ cx: (ax + bx) / 2, cy: (ay + by) / 2, length, angle: (Math.atan2(by - ay, bx - ax) * 180) / Math.PI });
+    // Across the band, front to back: how far out from the outline (at most 0) and how deep.
+    const t = this.thickness;
+    const inset = BAND_ROUNDING * t;
+    const profile = Array.from({ length: BAND_SAMPLES + 1 }, (_, j) => {
+      const e = Math.abs((2 * j) / BAND_SAMPLES - 1);
+      return [-inset * (1 - Math.pow(1 - Math.pow(e, 4), 0.25)), (-t * j) / BAND_SAMPLES];
+    });
+    const vertices: number[] = [];
+    for (const [x, y, nx, ny] of outline) {
+      profile.forEach(([out, z], j) => {
+        // The surface's direction across the band, from its neighbours: out along the outline's normal, and toward z.
+        const [o0, z0] = profile[Math.max(0, j - 1)];
+        const [o1, z1] = profile[Math.min(BAND_SAMPLES, j + 1)];
+        const n = normalize([-(z1 - z0), o1 - o0, 0]);
+        vertices.push(x + nx * out, y + ny * out, z, nx * n[0], ny * n[0], n[1], 0, 0);
+      });
     }
-    return strips;
-  }
-
-  /** Places the halves for a pose and shades every surface by the light. */
-  setPose(pose: DuoPose): void {
-    this.pose = pose;
-    if (!this.halves) return;
-    const turns = halfTurns(pose);
-    const turnLeft = turns.left;
-    const turnRight = turns.right;
-    // Turned over, the left half lies over the right one: keep what faces the viewer in the middle, and its face (the
-    // cover, a half's thickness nearer) where the flat frame is drawn.
-    const shift = turns.shift * (this.hingeX - this.body.x);
-    this.device.style.transform = `translate3d(${shift}px, 0, ${-this.thickness * Math.max(0, Math.min(1, pose.cover))}px)`;
-    const [left, right] = this.halves;
-    left.el.style.transform = `rotateY(${turnLeft}deg)`;
-    right.el.style.transform = `rotateY(${-turnRight}deg)`;
-    this.shade(left, turnLeft);
-    this.shade(right, -turnRight);
-    this.placeBarrel(turnLeft, turnRight);
+    const indices: number[] = [];
+    const row = BAND_SAMPLES + 1;
+    for (let i = 0; i + 1 < outline.length; i++) {
+      for (let j = 0; j < BAND_SAMPLES; j++) {
+        const a = i * row + j;
+        indices.push(a, a + row, a + row + 1, a, a + row + 1, a + 1);
+      }
+    }
+    return createMesh(this.gl!, vertices, indices);
   }
 
   /**
    * The hinge barrel, a cylinder a half's thickness around the hinge. Only its outside shows, between the backs of
-   * the halves: half a cylinder along the spine when closed, narrowing as the device opens, none when flat. Each
-   * strip faces its own way, so the light runs smoothly around it.
+   * the halves: half a cylinder along the spine when closed, narrowing as the device opens, none when flat. Its
+   * vertices follow the pose (see barrelVertices).
    */
-  private placeBarrel(turnLeft: number, turnRight: number): void {
-    // A direction around the hinge, `b` degrees: (-sin b, 0, -cos b); the right half's back points at -turnRight,
-    // the left half's at turnLeft, and the outside between them runs through 0 (straight away from the viewer).
-    const from = -turnRight;
-    const span = turnLeft + turnRight;
-    const step = span / BARREL_STRIPS;
-    const radius = this.thickness;
-    const width = 2 * radius * Math.sin(((Math.abs(step) / 2) * Math.PI) / 180) + 0.6;
-    const distance = radius * Math.cos(((step / 2) * Math.PI) / 180);
-    const cy = this.spine.y + this.spine.height / 2;
-    this.barrel.forEach((strip, i) => {
-      if (span < 0.5) {
-        strip.style.display = 'none';
-        return;
-      }
-      const b = from + step * (i + 0.5);
-      const rad = (b * Math.PI) / 180;
-      strip.style.display = '';
-      strip.style.width = `${width}px`;
-      strip.style.transform = `translate3d(${this.hingeX}px, ${cy}px, 0) rotateY(${b + 180}deg) translateZ(${distance}px) translate(-50%, -50%)`;
-      const v = Math.round(24 + 70 * lit([-Math.sin(rad), 0, -Math.cos(rad)], 0.22));
-      strip.style.background = `rgb(${v},${v},${v + 3})`;
-    });
+  private barrel(): Mesh {
+    const indices: number[] = [];
+    for (let i = 0; i < BARREL_SEGMENTS; i++) indices.push(2 * i, 2 * i + 2, 2 * i + 1, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+    return createMesh(this.gl!, this.barrelVertices(0, 180), indices, true);
   }
 
-  private shade(half: Half, rotateY: number): void {
-    const front = turnY([0, 0, 1], rotateY);
-    const back = turnY([0, 0, -1], rotateY);
-    half.frontShade.style.background = `rgba(0,0,0,${(0.42 * (1 - lit(front, 0.35))).toFixed(3)})`;
-    half.backShade.style.background = `rgba(0,0,0,${(0.42 * (1 - lit(back, 0.35))).toFixed(3)})`;
-    for (const strip of half.strips) {
-      // Graphite metal: darker where the side turns from the light, with a soft highlight along its middle.
-      const b = lit(turnY(strip.normal, rotateY), 0.25);
-      const v = Math.round(26 + 62 * b);
-      const hi = Math.round(Math.min(255, v + 26));
-      strip.el.style.background = `linear-gradient(to bottom, rgb(${v - 12},${v - 12},${v - 10}), rgb(${hi},${hi},${hi + 3}) 48%, rgb(${v - 8},${v - 8},${v - 6}))`;
+  /**
+   * The barrel's outside from `from` degrees around the hinge, over `span`: the direction `b` is (-sin b, 0, -cos b),
+   * so the right half's back is at minus its turn, the left half's at its turn, and 0 is straight away from the viewer.
+   */
+  private barrelVertices(from: number, span: number): number[] {
+    const r = this.thickness;
+    const y0 = this.spine.y;
+    const y1 = this.spine.y + this.spine.height;
+    const vertices: number[] = [];
+    for (let i = 0; i <= BARREL_SEGMENTS; i++) {
+      const b = ((from + (span * i) / BARREL_SEGMENTS) * Math.PI) / 180;
+      const n = [-Math.sin(b), 0, -Math.cos(b)];
+      for (const y of [y0, y1]) vertices.push(this.hingeX + r * n[0], y, r * n[2], n[0], n[1], n[2], 0, 0);
     }
+    return vertices;
+  }
+
+  /** Places the halves for a pose. */
+  setPose(pose: DuoPose): void {
+    this.pose = pose;
+    this.draw();
   }
 
   /** A screen's picture shows (fading in over a moment) or not (the screen is dark). */
-  showScreen(which: 'inner' | 'cover', on: boolean): void {
-    const canvases = which === 'cover' ? [this.coverScreen] : (this.halves ?? []).map((h) => h.screen);
-    for (const canvas of canvases) {
-      if (!canvas) continue;
-      canvas.style.transition = on ? 'opacity 0.22s ease-out' : 'none';
-      canvas.style.opacity = on ? '1' : '0';
+  showScreen(which: Screen, on: boolean): void {
+    const state = this.screens[which];
+    if (state.shown === on) return;
+    state.shown = on;
+    state.since = performance.now();
+    this.draw();
+  }
+
+  /** Blanks a screen (it is off, or its picture has not arrived). */
+  clearScreen(which: Screen): void {
+    this.screens[which].picture = false;
+    this.draw();
+  }
+
+  /**
+   * Shows a picture on a screen: for the inner screen, the panel's portrait layout (as the pane's screen canvas holds
+   * it); for the cover, upright. `pixels` is how many device pixels each point of the model is drawn with.
+   */
+  drawScreen(which: Screen, source: TexImageSource, pixels: number): void {
+    const gl = this.gl;
+    if (!gl || !this.scene) return;
+    gl.bindTexture(gl.TEXTURE_2D, this.scene.pictures[which]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    this.screens[which].picture = true;
+    if (pixels !== this.pixels) {
+      this.pixels = pixels;
+      this.sizeCanvas();
+    }
+    this.draw();
+  }
+
+  /** Sizes the drawing to the device and its margin, at `pixels` per point (within what WebGL can draw). */
+  private sizeCanvas(): void {
+    const w = this.width + 2 * this.margin;
+    const h = this.height + 2 * this.margin;
+    const pixels = Math.min(this.pixels, MAX_CANVAS / Math.max(w, h, 1));
+    const cw = Math.max(1, Math.round(w * pixels));
+    const ch = Math.max(1, Math.round(h * pixels));
+    if (this.canvas.width !== cw || this.canvas.height !== ch) {
+      this.canvas.width = cw;
+      this.canvas.height = ch;
+    }
+    Object.assign(this.root.style, { width: `${this.width}px`, height: `${this.height}px` });
+    Object.assign(this.canvas.style, { left: `${-this.margin}px`, top: `${-this.margin}px`, width: `${w}px`, height: `${h}px` });
+  }
+
+  /** Draws once whatever changed in this task has been set (several changes make one drawing). */
+  private draw(): void {
+    if (this.drawQueued) return;
+    this.drawQueued = true;
+    queueMicrotask(() => {
+      this.drawQueued = false;
+      this.render();
+    });
+  }
+
+  /** How much of a screen's picture shows now: none while it is dark, easing in after it is shown. */
+  private level(which: Screen, now: number): number {
+    const state = this.screens[which];
+    if (!state.picture || !state.shown) return 0;
+    const t = Math.min(1, (now - state.since) / FADE_MS);
+    return 1 - (1 - t) * (1 - t);
+  }
+
+  private render(): void {
+    const gl = this.gl;
+    const scene = this.scene;
+    const face = this.face;
+    const metal = this.metal;
+    if (!gl || !scene || !face || !metal || gl.isContextLost()) return;
+    const now = performance.now();
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.CULL_FACE);
+    gl.frontFace(gl.CW);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const turns = halfTurns(this.pose);
+    // Turned over, the left half lies over the right one: keep what faces the viewer in the middle, and its face (the
+    // cover, a half's thickness nearer) where the flat frame is drawn.
+    const dx = turns.shift * (this.hingeX - this.body.x) - this.width / 2;
+    const dy = -this.height / 2;
+    const dz = -this.thickness * Math.max(0, Math.min(1, this.pose.cover));
+    const angles = { left: turns.left, right: -turns.right };
+    const matrices = {
+      left: turnMatrix(angles.left, this.hingeX, dx, dy, dz),
+      right: turnMatrix(angles.right, this.hingeX, dx, dy, dz),
+      device: turnMatrix(0, this.hingeX, dx, dy, dz),
+    };
+    const P = this.height * PERSPECTIVE;
+    const project = [1 / (this.width / 2 + this.margin), 1 / (this.height / 2 + this.margin), 1 / (2 * this.height), 1 / P] as const;
+    const common = (p: Program) => {
+      gl.useProgram(p.program);
+      gl.uniform4f(p.u.uProject, ...project);
+      gl.uniform3f(p.u.uLight, ...LIGHT);
+      gl.uniform1f(p.u.uEye, P);
+    };
+
+    // The metal: the sides of both halves, and the hinge barrel between their backs.
+    common(metal);
+    gl.uniform3f(metal.u.uBase, 0.2, 0.2, 0.215);
+    gl.uniform1f(metal.u.uAmbient, 0.3);
+    gl.uniform1f(metal.u.uShine, 0.45);
+    for (const side of ['left', 'right'] as const) {
+      gl.uniformMatrix4fv(metal.u.uModel, false, matrices[side]);
+      gl.bindVertexArray(scene.bands[side].vao);
+      gl.drawElements(gl.TRIANGLES, scene.bands[side].count, gl.UNSIGNED_SHORT, 0);
+    }
+    const span = turns.left + turns.right;
+    if (span >= 0.5) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.barrel.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(this.barrelVertices(-turns.right, span)));
+      gl.uniformMatrix4fv(metal.u.uModel, false, matrices.device);
+      gl.uniform3f(metal.u.uBase, 0.14, 0.14, 0.15);
+      gl.uniform1f(metal.u.uAmbient, 0.22);
+      gl.bindVertexArray(scene.barrel.vao);
+      gl.drawElements(gl.TRIANGLES, scene.barrel.count, gl.UNSIGNED_SHORT, 0);
+    }
+
+    // The faces, the farthest first, so the soft edges of nearer ones show what lies behind them.
+    common(face);
+    gl.uniform1i(face.u.uArt, 0);
+    gl.uniform1i(face.u.uPicture, 1);
+    gl.uniform1i(face.u.uMask, 2);
+    const faces = scene.faces
+      .map((f) => ({ f, z: transform(matrices[f.half], f.middle)[2] }))
+      .sort((a, b) => a.z - b.z);
+    let fading = false;
+    for (const { f } of faces) {
+      gl.uniformMatrix4fv(face.u.uModel, false, matrices[f.half]);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, f.art);
+      gl.uniform4f(face.u.uArtBox, f.artBox.x, f.artBox.y, f.artBox.width, f.artBox.height);
+      gl.uniform1f(face.u.uArtFrom, Math.max(-1e5, f.artFrom));
+      gl.uniform1f(face.u.uShade, 0.42 * (1 - lit(turnY(f.normal, angles[f.half]), 0.35)));
+      gl.uniform1f(face.u.uGlass, f.glass);
+      const screen = f.screen;
+      if (screen) {
+        const level = this.level(screen, now);
+        if (this.screens[screen].picture && this.screens[screen].shown && level < 1) fading = true;
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, scene.pictures[screen]);
+        const mask = scene.masks[screen];
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, mask);
+        gl.uniform1i(face.u.uHasMask, mask ? 1 : 0);
+        gl.uniform4f(face.u.uScreenBox, f.screenBox.x, f.screenBox.y, f.screenBox.width, f.screenBox.height);
+        gl.uniform1i(face.u.uTurned, screen === 'inner' ? 1 : 0);
+        gl.uniform1f(face.u.uLevel, level);
+      } else {
+        gl.uniform4f(face.u.uScreenBox, 0, 0, 0, 0);
+      }
+      gl.bindVertexArray(f.mesh.vao);
+      gl.drawElements(gl.TRIANGLES, f.mesh.count, gl.UNSIGNED_SHORT, 0);
+    }
+    gl.bindVertexArray(null);
+    if (fading && !this.fadeFrame) {
+      this.fadeFrame = requestAnimationFrame(() => {
+        this.fadeFrame = 0;
+        this.render();
+      });
     }
   }
 
@@ -595,8 +979,8 @@ export class DuoModel {
    * upright points. Only `which` is looked for; null when the point misses it or it faces away. `clamp` keeps a
    * point that runs off the screen (a drag) on its edge.
    */
-  screenPointAt(qx: number, qy: number, which: 'inner' | 'cover', clamp = false): { x: number; y: number } | null {
-    if (!this.halves) return null;
+  screenPointAt(qx: number, qy: number, which: Screen, clamp = false): { x: number; y: number } | null {
+    if (!this.scene) return null;
     const turns = halfTurns(this.pose);
     const hx = this.hingeX - this.width / 2 + turns.shift * (this.hingeX - this.body.x);
     const hz = -this.thickness * Math.max(0, Math.min(1, this.pose.cover));
@@ -630,58 +1014,5 @@ export class DuoModel {
       if (point) return point;
     }
     return null;
-  }
-
-  /**
-   * Draws a picture on the inner screen: `source` holds the inner panel's portrait layout (as the pane's screen
-   * canvas does), `pixels` is how many canvas pixels each point gets.
-   */
-  drawInner(source: CanvasImageSource, sourceWidth: number, sourceHeight: number, pixels: number): void {
-    if (!this.halves) return;
-    const s = this.innerScreen;
-    for (const half of this.halves) {
-      const canvas = half.screen;
-      const w = half.side === 'left' ? this.hingeX - s.x : s.x + s.width - this.hingeX;
-      const cw = Math.max(1, Math.round(w * pixels));
-      const ch = Math.max(1, Math.round(s.height * pixels));
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
-      }
-      const ctx = screenContext(canvas);
-      ctx.clearRect(0, 0, cw, ch);
-      ctx.save();
-      ctx.imageSmoothingQuality = 'high';
-      // The landscape screen is the portrait panel turned a quarter clockwise; this half shows its part.
-      const k = (s.width * pixels) / sourceHeight;
-      ctx.translate(half.side === 'left' ? 0 : -(this.hingeX - s.x) * pixels, 0);
-      ctx.translate(s.width * pixels, 0);
-      ctx.rotate(Math.PI / 2);
-      ctx.drawImage(source, 0, 0, sourceWidth * k, sourceHeight * k);
-      ctx.restore();
-    }
-  }
-
-  /** Draws a picture on the cover screen: `source` upright, `pixels` canvas pixels per point. */
-  drawCover(source: CanvasImageSource, sourceWidth: number, sourceHeight: number, pixels: number): void {
-    const canvas = this.coverScreen;
-    const box = canvas?.parentElement;
-    if (!canvas || !box) return;
-    const cw = Math.max(1, Math.round(box.offsetWidth * pixels));
-    const ch = Math.max(1, Math.round(box.offsetHeight * pixels));
-    if (canvas.width !== cw || canvas.height !== ch) {
-      canvas.width = cw;
-      canvas.height = ch;
-    }
-    const ctx = screenContext(canvas);
-    ctx.clearRect(0, 0, cw, ch);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, 0, 0, sourceWidth, sourceHeight, 0, 0, cw, ch);
-  }
-
-  /** Blanks a screen (it is off, or its picture has not arrived). */
-  clearScreen(which: 'inner' | 'cover'): void {
-    const canvases = which === 'cover' ? [this.coverScreen] : (this.halves ?? []).map((h) => h.screen);
-    for (const canvas of canvases) if (canvas) screenContext(canvas).clearRect(0, 0, canvas.width, canvas.height);
   }
 }
