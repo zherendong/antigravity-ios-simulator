@@ -378,8 +378,8 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(await hub.fold(UDID, 130)).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
     expect(await hub.fold(UDID, 0)).toEqual({ position: 'closed', hinge: 0, screen: 'cover' });
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 130 500', 'hinge 0 500']);
-    // Touches follow the lit screen.
-    expect(made.helperCalls.filter((c) => c.startsWith('screen'))).toEqual(['screen inner', 'screen cover']);
+    // Touches follow the lit screen, and closed, the device is held upright.
+    expect(made.helperCalls.filter((c) => c.startsWith('screen') || c.startsWith('orient'))).toEqual(['screen inner', 'screen cover', 'orient 1']);
     expect(made.backendCalls.filter((c) => c.startsWith('lit'))).toEqual(['lit inner', 'lit cover']);
   });
 

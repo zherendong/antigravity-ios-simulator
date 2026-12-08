@@ -39716,8 +39716,10 @@ var SimulatorWsHub = class {
         const changed = await this.manager.refreshFoldScreens(udid);
         const session = this.simInput?.udid === udid ? this.simInput : null;
         if (!session || this.manager.getActiveUdid() !== udid) return;
-        session.useScreen(this.manager.foldScreen(udid));
+        const screen = this.manager.foldScreen(udid);
+        session.useScreen(screen);
         if (!changed) return;
+        if (screen === "cover") session.orientDevice(1);
         this.restartVideo();
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
         this.broadcastJson({ type: "state_changed" });
