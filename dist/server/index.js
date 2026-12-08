@@ -39176,6 +39176,7 @@ var WAKE_AFTER_SLEEP_MS = 1e3;
 var HINGE_SETTLE_MS = 3e3;
 var SCREEN_CHECK_MS = 3e3;
 var SCREEN_FAST_MS = 250;
+var SCREEN_READ_GAP_MS = 200;
 var ROTATE_WAIT_MS = 2500;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
@@ -39253,6 +39254,8 @@ var SimulatorWsHub = class {
   screenWatchUdid = null;
   screenFastUntil = 0;
   screenCheck = null;
+  /** The simulator and start of the last read of its screens (see SCREEN_READ_GAP_MS). */
+  lastScreenRead = { udid: "", at: 0 };
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   lastOrientation = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
@@ -39847,10 +39850,13 @@ var SimulatorWsHub = class {
   }
   /**
    * Re-reads which of a foldable's screens is in use and makes touches go to it; once the screens are known, streams
-   * both (see videos), and when the screen in use changed, tells the panes. Concurrent callers share one read.
+   * both (see videos), and when the screen in use changed, tells the panes. Concurrent callers share one read, and a
+   * read begun under SCREEN_READ_GAP_MS ago stands for a new one.
    */
   checkScreens(udid) {
     if (this.screenCheck) return this.screenCheck;
+    if (this.lastScreenRead.udid === udid && Date.now() - this.lastScreenRead.at < SCREEN_READ_GAP_MS) return Promise.resolve();
+    this.lastScreenRead = { udid, at: Date.now() };
     this.screenCheck = (async () => {
       try {
         const changed = await this.manager.refreshFoldScreens(udid);
@@ -40006,10 +40012,7 @@ var SimulatorWsHub = class {
     const released = !quick && from !== void 0 && Math.abs(from - target) < 10;
     const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
     move(target, sweepMs);
-    if (quick) {
-      this.watchScreens(udid, 2e3);
-      return this.manager.foldState(udid);
-    }
+    if (quick) return this.manager.foldState(udid);
     if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
     else await this.waitForSwitch(udid, wanted, sweepMs, current);
     if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
@@ -40028,7 +40031,8 @@ var SimulatorWsHub = class {
         await sleep(NUDGE_MS);
       }
     }
-    this.watchScreens(udid, 3e3);
+    const settled = wanted ? this.manager.foldScreen(udid) === wanted : this.manager.foldSettledAt(udid) !== null;
+    this.watchScreens(udid, settled ? 0 : 3e3);
     return this.manager.foldState(udid);
   }
   stopSimInput() {

@@ -138,6 +138,11 @@ const HINGE_SETTLE_MS = 3000;
 /** Which of a foldable's screens is in use is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
 const SCREEN_CHECK_MS = 3000;
 const SCREEN_FAST_MS = 250;
+/**
+ * A read of the screens (devicectl, about 0.07 s of CPU) begun this recently answers anyone else who asks: the screen
+ * watch and a fold's wait each read every SCREEN_FAST_MS, and would otherwise read back to back.
+ */
+const SCREEN_READ_GAP_MS = 200;
 
 /** How long rotate() waits for the app on screen to follow a device rotation (an app just launched can take seconds). */
 const ROTATE_WAIT_MS = 2500;
@@ -199,6 +204,8 @@ export class SimulatorWsHub {
   private screenWatchUdid: string | null = null;
   private screenFastUntil = 0;
   private screenCheck: Promise<void> | null = null;
+  /** The simulator and start of the last read of its screens (see SCREEN_READ_GAP_MS). */
+  private lastScreenRead: { udid: string; at: number } = { udid: '', at: 0 };
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null; fold?: FoldScreen } | null = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
@@ -889,10 +896,13 @@ export class SimulatorWsHub {
 
   /**
    * Re-reads which of a foldable's screens is in use and makes touches go to it; once the screens are known, streams
-   * both (see videos), and when the screen in use changed, tells the panes. Concurrent callers share one read.
+   * both (see videos), and when the screen in use changed, tells the panes. Concurrent callers share one read, and a
+   * read begun under SCREEN_READ_GAP_MS ago stands for a new one.
    */
   private checkScreens(udid: string): Promise<void> {
     if (this.screenCheck) return this.screenCheck;
+    if (this.lastScreenRead.udid === udid && Date.now() - this.lastScreenRead.at < SCREEN_READ_GAP_MS) return Promise.resolve();
+    this.lastScreenRead = { udid, at: Date.now() };
     this.screenCheck = (async () => {
       try {
         const changed = await this.manager.refreshFoldScreens(udid);
@@ -1069,10 +1079,9 @@ export class SimulatorWsHub {
     const released = !quick && from !== undefined && Math.abs(from - target) < 10;
     const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
     move(target, sweepMs);
-    if (quick) {
-      this.watchScreens(udid, 2000);
-      return this.manager.foldState(udid);
-    }
+    // A dragged slider's moves need no reads: SpringBoard picks a screen only once the hinge rests, and the release
+    // comes as a fold that waits for it.
+    if (quick) return this.manager.foldState(udid);
     // SpringBoard picks the screen about a second after the hinge stops, a released slider's included (both screens
     // stay lit until then). Folding further before it has picked would replay its change of screen.
     if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
@@ -1095,7 +1104,9 @@ export class SimulatorWsHub {
         await sleep(NUDGE_MS);
       }
     }
-    this.watchScreens(udid, 3000);
+    // Read quickly for a while only when the fold ended without SpringBoard settling on the screen to expect.
+    const settled = wanted ? this.manager.foldScreen(udid) === wanted : this.manager.foldSettledAt(udid) !== null;
+    this.watchScreens(udid, settled ? 0 : 3000);
     return this.manager.foldState(udid);
   }
 

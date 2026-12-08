@@ -89,6 +89,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   const backendCalls: string[] = [];
   const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number }[] = [];
   const logStreams: { onEntry: (entry: any) => void; includeSystem: boolean }[] = [];
+  let screenReads = 0;
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
@@ -208,6 +209,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     foldState: () => (known ? { position: foldPositionAt(foldHinge), hinge: foldHinge, screen: known } : null),
     innerScreenTurn: () => 4,
     refreshFoldScreens: async () => {
+      screenReads++;
       const changed = known !== lit;
       if (changed) backendCalls.push(`lit ${lit}`);
       known = lit;
@@ -229,7 +231,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams };
+  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -572,6 +574,19 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     made.springBoard.decideMs = 1200;
     made.springBoard.betweenPick = 'inner';  // both screens lit until SpringBoard moves to the inner one
     expect(await hub.fold(UDID, 95)).toMatchObject({ screen: 'inner' });
+  }, 10_000);
+
+  it('shares a recent read of the screens instead of reading back to back', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    await hub.fold(UDID, 0);
+    made.springBoard.decideMs = 1500;  // the fold's wait and the screen watch both read while SpringBoard decides
+    const before = made.screenReads();
+    const started = Date.now();
+    expect(await hub.fold(UDID, 180)).toMatchObject({ screen: 'inner' });
+    const perSecond = (made.screenReads() - before) / ((Date.now() - started) / 1000);
+    expect(perSecond).toBeLessThanOrEqual(1000 / 200 + 1);
   }, 10_000);
 
   it('sends log lines in batches to panes that take them, and follows system processes only when asked', async () => {
