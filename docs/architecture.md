@@ -24,6 +24,7 @@ Antigravity (or another MCP Apps host)
 ```
 
 - **The pane** (`src/ui`, built into one file, `dist/ui/app.html`) is the MCP App view. It talks to the server through MCP tool calls proxied by the host (`app_*` tools, visible only to the app), and over a loopback WebSocket with a per-server token for live data.
+  Each of its modules owns one part: `session.ts` the server's state and the requests that read or change it, `transport.ts` the WebSocket and the MCP polling used without it, `frames.ts` and `video.ts` the screen's pictures, `layout.ts` the device's frame, zoom and rotation, `fold.ts` foldables, `touch.ts` input on the screen, `inspect.ts` Inspect and Annotate, `logs.ts` the log drawer, `menus.ts` the toolbar and buttons, and `setup.ts` the setup screen. `main.ts` applies each new state from the server and starts the pane. A module's state changes only through that module's functions. The modules import each other, so none attaches listeners while it loads (a module it uses may not have run yet); each exports an `install…` function, and `main.ts`, which runs after all of them, calls these at start.
 - **The agent tools** are `sim_device`, `sim_inspect`, `sim_interact` and `sim_capture`. Coordinates are logical points (pt) in the app's upright screen, the same space as the element tree.
 
 ## Drivers
