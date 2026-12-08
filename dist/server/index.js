@@ -39807,9 +39807,10 @@ var SimulatorWsHub = class {
     const target = Math.round(Math.max(0, Math.min(180, degrees)));
     const move = (to, ms) => {
       if (!current()) return;
-      this.hingeAsked.set(udid, { degrees: target, until: Date.now() + ms + HINGE_SETTLE_MS });
+      this.hingeAsked.set(udid, { degrees: to, until: Date.now() + ms + HINGE_SETTLE_MS });
       session.setHinge(to, ms);
     };
+    const from = this.hingeAsked.get(udid)?.degrees ?? this.manager.foldState(udid)?.hinge;
     this.noteHinge(udid, target);
     move(target, quick ? 120 : FOLD_SWEEP_MS);
     if (quick) {
@@ -39817,7 +39818,9 @@ var SimulatorWsHub = class {
       return this.manager.foldState(udid);
     }
     const wanted = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
-    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
+    const swept = from === void 0 || Math.abs(from - target) >= 5;
+    if (!swept) await this.checkScreens(udid);
+    else await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
     if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
       move(wanted === "inner" ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);
       await sleep(400);

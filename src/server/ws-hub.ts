@@ -900,9 +900,11 @@ export class SimulatorWsHub {
     const target = Math.round(Math.max(0, Math.min(180, degrees)));
     const move = (to: number, ms: number) => {
       if (!current()) return;
-      this.hingeAsked.set(udid, { degrees: target, until: Date.now() + ms + HINGE_SETTLE_MS });
+      this.hingeAsked.set(udid, { degrees: to, until: Date.now() + ms + HINGE_SETTLE_MS });
       session.setHinge(to, ms);
     };
+    // Where the hinge is now, as far as this server moved it; a slider being dragged has usually brought it to the target already.
+    const from = this.hingeAsked.get(udid)?.degrees ?? this.manager.foldState(udid)?.hinge;
     this.noteHinge(udid, target);
     move(target, quick ? 120 : FOLD_SWEEP_MS);
     if (quick) {
@@ -912,7 +914,11 @@ export class SimulatorWsHub {
     // A hinge that sweeps past about 90 degrees moves SpringBoard to the other screen; one moved in small steps can
     // leave it where it was. Expect the inner screen from 100 degrees and the cover up to 80.
     const wanted: FoldScreen | null = target >= 100 ? 'inner' : target <= 80 ? 'cover' : null;
-    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
+    // With the hinge already there (the release after a drag), this move is no sweep at all: if the screen to
+    // expect is not lit, sweep through at once rather than wait for SpringBoard.
+    const swept = from === undefined || Math.abs(from - target) >= 5;
+    if (!swept) await this.checkScreens(udid);
+    else await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
     if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
       // Sweep through again from the other side.
       move(wanted === 'inner' ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);

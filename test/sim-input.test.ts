@@ -435,6 +435,21 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 0 500']);
   }, 10_000);
 
+  it('sweeps through at once on a slider release that finds the hinge already at its angle', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    made.springBoard.opensIgnored = 3;  // a drag in small steps: SpringBoard keeps the cover
+    for (const degrees of [80, 110, 140]) await hub.fold(UDID, degrees, true);
+    await sleep(50);
+    const started = Date.now();
+    expect(await hub.fold(UDID, 140)).toMatchObject({ screen: 'inner' });
+    expect(Date.now() - started).toBeLessThan(1500);  // no wait for a sweep that never happened
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual([
+      'hinge 80 120', 'hinge 110 120', 'hinge 140 120', 'hinge 140 500', 'hinge 50 250', 'hinge 140 350',
+    ]);
+  }, 10_000);
+
   it('names fold positions by the hinge angle', () => {
     expect([0, 2, 3, 130, 177, 178, 180].map(foldPositionAt)).toEqual(['closed', 'closed', 'half_open', 'half_open', 'half_open', 'open', 'open']);
   });
