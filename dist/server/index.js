@@ -35371,6 +35371,7 @@ var MockBackend = class {
 // src/driver/manager.ts
 var TREE_RETRY_MS = 5e3;
 var SETTLE_TREE_MS = 5e3;
+var AGENT_LOG_MS = 5 * 6e4;
 var BackendManager = class {
   env;
   demoMode;
@@ -35378,9 +35379,12 @@ var BackendManager = class {
   activeUdid = null;
   preferredUdid = null;
   devicesCache = [];
-  /** The running log stream: its simulator and whether it takes system processes. */
+  /** The running log stream: its simulator and whether it takes system processes (see syncLogStream). */
   logStream = null;
-  logListener = null;
+  /** The log stream the panes want: where its lines go, and whether it takes system processes (see ensureLogStream). */
+  paneLog = null;
+  /** The simulator whose logs the agent read last, and until when that keeps a stream of it running (see readLogs). */
+  agentLog = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
   /** A foldable's screens as last read, the screen in use, and when that read started. */
   foldScreens = /* @__PURE__ */ new Map();
@@ -35454,7 +35458,7 @@ var BackendManager = class {
   }
   setDemoMode(enabled) {
     if (this.demoMode === enabled) return;
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     this.activeBackend.dispose();
     this.demoMode = enabled;
@@ -35832,28 +35836,66 @@ var BackendManager = class {
   }
   setActiveUdid(udid) {
     if (this.activeUdid !== udid) {
-      this.stopLogStream();
+      this.paneLog = null;
       this.activeUdid = udid;
+      this.syncLogStream();
       this.changed();
     }
   }
   /**
-   * Follows the active simulator's log, sending each line to `onEntry`; with `includeSystem`, iOS system processes'
-   * lines too. A stream already following that simulator with that scope keeps running, so the lines it holds stay.
+   * Follows the active simulator's log for the panes, sending each line to `onEntry`; with `includeSystem`, iOS system
+   * processes' lines too. A stream already following that simulator with that scope keeps running, so the lines it
+   * holds stay.
    */
   ensureLogStream(onEntry, includeSystem = false) {
     if (!this.activeUdid) return;
-    this.logListener = onEntry;
-    const running = this.logStream;
-    if (running && running.udid === this.activeUdid && running.includeSystem === includeSystem) return;
-    this.stopLogStream();
-    const handle = this.activeBackend.startLogStream(this.activeUdid, (entry) => this.logListener?.(entry), { includeSystem });
-    this.logStream = { udid: this.activeUdid, includeSystem, handle };
+    this.paneLog = { onEntry, includeSystem };
+    this.syncLogStream();
   }
+  /** The panes no longer follow the log; a stream the agent's recent reads keep stays (see readLogs). */
   stopLogStream() {
+    this.paneLog = null;
+    this.syncLogStream();
+  }
+  /**
+   * Reads a simulator's recent logs for the agent. Reading the active simulator's keeps a stream of its installed apps'
+   * log running for AGENT_LOG_MS after the read, so later reads answer from what it holds; the log is read afresh only
+   * for the part of their window before it started (or with system processes, which such a stream does not take).
+   */
+  async readLogs(udid, options = {}) {
+    if (udid === this.activeUdid && !this.demoMode) {
+      if (this.agentLog) clearTimeout(this.agentLog.timer);
+      const timer = setTimeout(() => this.syncLogStream(), AGENT_LOG_MS + 100);
+      timer.unref?.();
+      this.agentLog = { udid, until: Date.now() + AGENT_LOG_MS, timer };
+      this.syncLogStream();
+    }
+    return this.activeBackend.getRecentLogs(udid, options);
+  }
+  /**
+   * Runs the one log stream wanted now: the active simulator's, with system processes if the panes show them, while the
+   * panes follow it or the agent read it within AGENT_LOG_MS. A stream already running that way keeps running.
+   */
+  syncLogStream() {
+    const udid = this.activeUdid;
+    const agentReads = udid !== null && this.agentLog?.udid === udid && Date.now() < this.agentLog.until;
+    const wanted = udid && (this.paneLog || agentReads) ? { udid, includeSystem: this.paneLog?.includeSystem ?? false } : null;
     const running = this.logStream;
-    this.logStream = null;
-    running?.handle.stop();
+    if (running && wanted && running.udid === wanted.udid && running.includeSystem === wanted.includeSystem) return;
+    if (running) {
+      this.logStream = null;
+      running.handle.stop();
+    }
+    if (!wanted) return;
+    const handle = this.activeBackend.startLogStream(wanted.udid, (entry) => this.paneLog?.onEntry(entry), { includeSystem: wanted.includeSystem });
+    this.logStream = { ...wanted, handle };
+  }
+  /** Stops the log stream whoever wants it (the driver is going away). */
+  endLogStreams() {
+    if (this.agentLog) clearTimeout(this.agentLog.timer);
+    this.agentLog = null;
+    this.paneLog = null;
+    this.syncLogStream();
   }
   startFrameStream(onFrame, onError) {
     if (!this.activeUdid) return null;
@@ -35889,13 +35931,13 @@ var BackendManager = class {
     return startSimInput(binary, this.activeUdid, callbacks);
   }
   dispose() {
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     this.activeBackend.dispose();
   }
   /** Stops everything and waits for the driver's child processes (AXe) to exit. */
   async shutdown() {
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     if (this.activeBackend.disposeAndWait) await this.activeBackend.disposeAndWait();
     else this.activeBackend.dispose();
@@ -38686,7 +38728,7 @@ function createIosSimulatorMcpServer(deps) {
     }
     if (uri === LOGS_URI) {
       const udid = manager2.getActiveUdid();
-      const entries = udid ? await manager2.getBackend().getRecentLogs(udid, { limit: 120 }) : [];
+      const entries = udid ? await manager2.readLogs(udid, { limit: 120 }) : [];
       const text = entries.length > 0 ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join("\n") : '(no logs yet from apps installed on this simulator; sim_capture with action "logs" and includeSystem: true also returns iOS system logs)';
       return {
         contents: [{ uri: LOGS_URI, mimeType: "text/plain", text }]
@@ -38977,7 +39019,7 @@ function createIosSimulatorMcpServer(deps) {
       const udid = target.udid;
       const action = String(args.action || "screenshot");
       if (action === "logs") {
-        const entries = await manager2.getBackend().getRecentLogs(udid, {
+        const entries = await manager2.readLogs(udid, {
           sinceSeconds: args.sinceSeconds !== void 0 ? Number(args.sinceSeconds) : void 0,
           processFilter: args.processFilter ? String(args.processFilter) : void 0,
           limit: args.limit !== void 0 ? Number(args.limit) : 80,

@@ -527,7 +527,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
     if (uri === LOGS_URI) {
       const udid = manager.getActiveUdid();
-      const entries = udid ? await manager.getBackend().getRecentLogs(udid, { limit: 120 }) : [];
+      const entries = udid ? await manager.readLogs(udid, { limit: 120 }) : [];
       const text =
         entries.length > 0
           ? entries.map((e) => `${e.ts} [${e.level}] ${e.process}: ${e.message}`).join('\n')
@@ -884,7 +884,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const action = String(args.action || 'screenshot');
 
       if (action === 'logs') {
-        const entries = await manager.getBackend().getRecentLogs(udid, {
+        const entries = await manager.readLogs(udid, {
           sinceSeconds: args.sinceSeconds !== undefined ? Number(args.sinceSeconds) : undefined,
           processFilter: args.processFilter ? String(args.processFilter) : undefined,
           limit: args.limit !== undefined ? Number(args.limit) : 80,

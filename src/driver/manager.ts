@@ -1,5 +1,5 @@
 import { clockwiseDegrees, fromPanelRect, isLandscape, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
-import { foldPositionAt, type AxNode, type BackendCapabilities, type DeviceFrame, type DeviceInfo, type EnvStatus, type FoldScreen, type FoldState, type FramePayload } from '../shared/types.js';
+import { foldPositionAt, type AxNode, type BackendCapabilities, type DeviceFrame, type DeviceInfo, type EnvStatus, type FoldScreen, type FoldState, type FramePayload, type LogEntry } from '../shared/types.js';
 import type {
   FrameStreamHandle,
   LogStreamHandle,
@@ -26,6 +26,11 @@ import { SimctlBackend } from './simctl-backend.js';
 const TREE_RETRY_MS = 5000;
 /** The longest a fold waits for SpringBoard to drop the screen it left, which takes it about three seconds. */
 const SETTLE_TREE_MS = 5000;
+/**
+ * After the agent reads the active simulator's logs, how long a stream of its installed apps' log keeps running, so
+ * that later reads answer from what it holds instead of reading the log afresh (about a second each).
+ */
+const AGENT_LOG_MS = 5 * 60_000;
 
 /**
  * Turns on the simulator's app accessibility setting (through the in-simulator helper); resolves to whether it is
@@ -40,9 +45,12 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private preferredUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
-  /** The running log stream: its simulator and whether it takes system processes. */
+  /** The running log stream: its simulator and whether it takes system processes (see syncLogStream). */
   private logStream: { udid: string; includeSystem: boolean; handle: LogStreamHandle } | null = null;
-  private logListener: ((entry: import('../shared/types.js').LogEntry) => void) | null = null;
+  /** The log stream the panes want: where its lines go, and whether it takes system processes (see ensureLogStream). */
+  private paneLog: { onEntry: (entry: LogEntry) => void; includeSystem: boolean } | null = null;
+  /** The simulator whose logs the agent read last, and until when that keeps a stream of it running (see readLogs). */
+  private agentLog: { udid: string; until: number; timer: NodeJS.Timeout } | null = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
   /** A foldable's screens as last read, the screen in use, and when that read started. */
   private foldScreens = new Map<string, { cover: SimScreen; inner: SimScreen; lit: FoldScreen; readAt: number }>();
@@ -124,7 +132,7 @@ export class BackendManager {
 
   setDemoMode(enabled: boolean): void {
     if (this.demoMode === enabled) return;
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     this.activeBackend.dispose();
     this.demoMode = enabled;
@@ -550,30 +558,74 @@ export class BackendManager {
 
   setActiveUdid(udid: string): void {
     if (this.activeUdid !== udid) {
-      this.stopLogStream();
+      this.paneLog = null;  // the panes follow the new simulator's log once they ask for it
       this.activeUdid = udid;
+      this.syncLogStream();
       this.changed();
     }
   }
 
   /**
-   * Follows the active simulator's log, sending each line to `onEntry`; with `includeSystem`, iOS system processes'
-   * lines too. A stream already following that simulator with that scope keeps running, so the lines it holds stay.
+   * Follows the active simulator's log for the panes, sending each line to `onEntry`; with `includeSystem`, iOS system
+   * processes' lines too. A stream already following that simulator with that scope keeps running, so the lines it
+   * holds stay.
    */
-  ensureLogStream(onEntry: (entry: import('../shared/types.js').LogEntry) => void, includeSystem = false): void {
+  ensureLogStream(onEntry: (entry: LogEntry) => void, includeSystem = false): void {
     if (!this.activeUdid) return;
-    this.logListener = onEntry;
-    const running = this.logStream;
-    if (running && running.udid === this.activeUdid && running.includeSystem === includeSystem) return;
-    this.stopLogStream();
-    const handle = this.activeBackend.startLogStream(this.activeUdid, (entry) => this.logListener?.(entry), { includeSystem });
-    this.logStream = { udid: this.activeUdid, includeSystem, handle };
+    this.paneLog = { onEntry, includeSystem };
+    this.syncLogStream();
   }
 
+  /** The panes no longer follow the log; a stream the agent's recent reads keep stays (see readLogs). */
   stopLogStream(): void {
+    this.paneLog = null;
+    this.syncLogStream();
+  }
+
+  /**
+   * Reads a simulator's recent logs for the agent. Reading the active simulator's keeps a stream of its installed apps'
+   * log running for AGENT_LOG_MS after the read, so later reads answer from what it holds; the log is read afresh only
+   * for the part of their window before it started (or with system processes, which such a stream does not take).
+   */
+  async readLogs(
+    udid: string,
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean } = {},
+  ): Promise<LogEntry[]> {
+    if (udid === this.activeUdid && !this.demoMode) {
+      if (this.agentLog) clearTimeout(this.agentLog.timer);
+      const timer = setTimeout(() => this.syncLogStream(), AGENT_LOG_MS + 100);
+      timer.unref?.();
+      this.agentLog = { udid, until: Date.now() + AGENT_LOG_MS, timer };
+      this.syncLogStream();
+    }
+    return this.activeBackend.getRecentLogs(udid, options);
+  }
+
+  /**
+   * Runs the one log stream wanted now: the active simulator's, with system processes if the panes show them, while the
+   * panes follow it or the agent read it within AGENT_LOG_MS. A stream already running that way keeps running.
+   */
+  private syncLogStream(): void {
+    const udid = this.activeUdid;
+    const agentReads = udid !== null && this.agentLog?.udid === udid && Date.now() < this.agentLog.until;
+    const wanted = udid && (this.paneLog || agentReads) ? { udid, includeSystem: this.paneLog?.includeSystem ?? false } : null;
     const running = this.logStream;
-    this.logStream = null;
-    running?.handle.stop();
+    if (running && wanted && running.udid === wanted.udid && running.includeSystem === wanted.includeSystem) return;
+    if (running) {
+      this.logStream = null;
+      running.handle.stop();
+    }
+    if (!wanted) return;
+    const handle = this.activeBackend.startLogStream(wanted.udid, (entry) => this.paneLog?.onEntry(entry), { includeSystem: wanted.includeSystem });
+    this.logStream = { ...wanted, handle };
+  }
+
+  /** Stops the log stream whoever wants it (the driver is going away). */
+  private endLogStreams(): void {
+    if (this.agentLog) clearTimeout(this.agentLog.timer);
+    this.agentLog = null;
+    this.paneLog = null;
+    this.syncLogStream();
   }
 
   startFrameStream(
@@ -617,14 +669,14 @@ export class BackendManager {
   }
 
   dispose(): void {
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     this.activeBackend.dispose();
   }
 
   /** Stops everything and waits for the driver's child processes (AXe) to exit. */
   async shutdown(): Promise<void> {
-    this.stopLogStream();
+    this.endLogStreams();
     this.stopTreeReaders();
     if (this.activeBackend.disposeAndWait) await this.activeBackend.disposeAndWait();
     else this.activeBackend.dispose();
