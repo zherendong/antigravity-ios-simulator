@@ -652,6 +652,27 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
+  it('reads the screens again when the screen not in use draws, at most once a second', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264&screens=both`);
+    await new Promise((r) => ws.once('open', r));
+    made.session.foldReady = true;
+    await hub.fold(UDID, 0);  // closed: the cover in use, both screens streaming
+    const [cover, inner] = made.videoStreams.filter((v) => !v.stopped);
+    (hub as any).stopScreenWatch();  // from here only drawing starts a read
+    const reads: string[] = [];
+    (hub as any).checkScreens = async (udid: string) => void reads.push(udid);
+    cover.callbacks.onChunk({ key: false, timestampUs: 1, data: Buffer.from([1]) });  // the screen in use draws
+    inner.callbacks.onChunk({ key: true, timestampUs: 2, data: Buffer.from([1]) });  // a keyframe a viewer asked for
+    expect(reads).toEqual([]);
+    inner.callbacks.onChunk({ key: false, timestampUs: 3, data: Buffer.from([1]) });  // the dark inner screen drew
+    inner.callbacks.onChunk({ key: false, timestampUs: 4, data: Buffer.from([1]) });
+    expect(reads).toEqual([UDID]);
+    ws.close();
+  });
+
   it('pauses a backed-up viewer and resumes it from one keyframe once it has drained', async () => {
     const made = setup(true);
     hub = made.hub;

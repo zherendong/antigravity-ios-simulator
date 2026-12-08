@@ -168,6 +168,12 @@ const WAKE_AFTER_SLEEP_MS = 1000;
 const HINGE_SETTLE_MS = 3000;
 /** Which of a foldable's screens is in use is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
 const SCREEN_CHECK_MS = 3000;
+/**
+ * With both of a foldable's screens on video, a screen not in use that draws starts a read of the screens (at most
+ * this often, see screenDrew), and the periodic read only covers what that misses.
+ */
+const SCREEN_DRAWN_CHECK_MS = 1000;
+const SCREEN_IDLE_CHECK_MS = 15_000;
 const SCREEN_FAST_MS = 250;
 /**
  * A read of the screens (devicectl, about 0.07 s of CPU) begun this recently answers anyone else who asks: the screen
@@ -287,6 +293,8 @@ export class SimulatorWsHub {
   private screenWatchUdid: string | null = null;
   private screenFastUntil = 0;
   private screenCheck: Promise<void> | null = null;
+  /** When a screen not in use drawing last started a read of the screens (see screenDrew). */
+  private drawnCheckAt = 0;
   /** The simulator and start of the last read of its screens (see SCREEN_READ_GAP_MS). */
   private lastScreenRead: { udid: string; at: number } = { udid: '', at: 0 };
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
@@ -1110,11 +1118,32 @@ export class SimulatorWsHub {
       const session = this.simInput?.udid === udid ? this.simInput : null;
       if (!session) return this.stopScreenWatch();
       const now = Date.now();
-      if (!session.foldReady || (now >= this.screenFastUntil && now - lastCheck < SCREEN_CHECK_MS)) return;
+      const every = this.videoOfBothScreens(udid) ? SCREEN_IDLE_CHECK_MS : SCREEN_CHECK_MS;
+      if (!session.foldReady || (now >= this.screenFastUntil && now - lastCheck < every)) return;
       lastCheck = now;
       void this.checkScreens(udid);
     }, SCREEN_FAST_MS);
     this.screenWatch.unref?.();
+  }
+
+  /** Whether both of a foldable's screens are streaming, so a screen not in use is seen when it draws. */
+  private videoOfBothScreens(udid: string): boolean {
+    let screens = 0;
+    for (const stream of this.videos.values()) if (stream.udid === udid && stream.screen) screens++;
+    return screens >= 2;
+  }
+
+  /**
+   * A foldable's screen drew a new picture (a frame of its own, not a keyframe asked for). A screen not in use that
+   * draws may have become the one in use (the device woke on it, or was folded outside the plugin), so the screens are
+   * read again, at most every SCREEN_DRAWN_CHECK_MS.
+   */
+  private screenDrew(udid: string, screen: FoldScreen): void {
+    if (screen === this.manager.foldScreen(udid)) return;
+    const now = Date.now();
+    if (now - this.drawnCheckAt < SCREEN_DRAWN_CHECK_MS) return;
+    this.drawnCheckAt = now;
+    void this.checkScreens(udid);
   }
 
   private stopScreenWatch(): void {
@@ -1436,7 +1465,9 @@ export class SimulatorWsHub {
           }
         },
         onChunk: (chunk) => {
-          if (live()) this.sendVideoChunk(stream, chunk);
+          if (!live()) return;
+          if (screen && !chunk.key) this.screenDrew(udid, screen);
+          this.sendVideoChunk(stream, chunk);
         },
         onError: (err) => {
           if (this.videos.get(key) !== stream) return;  // stopped on purpose
