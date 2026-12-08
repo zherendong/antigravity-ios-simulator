@@ -35,6 +35,8 @@ Antigravity (or another MCP Apps host)
 
 `native/sim-stream` reads the simulator's screen buffer through CoreSimulator's screen API and encodes it with VideoToolbox (H.264 High profile, no B-frames, low-latency rate control). It encodes each frame the simulator draws as it arrives, up to 120 fps, and nothing while the screen is still. The pane decodes with WebCodecs `VideoDecoder` and draws each frame at its on-screen size with high-quality scaling.
 
+The stream carries the screen's colour as the simulator tags its framebuffer (Display P3 on most iPhones and a foldable's cover, sRGB primaries on the iPhone Duo's inner screen, both with the sRGB transfer function), and the pane draws into Display P3 canvases, so wide-colour screens keep their colours.
+
 H.264 allows at most 2,073,600 macroblocks (16×16 pixels) a second at its highest level, 5.2, and the hardware encoder encodes nothing past it, so a larger screen gets a lower frame rate: an iPad Pro 13-inch (2064×2752) streams at up to 93 fps.
 
 Measured on an iPhone 18 Pro Max simulator (Xcode 27, 1320×2868): encoded frames follow the simulator's own frame timing; a Chromium decoder kept up with app-launch bursts at 60–80 fps; decoded keyframes are about 47 dB PSNR from a lossless screenshot at 24 Mbps; the helper uses a few percent of one CPU core.

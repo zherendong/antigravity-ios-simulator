@@ -9,6 +9,14 @@
  */
 import type { DeviceFrame } from '../shared/types.js';
 
+/**
+ * A screen face's drawing context, in Display P3 so a wide-colour screen's picture keeps its colours (the video says
+ * which colours it carries). Every use goes through here: a canvas keeps the colour space its first context asked for.
+ */
+function screenContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+  return canvas.getContext('2d', { colorSpace: 'display-p3' })!;
+}
+
 export interface DuoPose {
   /** Hinge angle: 0 shut, 180 flat. */
   hinge: number;
@@ -640,7 +648,7 @@ export class DuoModel {
         canvas.width = cw;
         canvas.height = ch;
       }
-      const ctx = canvas.getContext('2d')!;
+      const ctx = screenContext(canvas);
       ctx.clearRect(0, 0, cw, ch);
       ctx.save();
       ctx.imageSmoothingQuality = 'high';
@@ -665,7 +673,7 @@ export class DuoModel {
       canvas.width = cw;
       canvas.height = ch;
     }
-    const ctx = canvas.getContext('2d')!;
+    const ctx = screenContext(canvas);
     ctx.clearRect(0, 0, cw, ch);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, sourceWidth, sourceHeight, 0, 0, cw, ch);
@@ -674,6 +682,6 @@ export class DuoModel {
   /** Blanks a screen (it is off, or its picture has not arrived). */
   clearScreen(which: 'inner' | 'cover'): void {
     const canvases = which === 'cover' ? [this.coverScreen] : (this.halves ?? []).map((h) => h.screen);
-    for (const canvas of canvases) canvas?.getContext('2d')!.clearRect(0, 0, canvas.width, canvas.height);
+    for (const canvas of canvases) if (canvas) screenContext(canvas).clearRect(0, 0, canvas.width, canvas.height);
   }
 }

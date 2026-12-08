@@ -26,7 +26,8 @@ let reconnectTimer: number | null = null;
 let reconnectDelayMs = 1000;
 
 const screenCanvas = $<HTMLCanvasElement>('screen');
-const screenCtx = screenCanvas.getContext('2d')!;
+// Display P3, so a wide-colour screen's picture keeps its colours (the video says which colours it carries).
+const screenCtx = screenCanvas.getContext('2d', { colorSpace: 'display-p3' })!;
 const overlayCanvas = $<HTMLCanvasElement>('overlay');
 const overlayCtx = overlayCanvas.getContext('2d')!;
 const textDecoder = new TextDecoder();

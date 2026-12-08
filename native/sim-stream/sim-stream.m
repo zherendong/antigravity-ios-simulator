@@ -140,6 +140,9 @@ static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFl
 
 static VTCompressionSessionRef session;
 static int32_t sessionWidth, sessionHeight;
+// The screen's colour, as the simulator tags its framebuffer: Display P3 (most iPhones, a foldable's cover) or sRGB
+// primaries (BT.709), with the sRGB transfer function. The stream carries it, so the pane does not take P3 for sRGB.
+static NSString *sessionPrimaries, *sessionTransfer;
 static double fps = 120, scale = 1.0;
 // Seconds between encoded frames: 1/fps, or longer when the screen is too large for fps (see ensureSession).
 static double frameInterval = 1.0 / 120;
@@ -150,8 +153,17 @@ static int kbps = 24000;
 
 static void setProperty(CFStringRef key, CFTypeRef value) { VTSessionSetProperty(session, key, value); }
 
-static BOOL ensureSession(int32_t width, int32_t height) {
-  if (session && width == sessionWidth && height == sessionHeight) return NO;
+/** A string property of a surface (such as the colour tags the simulator puts on its framebuffer), or nil. */
+static NSString *surfaceString(IOSurfaceRef surface, CFStringRef key) {
+  id value = CFBridgingRelease(IOSurfaceCopyValue(surface, key));
+  return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+static BOOL ensureSession(int32_t width, int32_t height, NSString *primaries, NSString *transfer) {
+  if (session && width == sessionWidth && height == sessionHeight && [primaries ?: @"" isEqualToString:sessionPrimaries ?: @""] &&
+      [transfer ?: @"" isEqualToString:sessionTransfer ?: @""]) {
+    return NO;
+  }
   if (session) {
     VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
     VTCompressionSessionInvalidate(session);
@@ -175,9 +187,16 @@ static BOOL ensureSession(int32_t width, int32_t height) {
   setProperty(kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef) @(sessionFps));
   // Keyframes come on request (a viewer joins or resyncs); this only bounds how long a stream goes without one.
   setProperty(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef) @(10));
+  if (primaries && transfer) {
+    setProperty(kVTCompressionPropertyKey_ColorPrimaries, (__bridge CFStringRef)primaries);
+    setProperty(kVTCompressionPropertyKey_TransferFunction, (__bridge CFStringRef)transfer);
+    setProperty(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+  }
   VTCompressionSessionPrepareToEncodeFrames(session);
   sessionWidth = width;
   sessionHeight = height;
+  sessionPrimaries = primaries;
+  sessionTransfer = transfer;
   return YES;  // the first frame of a new session is a keyframe
 }
 
@@ -260,7 +279,9 @@ int main(int argc, char **argv) {
         if (!surface) return;
         int32_t width = ((int32_t)(IOSurfaceGetWidth(surface) * scale) + 1) & ~1;
         int32_t height = ((int32_t)(IOSurfaceGetHeight(surface) * scale) + 1) & ~1;
-        if (ensureSession(width, height)) forceKey = YES;
+        NSString *primaries = surfaceString(surface, CFSTR("IOSurfaceColorPrimaries"));
+        NSString *transferFunction = surfaceString(surface, CFSTR("IOSurfaceTransferFunction"));
+        if (ensureSession(width, height, primaries, transferFunction)) forceKey = YES;
         if (!announced) {
           fprintf(stderr, "ready %dx%d\n", width, height);
           announced = YES;
@@ -268,6 +289,15 @@ int main(int argc, char **argv) {
         CVPixelBufferRef source = NULL, copy = NULL;
         if (CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &source) != kCVReturnSuccess) return;
         CVPixelBufferPoolCreatePixelBuffer(NULL, VTCompressionSessionGetPixelBufferPool(session), &copy);
+        // Both buffers carry the screen's colour, so the copy converts only RGB to YUV (BT.709), not between colours.
+        if (copy && primaries && transferFunction) {
+          CVPixelBufferRef buffers[] = {source, copy};
+          for (int i = 0; i < 2; i++) {
+            CVBufferSetAttachment(buffers[i], kCVImageBufferColorPrimariesKey, (__bridge CFStringRef)primaries, kCVAttachmentMode_ShouldPropagate);
+            CVBufferSetAttachment(buffers[i], kCVImageBufferTransferFunctionKey, (__bridge CFStringRef)transferFunction, kCVAttachmentMode_ShouldPropagate);
+          }
+          CVBufferSetAttachment(copy, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+        }
         // Copy (and scale) first so the encoder never reads a framebuffer the simulator is redrawing.
         if (copy && VTPixelTransferSessionTransferImage(transfer, source, copy) == noErr) {
           NSDictionary *options = forceKey ? @{(id)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
