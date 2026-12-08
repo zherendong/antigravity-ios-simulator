@@ -39149,6 +39149,8 @@ var VIEW_SCALE_GRACE_MS = 1e3;
 var LOG_BATCH_MS = 150;
 var MAX_LOG_BATCH = 1e3;
 var MAX_BUFFERED_BYTES = 512 * 1024;
+var DRAINED_BYTES = 128 * 1024;
+var DRAIN_CHECK_MS = 50;
 var videoKey = (screen) => screen ?? "main";
 function directRoute(session, device) {
   const orientation = session.interfaceOrientation;
@@ -39402,7 +39404,15 @@ var SimulatorWsHub = class {
     this.clients.add(ws);
     this.startDeviceWatch();
     const { h264 } = declared;
-    const state = { ...declared, keyed: /* @__PURE__ */ new Set(), touch: null, viewScale: null, connectedAt: Date.now() };
+    const state = {
+      ...declared,
+      keyed: /* @__PURE__ */ new Set(),
+      backedUp: /* @__PURE__ */ new Set(),
+      drainWatch: null,
+      touch: null,
+      viewScale: null,
+      connectedAt: Date.now()
+    };
     setTimeout(() => {
       if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
     }, VIEW_SCALE_GRACE_MS).unref?.();
@@ -39458,6 +39468,7 @@ var SimulatorWsHub = class {
       }
     });
     ws.on("close", () => {
+      if (state.drainWatch) clearInterval(state.drainWatch);
       if (state.touch) {
         const open2 = state.touch;
         state.touch = null;
@@ -40235,16 +40246,30 @@ var SimulatorWsHub = class {
     chunk.data.copy(packet, head + 9);
     const key = videoKey(stream.screen);
     for (const [ws, state] of this.clientState) {
-      if (ws.readyState !== 1 || !this.viewerGets(state, stream)) continue;
+      if (ws.readyState !== 1 || !this.viewerGets(state, stream) || state.backedUp.has(key)) continue;
       if (!state.keyed.has(key) && !chunk.key) continue;
       if (ws.bufferedAmount >= MAX_BUFFERED_BYTES) {
         state.keyed.delete(key);
-        stream.handle.requestKeyframe();
+        state.backedUp.add(key);
+        this.watchDrain(ws, state);
         continue;
       }
       ws.send(packet, { binary: true });
       if (chunk.key) state.keyed.add(key);
     }
+  }
+  /** Once a backed-up viewer has drained, asks each of its paused streams for one keyframe to resume from. */
+  watchDrain(ws, state) {
+    if (state.drainWatch) return;
+    state.drainWatch = setInterval(() => {
+      if (ws.readyState === 1 && ws.bufferedAmount > DRAINED_BYTES) return;
+      if (state.drainWatch) clearInterval(state.drainWatch);
+      state.drainWatch = null;
+      if (ws.readyState !== 1) return;
+      for (const key of state.backedUp) this.videos.get(key)?.handle.requestKeyframe();
+      state.backedUp.clear();
+    }, DRAIN_CHECK_MS);
+    state.drainWatch.unref?.();
   }
   startImageStream(streamUdid) {
     const udidBytes = Buffer.from(streamUdid, "utf8");

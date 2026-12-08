@@ -649,6 +649,42 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
+  it('pauses a backed-up viewer and resumes it from one keyframe once it has drained', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264&screens=both`);
+    const flags: number[] = [];
+    ws.on('message', (data, binary) => {
+      if (binary) flags.push((data as Buffer)[2 + (data as Buffer)[1]]);
+    });
+    await new Promise((r) => ws.once('open', r));
+    await tick();
+    const cover = made.videoStreams.find((v) => !v.stopped && v.screen === 'cover')!;
+    cover.callbacks.onChunk({ key: true, timestampUs: 1, data: Buffer.from([1]) });
+    await tick();
+    // The pane stops draining: the server's socket for it holds more than half a megabyte.
+    const original = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'bufferedAmount')!;
+    let buffered = 600 * 1024;
+    Object.defineProperty(WebSocket.prototype, 'bufferedAmount', { configurable: true, get: () => buffered });
+    try {
+      const asked = cover.keyframesAsked;
+      for (let i = 0; i < 10; i++) cover.callbacks.onChunk({ key: false, timestampUs: 2 + i, data: Buffer.from([2]) });
+      await tick();
+      expect(cover.keyframesAsked).toBe(asked);  // no keyframe for each frame dropped
+      buffered = 0;
+      await sleep(120);
+      expect(cover.keyframesAsked).toBe(asked + 1);  // drained: one keyframe to resume from
+      cover.callbacks.onChunk({ key: false, timestampUs: 20, data: Buffer.from([3]) });
+      cover.callbacks.onChunk({ key: true, timestampUs: 21, data: Buffer.from([4]) });
+      await tick();
+    } finally {
+      Object.defineProperty(WebSocket.prototype, 'bufferedAmount', original);
+    }
+    expect(flags).toEqual([1 | 2, 1 | 2]);  // the first keyframe, then the one it resumed from
+    ws.close();
+  });
+
   it("reads a foldable's screens before starting its video, so it starts as two streams", async () => {
     const made = setup(true);
     hub = made.hub;

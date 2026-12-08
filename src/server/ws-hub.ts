@@ -29,6 +29,9 @@ const LOG_BATCH_MS = 150;
 const MAX_LOG_BATCH = 1000;
 /** A viewer with more than this still buffered is skipped (and resynced on a later keyframe). */
 const MAX_BUFFERED_BYTES = 512 * 1024;
+/** A skipped viewer resumes once it has no more than this buffered, checked this often. */
+const DRAINED_BYTES = 128 * 1024;
+const DRAIN_CHECK_MS = 50;
 
 /** One H.264 stream: the active simulator's screen, or one of a foldable's two screens. */
 interface VideoStream {
@@ -54,6 +57,9 @@ interface ClientState {
   bothScreens: boolean;
   /** The video streams this viewer has had a keyframe of; frames of the others are withheld until their next one. */
   keyed: Set<VideoKey>;
+  /** Video streams paused for this viewer while it drains what it has buffered (see sendVideoChunk). */
+  backedUp: Set<VideoKey>;
+  drainWatch: NodeJS.Timeout | null;
   /** The pane takes log lines in batches (declared with ?logs=batched); otherwise one message a line. */
   logBatches: boolean;
   /**
@@ -421,7 +427,9 @@ export class SimulatorWsHub {
     this.clients.add(ws);
     this.startDeviceWatch();
     const { h264 } = declared;
-    const state: ClientState = { ...declared, keyed: new Set(), touch: null, viewScale: null, connectedAt: Date.now() };
+    const state: ClientState = {
+      ...declared, keyed: new Set(), backedUp: new Set(), drainWatch: null, touch: null, viewScale: null, connectedAt: Date.now(),
+    };
     // A pane says how large it draws within moments of connecting; one that does not (an older pane) gets the full size.
     setTimeout(() => {
       if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
@@ -484,6 +492,7 @@ export class SimulatorWsHub {
     });
 
     ws.on('close', () => {
+      if (state.drainWatch) clearInterval(state.drainWatch);
       if (state.touch) {
         const open = state.touch;
         state.touch = null;
@@ -1339,17 +1348,33 @@ export class SimulatorWsHub {
 
     const key = videoKey(stream.screen);
     for (const [ws, state] of this.clientState) {
-      if (ws.readyState !== 1 || !this.viewerGets(state, stream)) continue;
+      if (ws.readyState !== 1 || !this.viewerGets(state, stream) || state.backedUp.has(key)) continue;
       if (!state.keyed.has(key) && !chunk.key) continue;
       if (ws.bufferedAmount >= MAX_BUFFERED_BYTES) {
-        // A delta frame cannot be skipped on its own; drop until a keyframe this viewer can start from.
+        // A delta frame cannot be skipped on its own: the stream pauses for this viewer until it has drained, then
+        // starts again from one keyframe (asking for one per frame meanwhile would only make more to drop).
         state.keyed.delete(key);
-        stream.handle.requestKeyframe();
+        state.backedUp.add(key);
+        this.watchDrain(ws, state);
         continue;
       }
       ws.send(packet, { binary: true });
       if (chunk.key) state.keyed.add(key);
     }
+  }
+
+  /** Once a backed-up viewer has drained, asks each of its paused streams for one keyframe to resume from. */
+  private watchDrain(ws: WebSocket, state: ClientState): void {
+    if (state.drainWatch) return;
+    state.drainWatch = setInterval(() => {
+      if (ws.readyState === 1 && ws.bufferedAmount > DRAINED_BYTES) return;
+      if (state.drainWatch) clearInterval(state.drainWatch);
+      state.drainWatch = null;
+      if (ws.readyState !== 1) return;
+      for (const key of state.backedUp) this.videos.get(key)?.handle.requestKeyframe();
+      state.backedUp.clear();
+    }, DRAIN_CHECK_MS);
+    state.drainWatch.unref?.();
   }
 
   private startImageStream(streamUdid: string): void {
