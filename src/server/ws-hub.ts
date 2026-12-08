@@ -185,6 +185,36 @@ const LIVE_AFTER_MS = 120;
 /** At most this many positions wait for the live finger; older ones are dropped to keep up. */
 const MAX_QUEUED_MOVES = 2;
 
+/** A helper that stopped while panes are open starts again after this long, doubling each time up to RESTART_MAX_MS. */
+const RESTART_FIRST_MS = 1000;
+const RESTART_MAX_MS = 30_000;
+/** A helper that ran this long before stopping starts the doubling over. */
+const HEALTHY_RUN_MS = 60_000;
+
+/** Starts a helper again after it stops on its own: soon at first, less often while it keeps stopping. */
+class RestartBackoff {
+  private failures = 0;
+  private timer: NodeJS.Timeout | null = null;
+  constructor(private readonly restart: () => void) {}
+
+  /** The helper stopped on its own after running `ranMs`. */
+  stopped(ranMs: number): void {
+    if (ranMs >= HEALTHY_RUN_MS) this.failures = 0;
+    const wait = Math.min(RESTART_MAX_MS, RESTART_FIRST_MS * 2 ** this.failures++);
+    this.cancel();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.restart();
+    }, wait);
+    this.timer.unref?.();
+  }
+
+  cancel(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}
+
 export class SimulatorWsHub {
   readonly token = crypto.randomBytes(16).toString('hex');
   private readonly server: http.Server;
@@ -205,6 +235,15 @@ export class SimulatorWsHub {
   private logFlush: NodeJS.Timeout | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
+  /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
+  private readonly videoRestart = new RestartBackoff(() => {
+    if (this.clients.size === 0) return;
+    this.videoFailedUdid = null;
+    this.ensureFrameStream();  // back from image frames to video
+  });
+  private readonly inputRestart = new RestartBackoff(() => {
+    if (this.clients.size > 0) this.ensureSimInput();
+  });
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   private simInput: SimInputSession | null = null;
   /** Counts fold requests per simulator: a newer one cancels what an older one still meant to do. */
@@ -888,10 +927,13 @@ export class SimulatorWsHub {
     if (this.simInput?.udid === device.udid) return;
     this.stopSimInput();
     const udid = device.udid;
+    const startedAt = Date.now();
     let session: SimInputSession | null = null;
     session = this.manager.startSimInput({
       onExit: () => {
-        if (this.simInput === session) this.simInput = null;  // input falls back to AXe
+        if (this.simInput !== session) return;  // stopped on purpose
+        this.simInput = null;  // input falls back to AXe until it is back
+        this.inputRestart.stopped(Date.now() - startedAt);
       },
       onOrientation: (device, screen) => {
         if (this.simInput !== session) return;
@@ -1232,6 +1274,7 @@ export class SimulatorWsHub {
       const key = videoKey(screen);
       for (const state of this.clientState.values()) state.keyed.delete(key);
       const scale = this.encodeScale();
+      const startedAt = Date.now();
       const stream: VideoStream = { handle: null as unknown as VideoStreamHandle, udid, ...(screen ? { screen } : {}), scale, config: null };
       const live = () => this.videos.get(key) === stream && this.manager.getActiveUdid() === udid;
       const handle = this.manager.startVideoStream({
@@ -1247,11 +1290,12 @@ export class SimulatorWsHub {
           if (live()) this.sendVideoChunk(stream, chunk);
         },
         onError: (err) => {
-          if (this.videos.get(key) !== stream) return;
+          if (this.videos.get(key) !== stream) return;  // stopped on purpose
           this.stopFrameStream();
           this.videoFailedUdid = udid;
           this.broadcastJson({ type: 'stream_error', udid, message: `${err.message}; switching to image frames.` });
           this.ensureFrameStream();
+          this.videoRestart.stopped(Date.now() - startedAt);  // and back to video in a while
         },
       }, screen, scale);
       if (!handle) {
@@ -1330,6 +1374,8 @@ export class SimulatorWsHub {
   }
 
   close(): void {
+    this.videoRestart.cancel();
+    this.inputRestart.cancel();
     this.stopDeviceWatch();
     this.stopFrameStream();
     this.stopSimInput();

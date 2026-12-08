@@ -39189,6 +39189,31 @@ var ROTATE_WAIT_MS = 2500;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
 var MAX_QUEUED_MOVES = 2;
+var RESTART_FIRST_MS = 1e3;
+var RESTART_MAX_MS = 3e4;
+var HEALTHY_RUN_MS = 6e4;
+var RestartBackoff = class {
+  constructor(restart) {
+    this.restart = restart;
+  }
+  failures = 0;
+  timer = null;
+  /** The helper stopped on its own after running `ranMs`. */
+  stopped(ranMs) {
+    if (ranMs >= HEALTHY_RUN_MS) this.failures = 0;
+    const wait = Math.min(RESTART_MAX_MS, RESTART_FIRST_MS * 2 ** this.failures++);
+    this.cancel();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.restart();
+    }, wait);
+    this.timer.unref?.();
+  }
+  cancel() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+};
 var SimulatorWsHub = class {
   constructor(manager2) {
     this.manager = manager2;
@@ -39251,6 +39276,15 @@ var SimulatorWsHub = class {
   logFlush = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
+  /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
+  videoRestart = new RestartBackoff(() => {
+    if (this.clients.size === 0) return;
+    this.videoFailedUdid = null;
+    this.ensureFrameStream();
+  });
+  inputRestart = new RestartBackoff(() => {
+    if (this.clients.size > 0) this.ensureSimInput();
+  });
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   simInput = null;
   /** Counts fold requests per simulator: a newer one cancels what an older one still meant to do. */
@@ -39838,10 +39872,13 @@ var SimulatorWsHub = class {
     if (this.simInput?.udid === device.udid) return;
     this.stopSimInput();
     const udid = device.udid;
+    const startedAt = Date.now();
     let session = null;
     session = this.manager.startSimInput({
       onExit: () => {
-        if (this.simInput === session) this.simInput = null;
+        if (this.simInput !== session) return;
+        this.simInput = null;
+        this.inputRestart.stopped(Date.now() - startedAt);
       },
       onOrientation: (device2, screen) => {
         if (this.simInput !== session) return;
@@ -40142,6 +40179,7 @@ var SimulatorWsHub = class {
       const key = videoKey(screen);
       for (const state of this.clientState.values()) state.keyed.delete(key);
       const scale = this.encodeScale();
+      const startedAt = Date.now();
       const stream = { handle: null, udid, ...screen ? { screen } : {}, scale, config: null };
       const live = () => this.videos.get(key) === stream && this.manager.getActiveUdid() === udid;
       const handle = this.manager.startVideoStream({
@@ -40162,6 +40200,7 @@ var SimulatorWsHub = class {
           this.videoFailedUdid = udid;
           this.broadcastJson({ type: "stream_error", udid, message: `${err.message}; switching to image frames.` });
           this.ensureFrameStream();
+          this.videoRestart.stopped(Date.now() - startedAt);
         }
       }, screen, scale);
       if (!handle) {
@@ -40229,6 +40268,8 @@ var SimulatorWsHub = class {
     for (const stream of streams) stream.handle.stop();
   }
   close() {
+    this.videoRestart.cancel();
+    this.inputRestart.cancel();
     this.stopDeviceWatch();
     this.stopFrameStream();
     this.stopSimInput();

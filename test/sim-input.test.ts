@@ -93,7 +93,10 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
+    onExit?: () => void;
   } = {};
+  let inputStarts = 0;
+  let imageStreams = 0;
   // A stand-in for SpringBoard: it lights the inner screen once the hinge opens to 100 degrees and the cover once it
   // closes to 80 (unless told to ignore that many moves). The manager learns it through refreshFoldScreens.
   let lit: 'cover' | 'inner' = 'cover';
@@ -224,8 +227,12 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       foldHinge = degrees;
       return moved;
     },
-    startFrameStream: () => ({ stop() {} }),
+    startFrameStream: () => {
+      imageStreams++;
+      return { stop() {} };
+    },
     startSimInput: (c: typeof callbacks) => {
+      inputStarts++;
       callbacks = c;
       return session;
     },
@@ -235,7 +242,8 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads };
+  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads,
+    inputStarts: () => inputStarts, helperExits: () => callbacks.onExit?.(), imageStreams: () => imageStreams };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -640,6 +648,28 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(acks.map((a) => a.ok)).toEqual([true, true, true]);
     ws.close();
   });
+
+  it('starts the input and video helpers again when they stop on their own while a pane is open', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264&screens=both`);
+    await new Promise((r) => ws.once('open', r));
+    await tick();
+    const starts = made.inputStarts();
+    made.helperExits();
+    await sleep(1200);
+    expect(made.inputStarts()).toBe(starts + 1);
+    // A video stream that fails falls back to image frames, then to video again.
+    const streams = made.videoStreams.length;
+    const images = made.imageStreams();
+    made.videoStreams.at(-1)!.callbacks.onError(new Error('helper stopped'));
+    expect(made.imageStreams()).toBe(images + 1);
+    await sleep(1200);
+    expect(made.videoStreams.length).toBeGreaterThan(streams);
+    expect(made.videoStreams.at(-1)!.stopped).toBe(false);
+    ws.close();
+  }, 10_000);
 
   it('encodes the video no larger than the largest pane draws it', async () => {
     const made = setup(true);
