@@ -59,6 +59,10 @@ describe('foldable model', () => {
     const turns = (hinge: number, cover: number) => Object.values(halfTurns({ hinge, cover })).map((n) => Math.round(n * 1000) / 1000 + 0);
     expect(turns(0, 1)).toEqual([180, 0, -0.5]);
     expect(turns(45, 1)).toEqual([180, -45, -0.5]);
+    // Opening further with the cover in use, the view follows the opening: by 105 degrees the right half faces the
+    // viewer and the cover has swung away from it, so the turn to the inner screen's view is small.
+    expect(turns(105, 1)[1]).toBe(0);
+    expect(turns(105, 1)[0]).toBe(75);
     // On the way over the halves stay the hinge angle apart: 180 less the sum of their turns.
     for (const cover of [0, 0.3, 0.7, 1]) {
       const { left, right } = halfTurns({ hinge: 60, cover });

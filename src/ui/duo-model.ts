@@ -25,10 +25,21 @@ export interface DuoPose {
   right?: number;
 }
 
+/**
+ * With the cover in use, how far the view follows the device opening, 0 to 1: up to 45 degrees the cover faces the
+ * viewer with the right half behind it; by 105 the right half faces the viewer and the cover swings away from it like
+ * a book's front, so a device being opened is seen opening, and turning to the inner screen is a small turn.
+ */
+function viewFollowsOpening(hinge: number): number {
+  const t = Math.max(0, Math.min(1, (hinge - 45) / 60));
+  return t * t * (3 - 2 * t);
+}
+
 /** Where the right half is turned for a hinge angle, with the inner screen facing the viewer (0) or the cover (1). */
 export function rightTurnFor(hinge: number, cover: number): number {
   const open = (180 - hinge) / 2;
-  return open + (-hinge - open) * cover;
+  const behindCover = -hinge * (1 - viewFollowsOpening(hinge));
+  return open + (behindCover - open) * cover;
 }
 
 /**
