@@ -377,7 +377,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       // Every caller that refreshes the environment can swap the driver (for example after AXe is
       // installed), so the stream restart lives here rather than in any single tool handler.
       const prevKind = manager.getBackend().capabilities.kind;
-      manager.refreshEnv();
+      await manager.refreshEnv();
       if (manager.getBackend().capabilities.kind !== prevKind) hub.restartStream();
     }
     const devices = refreshDevices || manager.getDevicesCache().length === 0 ? await manager.refreshDevices() : manager.getDevicesCache();

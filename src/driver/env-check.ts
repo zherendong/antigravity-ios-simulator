@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import type { EnvStatus } from '../shared/types.js';
 
 export interface EnvProbeInputs {
@@ -193,6 +193,25 @@ function tryExec(bin: string, args: string[], timeout = 3500): string | null {
   return res.ok ? res.stdout : null;
 }
 
+/** tryExecWithStderr without blocking: the server keeps handling video and input while the command runs. */
+function runCommand(bin: string, args: string[], timeout = 3500): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    execFile(bin, args, { encoding: 'utf8', timeout }, (err, stdout, stderr) => {
+      if (!err) {
+        resolve({ ok: true, stdout: String(stdout).trim(), stderr: '', exitStatus: 0 });
+        return;
+      }
+      resolve({
+        ok: false,
+        stdout: String(stdout ?? '').trim(),
+        stderr: String(stderr || err.message || '').trim(),
+        // A number is the exit code; a timeout, signal or spawn failure has none.
+        exitStatus: typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : null,
+      });
+    });
+  });
+}
+
 export function findXcodeApp(
   selectedDeveloperDir?: string | null,
   exists: (p: string) => boolean = fs.existsSync,
@@ -214,15 +233,43 @@ export function findXcodeApp(
   return null;
 }
 
-function findAxeBinary(): string | null {
+function findAxeBinary(fromPath: string | null): string | null {
   if (process.env.IOS_SIMULATOR_DISABLE_AXE === '1') return null;  // run as if AXe were not installed
-  const fromPath = tryExec('which', ['axe'], 1500);
   if (fromPath) return fromPath;
   for (const p of ['/opt/homebrew/bin/axe', '/usr/local/bin/axe']) {
     if (fs.existsSync(p)) return p;
   }
   return null;
 }
+
+/** The environment from what the probe's commands printed (see probeEnvironment). */
+function environmentFrom(
+  developerDir: string | null,
+  axeOnPath: string | null,
+  checks: { firstLaunch: CommandResult; runtimes: CommandResult } | null,
+): EnvStatus {
+  let licensePending = false;
+  let iosRuntimes: string[] = [];
+  if (checks) {
+    if (isLicenseOrFirstLaunchPending(checks.firstLaunch, checks.runtimes.stderr)) {
+      licensePending = true;
+    } else if (checks.runtimes.ok && checks.runtimes.stdout) {
+      iosRuntimes = parseSimctlRuntimes(checks.runtimes.stdout);
+    }
+  }
+  return classifyEnvironment({
+    platform: process.platform,
+    xcodeAppPath: findXcodeApp(developerDir),
+    developerDir,
+    licensePending,
+    iosRuntimes,
+    axePath: findAxeBinary(axeOnPath),
+  });
+}
+
+/** Whether the selected developer folder is an Xcode app's, where the license and runtimes are checked. */
+const isXcodeApp = (developerDir: string | null) => Boolean(developerDir && developerDir.includes('.app/Contents/Developer'));
+
 
 export function probeEnvironment(): EnvStatus {
   if (process.platform !== 'darwin') {
@@ -237,27 +284,29 @@ export function probeEnvironment(): EnvStatus {
   }
 
   const developerDir = tryExec('xcode-select', ['-p']);
-  const xcodeAppPath = findXcodeApp(developerDir);
-  const axePath = findAxeBinary();
+  const axeOnPath = tryExec('which', ['axe'], 1500);
+  const checks = isXcodeApp(developerDir)
+    ? {
+        firstLaunch: tryExecWithStderr('xcodebuild', ['-checkFirstLaunchStatus'], 4000),
+        runtimes: tryExecWithStderr('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000),
+      }
+    : null;
+  return environmentFrom(developerDir, axeOnPath, checks);
+}
 
-  let licensePending = false;
-  let iosRuntimes: string[] = [];
-  if (developerDir && developerDir.includes('.app/Contents/Developer')) {
-    const firstLaunch = tryExecWithStderr('xcodebuild', ['-checkFirstLaunchStatus'], 4000);
-    const runtimesRes = tryExecWithStderr('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000);
-    if (isLicenseOrFirstLaunchPending(firstLaunch, runtimesRes.stderr)) {
-      licensePending = true;
-    } else if (runtimesRes.ok && runtimesRes.stdout) {
-      iosRuntimes = parseSimctlRuntimes(runtimesRes.stdout);
-    }
-  }
-
-  return classifyEnvironment({
-    platform: process.platform,
-    xcodeAppPath,
-    developerDir,
-    licensePending,
-    iosRuntimes,
-    axePath,
-  });
+/**
+ * probeEnvironment without blocking the server (it takes about a third of a second), its commands run side by side.
+ * The server probes once, blocking, as it starts; every later check runs this way.
+ */
+export async function probeEnvironmentAsync(): Promise<EnvStatus> {
+  if (process.platform !== 'darwin') return probeEnvironment();
+  const [selected, which] = await Promise.all([runCommand('xcode-select', ['-p']), runCommand('which', ['axe'], 1500)]);
+  const developerDir = selected.ok ? selected.stdout : null;
+  const checks = isXcodeApp(developerDir)
+    ? await Promise.all([
+        runCommand('xcodebuild', ['-checkFirstLaunchStatus'], 4000),
+        runCommand('xcrun', ['simctl', 'list', 'runtimes', '-j'], 5000),
+      ]).then(([firstLaunch, runtimes]) => ({ firstLaunch, runtimes }))
+    : null;
+  return environmentFrom(developerDir, which.ok ? which.stdout : null, checks);
 }

@@ -4,6 +4,8 @@ import {
   findXcodeApp,
   isLicenseOrFirstLaunchPending,
   parseSimctlRuntimes,
+  probeEnvironment,
+  probeEnvironmentAsync,
 } from '../src/driver/env-check.js';
 
 describe('env-check', () => {
@@ -125,4 +127,13 @@ describe('env-check', () => {
     expect(isLicenseOrFirstLaunchPending(licenseText)).toBe(true);
     expect(isLicenseOrFirstLaunchPending(ok, 'Agreeing to the Xcode/iOS license requires admin privileges')).toBe(true);
   });
+
+  it.runIf(process.platform === 'darwin')('checks again without blocking the server, finding the same', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 5);
+    const again = await probeEnvironmentAsync();
+    clearInterval(timer);
+    expect(ticks).toBeGreaterThan(0);  // timers ran while the commands did
+    expect(again).toEqual(probeEnvironment());
+  }, 20_000);
 });

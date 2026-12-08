@@ -14,7 +14,7 @@ import { startSimInput, type SimInputCallbacks, type SimInputSession } from './s
 import { chromeFolder, maskFile, readScreens, type SimScreen } from './devicectl.js';
 import { startSimStream } from './sim-stream.js';
 import { AxeBackend } from './axe-backend.js';
-import { probeEnvironment } from './env-check.js';
+import { probeEnvironment, probeEnvironmentAsync } from './env-check.js';
 import { InteractionCoordinator } from './lease.js';
 import { MockBackend } from './mock-backend.js';
 import { SimctlBackend } from './simctl-backend.js';
@@ -84,8 +84,9 @@ export class BackendManager {
     return new SimctlBackend();
   }
 
-  refreshEnv(): EnvStatus {
-    const next = probeEnvironment();
+  /** Checks the environment again (Xcode, its license, runtimes, AXe) without blocking the server, and swaps the driver to match. */
+  async refreshEnv(): Promise<EnvStatus> {
+    const next = await probeEnvironmentAsync();
     const prevKind = this.activeBackend.capabilities.kind;
     this.env = next;
     if (!this.demoMode) {

@@ -34666,7 +34666,7 @@ var AxeBackend = class extends SimctlBackend {
 
 // src/driver/env-check.ts
 import fs4 from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFile as execFile5, execFileSync } from "node:child_process";
 function parseSimctlRuntimes(jsonText) {
   try {
     const parsed = JSON.parse(jsonText);
@@ -34820,6 +34820,23 @@ function tryExec(bin, args, timeout = 3500) {
   const res = tryExecWithStderr(bin, args, timeout);
   return res.ok ? res.stdout : null;
 }
+function runCommand(bin, args, timeout = 3500) {
+  return new Promise((resolve) => {
+    execFile5(bin, args, { encoding: "utf8", timeout }, (err, stdout, stderr) => {
+      if (!err) {
+        resolve({ ok: true, stdout: String(stdout).trim(), stderr: "", exitStatus: 0 });
+        return;
+      }
+      resolve({
+        ok: false,
+        stdout: String(stdout ?? "").trim(),
+        stderr: String(stderr || err.message || "").trim(),
+        // A number is the exit code; a timeout, signal or spawn failure has none.
+        exitStatus: typeof err.code === "number" ? err.code : null
+      });
+    });
+  });
+}
 function findXcodeApp(selectedDeveloperDir, exists = fs4.existsSync, readdir = fs4.readdirSync) {
   if (selectedDeveloperDir) {
     const m2 = selectedDeveloperDir.match(/^(\/.*?\.app)\/Contents\/Developer\/?$/);
@@ -34837,15 +34854,34 @@ function findXcodeApp(selectedDeveloperDir, exists = fs4.existsSync, readdir = f
   }
   return null;
 }
-function findAxeBinary() {
+function findAxeBinary(fromPath) {
   if (process.env.IOS_SIMULATOR_DISABLE_AXE === "1") return null;
-  const fromPath = tryExec("which", ["axe"], 1500);
   if (fromPath) return fromPath;
   for (const p2 of ["/opt/homebrew/bin/axe", "/usr/local/bin/axe"]) {
     if (fs4.existsSync(p2)) return p2;
   }
   return null;
 }
+function environmentFrom(developerDir, axeOnPath, checks) {
+  let licensePending = false;
+  let iosRuntimes = [];
+  if (checks) {
+    if (isLicenseOrFirstLaunchPending(checks.firstLaunch, checks.runtimes.stderr)) {
+      licensePending = true;
+    } else if (checks.runtimes.ok && checks.runtimes.stdout) {
+      iosRuntimes = parseSimctlRuntimes(checks.runtimes.stdout);
+    }
+  }
+  return classifyEnvironment({
+    platform: process.platform,
+    xcodeAppPath: findXcodeApp(developerDir),
+    developerDir,
+    licensePending,
+    iosRuntimes,
+    axePath: findAxeBinary(axeOnPath)
+  });
+}
+var isXcodeApp = (developerDir) => Boolean(developerDir && developerDir.includes(".app/Contents/Developer"));
 function probeEnvironment() {
   if (process.platform !== "darwin") {
     return classifyEnvironment({
@@ -34858,27 +34894,22 @@ function probeEnvironment() {
     });
   }
   const developerDir = tryExec("xcode-select", ["-p"]);
-  const xcodeAppPath = findXcodeApp(developerDir);
-  const axePath = findAxeBinary();
-  let licensePending = false;
-  let iosRuntimes = [];
-  if (developerDir && developerDir.includes(".app/Contents/Developer")) {
-    const firstLaunch = tryExecWithStderr("xcodebuild", ["-checkFirstLaunchStatus"], 4e3);
-    const runtimesRes = tryExecWithStderr("xcrun", ["simctl", "list", "runtimes", "-j"], 5e3);
-    if (isLicenseOrFirstLaunchPending(firstLaunch, runtimesRes.stderr)) {
-      licensePending = true;
-    } else if (runtimesRes.ok && runtimesRes.stdout) {
-      iosRuntimes = parseSimctlRuntimes(runtimesRes.stdout);
-    }
-  }
-  return classifyEnvironment({
-    platform: process.platform,
-    xcodeAppPath,
-    developerDir,
-    licensePending,
-    iosRuntimes,
-    axePath
-  });
+  const axeOnPath = tryExec("which", ["axe"], 1500);
+  const checks = isXcodeApp(developerDir) ? {
+    firstLaunch: tryExecWithStderr("xcodebuild", ["-checkFirstLaunchStatus"], 4e3),
+    runtimes: tryExecWithStderr("xcrun", ["simctl", "list", "runtimes", "-j"], 5e3)
+  } : null;
+  return environmentFrom(developerDir, axeOnPath, checks);
+}
+async function probeEnvironmentAsync() {
+  if (process.platform !== "darwin") return probeEnvironment();
+  const [selected, which] = await Promise.all([runCommand("xcode-select", ["-p"]), runCommand("which", ["axe"], 1500)]);
+  const developerDir = selected.ok ? selected.stdout : null;
+  const checks = isXcodeApp(developerDir) ? await Promise.all([
+    runCommand("xcodebuild", ["-checkFirstLaunchStatus"], 4e3),
+    runCommand("xcrun", ["simctl", "list", "runtimes", "-j"], 5e3)
+  ]).then(([firstLaunch, runtimes]) => ({ firstLaunch, runtimes })) : null;
+  return environmentFrom(developerDir, which.ok ? which.stdout : null, checks);
 }
 
 // src/driver/lease.ts
@@ -35330,8 +35361,9 @@ var BackendManager = class {
     }
     return new SimctlBackend();
   }
-  refreshEnv() {
-    const next = probeEnvironment();
+  /** Checks the environment again (Xcode, its license, runtimes, AXe) without blocking the server, and swaps the driver to match. */
+  async refreshEnv() {
+    const next = await probeEnvironmentAsync();
     const prevKind = this.activeBackend.capabilities.kind;
     this.env = next;
     if (!this.demoMode) {
@@ -35788,13 +35820,13 @@ var BackendManager = class {
 };
 
 // src/driver/native-helpers.ts
-import { execFile as execFile5 } from "node:child_process";
+import { execFile as execFile6 } from "node:child_process";
 import crypto2 from "node:crypto";
 import fs5 from "node:fs";
 import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify as promisify5 } from "node:util";
-var execFileAsync5 = promisify5(execFile5);
+var execFileAsync5 = promisify5(execFile6);
 function pluginRoot() {
   return path4.resolve(path4.dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
@@ -38443,7 +38475,7 @@ function createIosSimulatorMcpServer(deps) {
   async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true) {
     if (refreshEnv) {
       const prevKind = manager2.getBackend().capabilities.kind;
-      manager2.refreshEnv();
+      await manager2.refreshEnv();
       if (manager2.getBackend().capabilities.kind !== prevKind) hub2.restartStream();
     }
     const devices = refreshDevices || manager2.getDevicesCache().length === 0 ? await manager2.refreshDevices() : manager2.getDevicesCache();

@@ -18,7 +18,7 @@ const readyEnv: EnvStatus = {
   commands: {},
 };
 const env = vi.hoisted(() => ({ current: null as EnvStatus | null }));
-vi.mock('../src/driver/env-check.js', () => ({ probeEnvironment: () => env.current }));
+vi.mock('../src/driver/env-check.js', () => ({ probeEnvironment: () => env.current, probeEnvironmentAsync: async () => env.current }));
 
 const { isUnloadedApp, parseDeviceTypes, SimAxError, startSimAx, toAxNode } = await import('../src/driver/sim-ax.js');
 const { BackendManager } = await import('../src/driver/manager.js');
