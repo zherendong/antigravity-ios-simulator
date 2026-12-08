@@ -1558,9 +1558,50 @@ function applyZoom() {
   } else {
     currentScale = zoomFactor;
   }
-  bezel.style.transform = `scale(${currentScale.toFixed(3)}) rotate(${angle}deg)`;
+  bezelTransform = `scale(${currentScale.toFixed(3)}) rotate(${angle}deg)`;
+  bezel.style.transform = `${screenSnapTranslate()}${bezelTransform}`;
   drawLastFrame();
   reportViewScale();
+  scheduleScreenSnap();
+}
+
+/** The frame's transform as zoom and rotation set it, before the snap to whole pixels (see snapScreenToPixels). */
+let bezelTransform = '';
+/** How far the frame is moved, in CSS pixels, so the screen's canvas starts on a whole device pixel. */
+let screenSnap = { x: 0, y: 0 };
+let screenSnapTimer: number | null = null;
+
+function screenSnapTranslate(): string {
+  return screenSnap.x || screenSnap.y ? `translate(${screenSnap.x.toFixed(3)}px, ${screenSnap.y.toFixed(3)}px) ` : '';
+}
+
+/** Snaps once the frame's transform has settled (it animates for 0.4 s). */
+function scheduleScreenSnap() {
+  if (screenSnapTimer !== null) window.clearTimeout(screenSnapTimer);
+  screenSnapTimer = window.setTimeout(snapScreenToPixels, 450);
+}
+
+/**
+ * Moves the frame by under a device pixel so the screen's canvas starts on a whole device pixel. The canvas is drawn
+ * at its on-screen size; at a fractional position the browser would resample it again, blending each pixel with its
+ * neighbour (half a pixel off is the softest).
+ */
+function snapScreenToPixels() {
+  screenSnapTimer = null;
+  const rect = screenCanvas.getBoundingClientRect();
+  if (!rect.width || !bezelTransform) return;
+  const dpr = window.devicePixelRatio || 1;
+  // Where the canvas would be without the current snap, and the smallest move that puts it on whole pixels.
+  const left = (rect.left - screenSnap.x) * dpr;
+  const top = (rect.top - screenSnap.y) * dpr;
+  const next = { x: (Math.round(left) - left) / dpr, y: (Math.round(top) - top) / dpr };
+  if (Math.abs(next.x - screenSnap.x) < 0.005 && Math.abs(next.y - screenSnap.y) < 0.005) return;
+  screenSnap = next;
+  const bezel = $('bezel');
+  bezel.classList.add('instant');  // a move this small does not animate
+  bezel.style.transform = `${screenSnapTranslate()}${bezelTransform}`;
+  void bezel.offsetWidth;
+  bezel.classList.remove('instant');
 }
 
 /**
