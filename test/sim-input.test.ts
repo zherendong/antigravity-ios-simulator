@@ -649,6 +649,17 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
+  it("reads a foldable's screens before starting its video, so it starts as two streams", async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264&screens=both`);
+    await new Promise((r) => ws.once('open', r));
+    await tick();
+    expect(made.videoStreams.map((v) => v.screen)).toEqual(['cover', 'inner']);
+    ws.close();
+  });
+
   it('starts the input and video helpers again when they stop on their own while a pane is open', async () => {
     const made = setup(true);
     hub = made.hub;

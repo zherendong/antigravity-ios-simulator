@@ -39276,6 +39276,8 @@ var SimulatorWsHub = class {
   logFlush = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
+  /** The simulator whose screens were read before its video started (see ensureFrameStream). */
+  screensRead = null;
   /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
   videoRestart = new RestartBackoff(() => {
     if (this.clients.size === 0) return;
@@ -40164,6 +40166,14 @@ var SimulatorWsHub = class {
       if (this.frameHandle) return;
       this.stopFrameStream();
       this.startImageStream(device.udid);
+      return;
+    }
+    if (this.screensRead !== device.udid && !this.manager.foldState(device.udid)) {
+      this.screensRead = device.udid;
+      const udid = device.udid;
+      void Promise.resolve().then(() => this.manager.refreshFoldScreens(udid)).catch(() => false).then(() => {
+        if (this.manager.getActiveUdid() === udid && this.clients.size > 0) this.ensureFrameStream();
+      });
       return;
     }
     const screens = this.videoScreensFor(device.udid);

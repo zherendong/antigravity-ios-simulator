@@ -235,6 +235,8 @@ export class SimulatorWsHub {
   private logFlush: NodeJS.Timeout | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
+  /** The simulator whose screens were read before its video started (see ensureFrameStream). */
+  private screensRead: string | null = null;
   /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
   private readonly videoRestart = new RestartBackoff(() => {
     if (this.clients.size === 0) return;
@@ -1258,6 +1260,20 @@ export class SimulatorWsHub {
       if (this.frameHandle) return;
       this.stopFrameStream();
       this.startImageStream(device.udid);
+      return;
+    }
+    // Whether it folds decides the streams (one per screen of a foldable). Its screens are read once before its
+    // video starts, so a foldable does not start as one stream of its cover, dark while it is open, then restart as
+    // two. A simulator whose screens cannot be read streams its one screen.
+    if (this.screensRead !== device.udid && !this.manager.foldState(device.udid)) {
+      this.screensRead = device.udid;
+      const udid = device.udid;
+      void Promise.resolve()
+        .then(() => this.manager.refreshFoldScreens(udid))
+        .catch(() => false)
+        .then(() => {
+          if (this.manager.getActiveUdid() === udid && this.clients.size > 0) this.ensureFrameStream();
+        });
       return;
     }
     const screens = this.videoScreensFor(device.udid);
