@@ -869,25 +869,40 @@ let deviceFrameUdid: string | null = null;
 /** The frame around the screen box in CSS pixels, when a device frame is shown. */
 let framePadding: { left: number; top: number; right: number; bottom: number } | null = null;
 
+/** Frame artwork the server had none of (the helpers may not be ready yet, or the model has none): times asked, and when to ask again. */
+const frameMisses = new Map<string, { count: number; retryAt: number }>();
+
 function loadDeviceFrame(dev: DeviceInfo, screen: FoldScreen = 'cover') {
-  if (screen === 'cover') deviceFrameUdid = dev.udid;
   const key = `${dev.deviceTypeIdentifier ?? dev.udid}|${screen}`;
   let pending = deviceFrames.get(key);
   if (!pending) {
+    if (performance.now() < (frameMisses.get(key)?.retryAt ?? 0)) return;
     pending = app
       .callServerTool({ name: 'app_device_frame', arguments: { udid: dev.udid, screen } })
       .then((res: any) => (res?.structuredContent?.frame as DeviceFrame | null) ?? null)
       .catch(() => null);
     deviceFrames.set(key, pending);
   }
+  if (screen === 'cover') deviceFrameUdid = dev.udid;
   void pending.then((frame) => {
     if (!frame) {
-      deviceFrames.delete(key);  // the helpers may not be ready yet: ask again with the next state update
+      // None yet: ask again later, less often each time (2 s, doubling up to a minute), instead of at once.
+      deviceFrames.delete(key);
+      const count = (frameMisses.get(key)?.count ?? 0) + 1;
+      const wait = Math.min(60_000, 2000 * 2 ** (count - 1));
+      frameMisses.set(key, { count, retryAt: performance.now() + wait });
+      window.setTimeout(() => {
+        if (snapshot?.activeUdid === dev.udid) updateScreenBoxSize();
+      }, wait + 50);
       if (screen === 'cover' && deviceFrameUdid === dev.udid) deviceFrameUdid = null;
+    } else {
+      frameMisses.delete(key);
     }
     if (snapshot?.activeUdid !== dev.udid) return;
+    const previous = screen === 'cover' ? deviceFrame : innerFrame;
     if (screen === 'cover') deviceFrame = frame;
     else innerFrame = frame;
+    if (frame === previous) return;  // nothing new to lay out
     updateScreenBoxSize();
     applyZoom();
   });
