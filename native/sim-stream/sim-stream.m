@@ -187,8 +187,10 @@ static BOOL ensureSession(int32_t width, int32_t height, NSString *primaries, NS
   setProperty(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
   setProperty(kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef) @(kbps * 1000));
   setProperty(kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef) @(sessionFps));
-  // Keyframes come on request (a viewer joins or resyncs); this only bounds how long a stream goes without one.
-  setProperty(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef) @(10));
+  // Keyframes come only on request (a viewer joins, or its decoder lost sync). A time limit would make the first frame
+  // after a pause a keyframe, about 12 times the size of the frames around it, just as the user acts again.
+  setProperty(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef) @(0));
+  setProperty(kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef) @(0));
   if (primaries && transfer) {
     setProperty(kVTCompressionPropertyKey_ColorPrimaries, (__bridge CFStringRef)primaries);
     setProperty(kVTCompressionPropertyKey_TransferFunction, (__bridge CFStringRef)transfer);
