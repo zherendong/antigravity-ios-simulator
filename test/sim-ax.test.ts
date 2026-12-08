@@ -328,11 +328,13 @@ describe('BackendManager element tree', () => {
     expect(manager.setFoldHinge(UDID, 130)).toBe(true);
     expect(manager.getActiveDevice()?.fold).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
     expect(manager.setFoldHinge(UDID, 130.4)).toBe(false);
-    // Asleep, neither screen is lit: in between its ends the hinge leaves the screen in use as it was.
+    // Neither screen lit (switching, or asleep): the hinge decides, the inner screen from 90 degrees.
     manager.screens = duoScreens(null);
     expect(await manager.refreshFoldScreens(UDID)).toBe(false);
+    manager.setFoldHinge(UDID, 85);
+    expect(await manager.refreshFoldScreens(UDID)).toBe(true);
+    expect(manager.foldScreen(UDID)).toBe('cover');
     manager.setFoldHinge(UDID, 0);
-    expect(await manager.refreshFoldScreens(UDID)).toBe(true);  // shut while asleep: the cover's turn
     manager.screens = duoScreens('cover');
     expect(await manager.refreshFoldScreens(UDID)).toBe(false);
     expect(manager.getActiveDevice()).toMatchObject({ fold: { position: 'closed', screen: 'cover' }, screenPoints: { width: 466, height: 678, scale: 3 } });

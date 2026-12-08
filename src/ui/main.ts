@@ -1041,11 +1041,16 @@ function setSliderValue(degrees: number) {
 }
 
 /** Folds to `degrees`, drawing the fold right away; the server's report then confirms or corrects it. */
-async function foldTo(degrees: number) {
+/**
+ * Folds to `degrees`. A press of Closed, Half open or Open draws the change of screen right away (`ahead`); a slider
+ * release keeps the screen that is lit until the server reports the other one, so the picture never goes blank
+ * while SpringBoard decides.
+ */
+async function foldTo(degrees: number, ahead = true) {
   const fold = activeFold();
   if (!fold) return;
   // The server sees to it that the inner screen is lit from 100 degrees and the cover up to 80 (see fold() in ws-hub.ts).
-  const expected: FoldScreen = degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : shownScreen;
+  const expected: FoldScreen = !ahead ? shownScreen : degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : shownScreen;
   if (expected !== shownScreen) {
     pendingScreen = { screen: expected, until: performance.now() + PENDING_SCREEN_MS };
     if (expected === 'cover') {
@@ -1091,7 +1096,7 @@ $('hinge-range').addEventListener('input', () => {
 });
 $('hinge-range').addEventListener('change', () => {
   hingeDragging = false;
-  void foldTo(Number($<HTMLInputElement>('hinge-range').value));
+  void foldTo(Number($<HTMLInputElement>('hinge-range').value), false);
 });
 
 /**

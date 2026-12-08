@@ -94,7 +94,7 @@ const KEY_GAP_MS = 8;
 
 /** A fold moves the hinge over this long, then waits up to FOLD_WAIT_MS for the screen it should light. */
 const FOLD_SWEEP_MS = 500;
-const FOLD_WAIT_MS = 2500;
+const FOLD_WAIT_MS = 1500;
 /** Hinge readings trail a move by up to a few seconds; until then the angle asked for stands. */
 const HINGE_SETTLE_MS = 3000;
 /** Which of a foldable's screens is lit is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
