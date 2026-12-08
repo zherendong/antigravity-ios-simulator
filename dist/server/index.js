@@ -39770,12 +39770,14 @@ var SimulatorWsHub = class {
     }
   }
   /**
-   * Tells the panes how the device and the app on screen are turned. While a foldable's inner screen is lit, the
-   * device is drawn the way the system turns that screen (a quarter on the iPhone Duo, so it is landscape with the
-   * hinge upright); it reports no device orientation of its own.
+   * Tells the panes how the device and the app on screen are turned. A foldable is held by its lit screen: the inner
+   * screen the way the system turns it (a quarter on the iPhone Duo, so it is landscape with the hinge upright), the
+   * cover upright unless the device was turned. It reports no device orientation of its own, and while the hinge
+   * moves the app's orientation passes through the other screen's, so neither stands in for it.
    */
   reportOrientation(udid, device, screen) {
-    const held = this.manager.foldScreen(udid) === "inner" ? this.manager.innerScreenTurn(udid) ?? screen : device;
+    const fold = this.manager.foldState(udid);
+    const held = !fold ? device : fold.screen === "inner" ? this.manager.innerScreenTurn(udid) ?? 4 : device ?? 1;
     this.lastOrientation = { udid, device: held, screen };
     this.broadcastJson({ type: "orientation", ...this.lastOrientation });
   }
@@ -39804,10 +39806,10 @@ var SimulatorWsHub = class {
       this.watchScreens(udid, 2e3);
       return this.manager.foldState(udid);
     }
-    const wanted = target >= 120 ? "inner" : target <= 10 ? "cover" : null;
+    const wanted = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
     await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS);
-    if (wanted === "inner" && this.manager.foldScreen(udid) !== "inner" && this.simInput === session) {
-      move(Math.max(0, target - 90), 250);
+    if (wanted && this.manager.foldScreen(udid) !== wanted && this.simInput === session) {
+      move(wanted === "inner" ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);
       await sleep(400);
       move(target, 350);
       await this.waitForScreen(udid, wanted, FOLD_WAIT_MS);

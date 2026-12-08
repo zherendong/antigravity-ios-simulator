@@ -90,12 +90,12 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
   } = {};
-  // A stand-in for SpringBoard: it lights the inner screen once the hinge opens past 120 degrees (unless told to
-  // ignore that many opens) and the cover once it nearly closes. The manager learns it through refreshFoldScreens.
+  // A stand-in for SpringBoard: it lights the inner screen once the hinge opens to 100 degrees and the cover once it
+  // closes to 80 (unless told to ignore that many moves). The manager learns it through refreshFoldScreens.
   let lit: 'cover' | 'inner' = 'cover';
   let known: 'cover' | 'inner' | null = null;
   let foldHinge = 0;
-  const springBoard = { opensIgnored: 0 };
+  const springBoard = { opensIgnored: 0, closesIgnored: 0 };
   let screenInUse = 'cover';
   const session = {
     udid: UDID,
@@ -122,11 +122,12 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       setTimeout(() => {
         session.hinge = degrees;
         callbacks.onHinge?.(degrees);
-        if (degrees >= 120 && lit === 'cover') {
+        if (degrees >= 100 && lit === 'cover') {
           if (springBoard.opensIgnored > 0) springBoard.opensIgnored--;
           else lit = 'inner';
-        } else if (degrees <= 10) {
-          lit = 'cover';
+        } else if (degrees <= 80 && lit === 'inner') {
+          if (springBoard.closesIgnored > 0) springBoard.closesIgnored--;
+          else lit = 'cover';
         }
       }, 10);
     },
@@ -388,6 +389,34 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(await hub.fold(UDID, 130)).toMatchObject({ screen: 'inner' });
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 130 500', 'hinge 40 250', 'hinge 130 350']);
   }, 10_000);
+
+  it('closes again when SpringBoard keeps the inner screen lit after a close', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    await hub.fold(UDID, 180);
+    made.springBoard.closesIgnored = 1;
+    expect(await hub.fold(UDID, 60)).toMatchObject({ position: 'half_open', screen: 'cover' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 150 250', 'hinge 60 350']);
+  }, 10_000);
+
+  it('holds a closed foldable upright while the hinge moves the app through the inner screen\'s orientation', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    const seen: any[] = [];
+    ws.on('message', (data) => {
+      const m = JSON.parse(String(data));
+      if (m.type === 'orientation') seen.push([m.device, m.screen]);
+    });
+    made.session.foldReady = true;
+    await hub.fold(UDID, 0);
+    made.report(null as any, 4);  // no device orientation; the app passes through the inner screen's
+    await tick();
+    expect(seen.at(-1)).toEqual([1, 4]);
+    ws.close();
+  });
 
   it('names fold positions by the hinge angle', () => {
     expect([0, 2, 3, 130, 177, 178, 180].map(foldPositionAt)).toEqual(['closed', 'closed', 'half_open', 'half_open', 'half_open', 'open', 'open']);

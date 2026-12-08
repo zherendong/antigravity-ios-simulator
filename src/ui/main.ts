@@ -126,6 +126,8 @@ function deviceOrientationNow(): UIKitOrientation {
   if (pendingScreen) return shownScreen === 'inner' ? 4 : 1;
   if (requestedDevice && performance.now() < requestedDevice.until) return requestedDevice.orientation;
   if (reportedDevice) return reportedDevice;
+  // A foldable reports no device orientation, and the app's passes through the other screen's while the hinge moves.
+  if (activeFold()) return shownScreen === 'inner' ? 4 : 1;
   const screen = screenOrientation();
   if (lastRequestedDevice && isLandscape(lastRequestedDevice) === isLandscape(screen)) return lastRequestedDevice;
   return screen;
@@ -888,6 +890,7 @@ const FOLD_DRAW_MS = 450;
 const PENDING_SCREEN_MS = 6000;
 /** Below this angle a half-open foldable is drawn nearly closed when its inner screen first appears. */
 const UNFOLD_FROM = 40;
+const HALF_OPEN_DEGREES = 130;
 
 const FOLD_BUTTONS = [
   ['pill-fold-closed', 'closed'],
@@ -923,7 +926,7 @@ function syncFold() {
   if (!pendingScreen && fold.screen === 'cover' && shownScreen === 'inner') {
     // Closed from elsewhere (the agent, another tool): fold the inner screen shut, then show the cover.
     pendingScreen = { screen: 'cover', until: performance.now() + PENDING_SCREEN_MS };
-    animateHinge(UNFOLD_FROM, () => {
+    animateHinge(Math.min(shownHinge, UNFOLD_FROM), () => {
       setShownScreen('cover');
       pendingScreen = null;
     }, FOLD_DRAW_MS * 0.6);
@@ -1041,13 +1044,13 @@ function setSliderValue(degrees: number) {
 async function foldTo(degrees: number) {
   const fold = activeFold();
   if (!fold) return;
-  // SpringBoard lights the inner screen once the hinge opens past about 120 degrees, the cover once it nearly closes.
-  const expected: FoldScreen = degrees >= 120 ? 'inner' : degrees <= 10 ? 'cover' : shownScreen;
+  // The server sees to it that the inner screen is lit from 100 degrees and the cover up to 80 (see fold() in ws-hub.ts).
+  const expected: FoldScreen = degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : shownScreen;
   if (expected !== shownScreen) {
     pendingScreen = { screen: expected, until: performance.now() + PENDING_SCREEN_MS };
     if (expected === 'cover') {
       // Fold the inner screen nearly shut first, then show the cover.
-      animateHinge(UNFOLD_FROM, () => setShownScreen('cover'), FOLD_DRAW_MS * 0.6);
+      animateHinge(Math.min(shownHinge, UNFOLD_FROM), () => setShownScreen('cover'), FOLD_DRAW_MS * 0.6);
     } else {
       setShownScreen('inner');
       animateHinge(degrees);
@@ -1065,8 +1068,9 @@ async function foldTo(degrees: number) {
 function foldDevice(position: FoldPosition) {
   const fold = activeFold();
   if (!fold) return;
-  const degrees = position === 'closed' ? 0 : position === 'open' ? 180 : Number($<HTMLInputElement>('hinge-range').value) || 130;
-  if (fold.position === position && Math.abs(fold.hinge - degrees) < 1) return;
+  // Half open starts at 130 degrees, where the inner screen is lit; the slider moves it from there.
+  if (fold.position === position) return;
+  const degrees = position === 'closed' ? 0 : position === 'open' ? 180 : HALF_OPEN_DEGREES;
   if (position === 'half_open') {
     setSliderValue(degrees);
     $('hinge-slider').classList.add('visible');
