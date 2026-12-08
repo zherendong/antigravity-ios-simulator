@@ -35479,9 +35479,9 @@ var BackendManager = class {
   }
   /**
    * Reads which of a foldable's screens is lit and records it; resolves to true when the screen in use changed.
-   * The lit screen is in use. With neither lit (SpringBoard darkens one screen a moment before it lights the other,
-   * or the device sleeps) the hinge decides: the inner screen from 90 degrees. With both lit the screen in use stays
-   * as it was. Other devices (one screen) change nothing.
+   * The lit screen is in use. While SpringBoard switches, both screens read as lit for a second or two before the
+   * old one goes dark; then, and with neither lit (asleep), the hinge decides: the inner screen from 90 degrees.
+   * Other devices (one screen) change nothing.
    */
   async refreshFoldScreens(udid) {
     const screens = await this.readScreens(udid);
@@ -35490,7 +35490,7 @@ var BackendManager = class {
     if (!cover || !inner) return false;
     const before = this.foldScreens.get(udid)?.lit;
     const hinge = this.foldHinges.get(udid);
-    const lit = cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : !cover.lit && hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
+    const lit = cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
     this.foldScreens.set(udid, { cover, inner, lit });
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) {
