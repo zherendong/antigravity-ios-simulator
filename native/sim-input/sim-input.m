@@ -111,6 +111,7 @@ static NSString *innerDisplay;
 static uint64_t customService;
 static double hingeAngle = 0;     // degrees; read from CoreMotion when its hinge service appears
 static double sentHinge = -1;     // the last angle this helper sent, where its next move starts (-1 before any)
+static volatile double lastHingeStepAt;  // system uptime of this helper's last hinge step
 static volatile int hingeMove;    // bumped by each hinge command, so a newer one stops an older sweep
 static dispatch_queue_t hingeQueue;
 static BOOL hingeKnown;
@@ -234,6 +235,13 @@ static void useScreen(BOOL inner) {
 
 static void hingeMoved(double degrees) {
   hingeAngle = degrees;
+  // Readings that still disagree with the angle this helper last sent, seconds after its last step (readings trail a
+  // move by up to a few), mean something else moved the hinge (Simulator's own control, another tool): the next move
+  // starts where the hinge is, instead of jumping back to where this helper left it first, which SpringBoard may
+  // take for a fold.
+  if (sentHinge >= 0 && fabs(degrees - sentHinge) >= 3 && NSProcessInfo.processInfo.systemUptime - lastHingeStepAt > 3) {
+    sentHinge = -1;
+  }
   if (fabs(degrees - reportedHinge) >= 1 || ((degrees == 0 || degrees == 180) && degrees != reportedHinge)) {
     reportedHinge = degrees;
     printf("hinge %.0f\n", degrees);
@@ -265,6 +273,7 @@ static void sendHinge(double target, double ms) {
       });
       CFRelease(data);
       sentHinge = value;
+      lastHingeStepAt = NSProcessInfo.processInfo.systemUptime;
       if (i < steps) usleep(15000);
     }
   });
