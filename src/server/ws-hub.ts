@@ -153,7 +153,7 @@ export class SimulatorWsHub {
   private screenFastUntil = 0;
   private screenCheck: Promise<void> | null = null;
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
-  private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null } | null = null;
+  private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null; fold?: FoldScreen } | null = null;
   /** While panes are connected, the active device's state is re-read so outside changes (shut down in
    * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
   private deviceWatch: NodeJS.Timeout | null = null;
@@ -878,7 +878,8 @@ export class SimulatorWsHub {
   private reportOrientation(udid: string, device: UIKitOrientation | null, screen: UIKitOrientation | null): void {
     const fold = this.manager.foldState(udid);
     const held = !fold ? device : fold.screen === 'inner' ? (this.manager.innerScreenTurn(udid) ?? 4) : (device ?? 1);
-    this.lastOrientation = { udid, device: held, screen };
+    // A foldable's report names the screen it describes: the pane may still be drawing the other one.
+    this.lastOrientation = { udid, device: held, screen, ...(fold ? { fold: fold.screen } : {}) };
     this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
   }
 

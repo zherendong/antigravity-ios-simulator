@@ -65,6 +65,8 @@ let lastFrame: { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHe
 /** Device and app orientations the in-simulator helper reported over the WebSocket (UIKit numbering). */
 let reportedDevice: UIKitOrientation | null = null;
 let reportedScreen: UIKitOrientation | null = null;
+/** For a foldable, the screen the last report describes (the server reports the device held by its lit screen). */
+let reportedFoldScreen: FoldScreen | null = null;
 /** Where a rotate press is turning the device, shown at once and kept until the helper confirms it. */
 let requestedDevice: { orientation: UIKitOrientation; until: number } | null = null;
 /** The last orientation a press asked for, used without the helper when it agrees with the screen. */
@@ -121,13 +123,14 @@ function screenOrientation(): UIKitOrientation {
 
 /** The orientation to draw the device in. */
 function deviceOrientationNow(): UIKitOrientation {
-  // A foldable the pane is switching screens on: held as the screen it draws now (the inner screen turned a
-  // quarter, the cover upright), so the device never turns while it folds.
-  if (pendingScreen) return shownScreen === 'inner' ? 4 : 1;
   if (requestedDevice && performance.now() < requestedDevice.until) return requestedDevice.orientation;
+  if (activeFold()) {
+    // A foldable is held by the screen drawn, so it never turns while it folds: a report counts only when it
+    // describes that screen; otherwise the inner screen turned a quarter, the cover upright.
+    if (reportedDevice && reportedFoldScreen === shownScreen && !pendingScreen) return reportedDevice;
+    return shownScreen === 'inner' ? 4 : 1;
+  }
   if (reportedDevice) return reportedDevice;
-  // A foldable reports no device orientation, and the app's passes through the other screen's while the hinge moves.
-  if (activeFold()) return shownScreen === 'inner' ? 4 : 1;
   const screen = screenOrientation();
   if (lastRequestedDevice && isLandscape(lastRequestedDevice) === isLandscape(screen)) return lastRequestedDevice;
   return screen;
@@ -160,10 +163,11 @@ function rotateDevice(direction: 'left' | 'right') {
 }
 
 /** Handles the helper's orientation report for the active simulator. */
-function applyOrientationReport(device: unknown, screen: unknown) {
+function applyOrientationReport(device: unknown, screen: unknown, fold: unknown) {
   const prevScreen = screenOrientation();
   reportedDevice = isUIKitOrientation(device) ? device : null;
   reportedScreen = isUIKitOrientation(screen) ? screen : null;
+  reportedFoldScreen = fold === 'cover' || fold === 'inner' ? fold : null;
   if (requestedDevice && reportedDevice === requestedDevice.orientation) requestedDevice = null;
   if (screenOrientation() !== prevScreen) onScreenOrientationChanged();
   updateDeviceRotation();
@@ -492,9 +496,9 @@ function startTransport() {
           } else if (msg.type === 'state_changed') {
             void refreshState(false);
           } else if (msg.type === 'orientation' && msg.udid === snapshot?.activeUdid) {
-            applyOrientationReport(msg.device, msg.screen);
+            applyOrientationReport(msg.device, msg.screen, msg.fold);
           } else if (msg.type === 'hinge' && msg.udid === snapshot?.activeUdid && typeof msg.degrees === 'number') {
-            if (!hingeDragging && !pendingScreen) animateHinge(msg.degrees);  // the pane's own switch draws its fold
+            if (!paneFolding()) animateHinge(msg.degrees);  // the pane's own fold draws itself
           } else if (msg.type === 'video_config' && msg.udid && msg.codec && msg.description) {
             configureVideo(wsGen, msg);
           }
@@ -710,6 +714,7 @@ function applySnapshot(next: PrivateAppSnapshot) {
     displayedFrameSize = null;
     reportedDevice = null;
     reportedScreen = null;
+    reportedFoldScreen = null;
     requestedDevice = null;
     lastRequestedDevice = null;
     clearLastFrame();
@@ -883,6 +888,21 @@ let shownHinge = 180;
 let hingeAnimation: { from: number; to: number; start: number; ms: number; then?: () => void } | null = null;
 let hingeFrame: number | null = null;
 let hingeDragging = false;
+/** The pane's own fold request, and until when it stands over the hinge angles the server reports (which may predate it). */
+let ownFoldDegrees = 180;
+let ownFoldUntil = 0;
+
+/** The pane is folding the device itself: dragging the slider, switching screens, or waiting for its request. */
+function paneFolding(): boolean {
+  return hingeDragging || Boolean(pendingScreen) || performance.now() < ownFoldUntil;
+}
+
+/** The hinge angle to draw toward: the slider while it is dragged, the pane's own request while it stands, else the server's. */
+function targetHinge(): number {
+  if (hingeDragging) return Number($<HTMLInputElement>('hinge-range').value);
+  if (performance.now() < ownFoldUntil) return ownFoldDegrees;
+  return activeFold()?.hinge ?? 180;
+}
 let lastHingeSent = 0;
 /** How long the pane's own drawing of a fold takes; the hinge itself moves in about half a second. */
 const FOLD_DRAW_MS = 450;
@@ -933,7 +953,7 @@ function syncFold() {
   } else if (!pendingScreen) {
     setShownScreen(fold.screen);
   }
-  if (!hingeDragging && !hingeAnimation && !pendingScreen) animateHinge(fold.hinge);
+  if (!paneFolding() && !hingeAnimation) animateHinge(fold.hinge);
   updateFoldControls();
 }
 
@@ -955,6 +975,7 @@ function setShownScreen(screen: FoldScreen) {
   updateDeviceRotation();
   applyZoom();
   updateFoldView();
+  if (screen === 'inner') animateHinge(targetHinge());  // unfold from nearly shut
 }
 
 /** Moves the drawn hinge to `to` degrees (easing out), then runs `then`. */
@@ -995,7 +1016,7 @@ function stepHinge(now: number) {
   hingeAnimation = null;
   anim.then?.();
   const fold = activeFold();
-  if (fold && !hingeDragging && !pendingScreen && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
+  if (fold && !paneFolding() && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
 }
 
 function updateFoldView() {
@@ -1031,7 +1052,7 @@ function updateFoldControls() {
   }
   const halfOpen = fold?.position === 'half_open';
   $('hinge-slider').classList.toggle('visible', halfOpen);
-  if (halfOpen && !hingeDragging) setSliderValue(fold.hinge);
+  if (halfOpen && !paneFolding()) setSliderValue(fold.hinge);
 }
 
 function setSliderValue(degrees: number) {
@@ -1049,6 +1070,9 @@ function setSliderValue(degrees: number) {
 async function foldTo(degrees: number, ahead = true) {
   const fold = activeFold();
   if (!fold) return;
+  // From here until the server has answered (and a moment after), this request is what the pane draws toward.
+  ownFoldDegrees = degrees;
+  ownFoldUntil = Infinity;
   // The server sees to it that the inner screen is lit from 100 degrees and the cover up to 80 (see fold() in ws-hub.ts).
   const expected: FoldScreen = !ahead ? shownScreen : degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : shownScreen;
   if (expected !== shownScreen) {
@@ -1065,6 +1089,7 @@ async function foldTo(degrees: number, ahead = true) {
   }
   lastHingeSent = performance.now();
   await runControl('fold', { angle: degrees });
+  ownFoldUntil = performance.now() + 1500;  // reports already on their way may still carry the old angle
   // The server has waited for the screen to light: what it reports now stands.
   if (pendingScreen && !hingeAnimation) pendingScreen = null;
   void refreshState(false).catch(() => {});

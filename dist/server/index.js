@@ -39786,7 +39786,7 @@ var SimulatorWsHub = class {
   reportOrientation(udid, device, screen) {
     const fold = this.manager.foldState(udid);
     const held = !fold ? device : fold.screen === "inner" ? this.manager.innerScreenTurn(udid) ?? 4 : device ?? 1;
-    this.lastOrientation = { udid, device: held, screen };
+    this.lastOrientation = { udid, device: held, screen, ...fold ? { fold: fold.screen } : {} };
     this.broadcastJson({ type: "orientation", ...this.lastOrientation });
   }
   /** Restarts only the video (a foldable switched displays), keeping the input helper and its session. */

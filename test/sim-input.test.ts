@@ -408,15 +408,20 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     await hub.start();
     const ws = await connect(hub);
     const seen: any[] = [];
+    let lastFold: unknown;
     ws.on('message', (data) => {
       const m = JSON.parse(String(data));
-      if (m.type === 'orientation') seen.push([m.device, m.screen]);
+      if (m.type === 'orientation') {
+        seen.push([m.device, m.screen]);
+        lastFold = m.fold;
+      }
     });
     made.session.foldReady = true;
     await hub.fold(UDID, 0);
     made.report(null as any, 4);  // no device orientation; the app passes through the inner screen's
     await tick();
     expect(seen.at(-1)).toEqual([1, 4]);
+    expect(lastFold).toBe('cover');  // the report names the screen it describes
     ws.close();
   });
 
