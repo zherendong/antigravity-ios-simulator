@@ -27,6 +27,7 @@ const prefs = store.loadPrefs();
 const manager = new BackendManager(process.env.SIM_MOCK === '1' || Boolean(prefs.demoMode));
 manager.setPreferredUdid(prefs.lastUdid);
 const hub = new SimulatorWsHub(manager);
+hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path.join(store.dataDir, 'frames'));
 

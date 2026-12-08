@@ -158,6 +158,8 @@ interface LogRings {
 }
 const APP_RING = 500;
 const ALL_RING = 1000;
+/** A ring holds up to this many lines past its size before the oldest are dropped. */
+const RING_SLACK = 200;
 
 function recentFrom(rings: LogRings, includeSystem: boolean): LogEntry[] {
   if (!includeSystem) return rings.app;
@@ -191,6 +193,8 @@ export class SimctlBackend implements SimulatorBackend {
   private readonly logsByUdid = new Map<string, LogRings>();
   private readonly liveLogStreamCounts = new Map<string, number>();
   private readonly liveLogStartedAt = new Map<string, number>();
+  /** Whether a simulator's running log stream takes iOS system processes too (else installed apps only). */
+  private readonly liveLogIncludesSystem = new Map<string, boolean>();
   private readonly activeStreams = new Set<() => void>();
   private readonly appearances = new Map<string, Appearance>();
   private shotSeq = 0;
@@ -397,19 +401,22 @@ export class SimctlBackend implements SimulatorBackend {
 
   async getRecentLogs(
     udid: string,
-    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean } = {},
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean; preferLive?: boolean } = {},
   ): Promise<LogEntry[]> {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
     const includeSystem = options.includeSystem === true;
 
+    // The running stream answers when it takes the processes asked for and has run for the default window (or the
+    // caller prefers what it holds); otherwise the log is read afresh.
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
+    const liveHasScope = !includeSystem || this.liveLogIncludesSystem.get(udid) === true;
     const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
-    const liveCoversDefaultWindow = hasLiveStream && startedAt > 0 && Date.now() - startedAt >= 60_000;
+    const liveCoversDefaultWindow = startedAt > 0 && Date.now() - startedAt >= 60_000;
     let entries: LogEntry[];
 
     const rings = this.logsByUdid.get(udid);
-    if (liveCoversDefaultWindow && options.sinceSeconds === undefined && rings) {
+    if (hasLiveStream && liveHasScope && (liveCoversDefaultWindow || options.preferLive) && options.sinceSeconds === undefined && rings) {
       entries = recentFrom(rings, includeSystem);
     } else {
       // Query fresh logs on demand when disconnected, newly reconnected, or explicit lookback requested
@@ -434,8 +441,12 @@ export class SimctlBackend implements SimulatorBackend {
     return entries.slice(-limit);
   }
 
-  startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle {
-    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'stream', '--style', 'ndjson'], {
+  startLogStream(udid: string, onEntry: (entry: LogEntry) => void, options: { includeSystem?: boolean } = {}): LogStreamHandle {
+    const includeSystem = options.includeSystem === true;
+    // System processes write thousands of lines a second while the device folds or launches apps; without them the
+    // stream filters in the simulator, so those lines are never read here.
+    const appsOnly = includeSystem ? [] : ['--predicate', `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
+    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'stream', '--style', 'ndjson', ...appsOnly], {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let pending = '';
@@ -445,6 +456,7 @@ export class SimctlBackend implements SimulatorBackend {
       // Reset stale pre-disconnect ring and record fresh coverage start time
       this.logsByUdid.set(udid, { app: [], all: [] });
       this.liveLogStartedAt.set(udid, Date.now());
+      this.liveLogIncludesSystem.set(udid, includeSystem);
     }
     const rings = this.logsByUdid.get(udid)!;
     this.liveLogStreamCounts.set(udid, prevCount + 1);
@@ -456,6 +468,7 @@ export class SimctlBackend implements SimulatorBackend {
       if (next === 0) {
         this.liveLogStreamCounts.delete(udid);
         this.liveLogStartedAt.delete(udid);
+        this.liveLogIncludesSystem.delete(udid);
       } else {
         this.liveLogStreamCounts.set(udid, next);
       }
@@ -472,11 +485,12 @@ export class SimctlBackend implements SimulatorBackend {
       for (const line of lines) {
         const entry = parseLogJsonLine(line);
         if (!entry) continue;
+        // Trimmed a batch at a time: dropping the oldest line for each new one moves the whole ring every line.
         rings.all.push(entry);
-        if (rings.all.length > ALL_RING) rings.all.splice(0, rings.all.length - ALL_RING);
+        if (rings.all.length > ALL_RING + RING_SLACK) rings.all.splice(0, rings.all.length - ALL_RING);
         if (entry.source === 'app') {
           rings.app.push(entry);
-          if (rings.app.length > APP_RING) rings.app.splice(0, rings.app.length - APP_RING);
+          if (rings.app.length > APP_RING + RING_SLACK) rings.app.splice(0, rings.app.length - APP_RING);
         }
         onEntry(entry);
       }

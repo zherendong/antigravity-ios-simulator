@@ -20,6 +20,9 @@ const MIME_TAG: Record<FramePayload['mimeType'], number> = {
 const VIDEO_TAG = 4;
 const VIDEO_KEY_FLAG = 1;
 const VIDEO_SCREEN_FLAG: Record<FoldScreen, number> = { cover: 2, inner: 4 };
+/** Log lines go to the panes together this often, at most this many at a time (a pane keeps 1000). */
+const LOG_BATCH_MS = 150;
+const MAX_LOG_BATCH = 1000;
 /** A viewer with more than this still buffered is skipped (and resynced on a later keyframe). */
 const MAX_BUFFERED_BYTES = 512 * 1024;
 
@@ -45,6 +48,8 @@ interface ClientState {
   bothScreens: boolean;
   /** The video streams this viewer has had a keyframe of; frames of the others are withheld until their next one. */
   keyed: Set<VideoKey>;
+  /** The pane takes log lines in batches (declared with ?logs=batched); otherwise one message a line. */
+  logBatches: boolean;
   /** The finger this pane currently has down on the simulator, if any. */
   touch: TouchGesture | null;
 }
@@ -176,6 +181,11 @@ export class SimulatorWsHub {
    * has settled, so only a stream already running shows a screen lighting up during a fold.
    */
   private readonly videos = new Map<VideoKey, VideoStream>();
+  /** Whether the panes' log follows iOS system processes too (see setLogScope). */
+  private logsIncludeSystem = false;
+  /** Log lines waiting to go to the panes (see queueLog). */
+  private pendingLogs: { udid: string; entries: LogEntry[] } | null = null;
+  private logFlush: NodeJS.Timeout | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -238,7 +248,11 @@ export class SimulatorWsHub {
 
     this.wss.on('connection', (ws, req) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
-      this.handleConnection(ws, url.searchParams.get('video') === 'h264', url.searchParams.get('screens') === 'both');
+      this.handleConnection(ws, {
+        h264: url.searchParams.get('video') === 'h264',
+        bothScreens: url.searchParams.get('screens') === 'both',
+        logBatches: url.searchParams.get('logs') === 'batched',
+      });
     });
   }
 
@@ -286,10 +300,7 @@ export class SimulatorWsHub {
     if (this.clients.size > 0) {
       this.ensureFrameStream();
       this.ensureSimInput();
-      const logUdid = this.manager.getActiveUdid();
-      if (logUdid) {
-        this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
-      }
+      this.ensureLogStream();
     }
   }
 
@@ -302,14 +313,55 @@ export class SimulatorWsHub {
     }
   }
 
-  broadcastLog(udid: string, entry: LogEntry): void {
-    this.broadcastJson({ type: 'log', udid, entry });
+  /**
+   * Whether the panes' log follows iOS system processes too (the pane's "All processes"), not only installed apps.
+   * System processes write thousands of lines a second while the device folds, so they are read only when shown.
+   */
+  setLogScope(includeSystem: boolean): void {
+    if (this.logsIncludeSystem === includeSystem) return;
+    this.logsIncludeSystem = includeSystem;
+    if (this.clients.size > 0) this.ensureLogStream();
   }
 
-  private handleConnection(ws: WebSocket, h264: boolean, bothScreens: boolean): void {
+  /** Follows the active simulator's log for the panes (a stream already following it with this scope keeps running). */
+  private ensureLogStream(): void {
+    const udid = this.manager.getActiveUdid();
+    if (udid) this.manager.ensureLogStream((entry) => this.queueLog(udid, entry), this.logsIncludeSystem);
+  }
+
+  /** A log line for the panes: lines go out together every LOG_BATCH_MS, at most a pane's worth at a time. */
+  private queueLog(udid: string, entry: LogEntry): void {
+    if (this.pendingLogs && this.pendingLogs.udid !== udid) this.flushLogs();
+    const batch = (this.pendingLogs ??= { udid, entries: [] });
+    batch.entries.push(entry);
+    if (batch.entries.length > MAX_LOG_BATCH) batch.entries.splice(0, batch.entries.length - MAX_LOG_BATCH);
+    this.logFlush ??= setTimeout(() => this.flushLogs(), LOG_BATCH_MS);
+  }
+
+  private flushLogs(): void {
+    if (this.logFlush) clearTimeout(this.logFlush);
+    this.logFlush = null;
+    const batch = this.pendingLogs;
+    this.pendingLogs = null;
+    if (!batch) return;
+    const together = JSON.stringify({ type: 'logs', udid: batch.udid, entries: batch.entries });
+    let oneByOne: string[] | null = null;
+    for (const [ws, state] of this.clientState) {
+      if (ws.readyState !== 1) continue;
+      if (state.logBatches) {
+        ws.send(together);
+        continue;
+      }
+      oneByOne ??= batch.entries.map((entry) => JSON.stringify({ type: 'log', udid: batch.udid, entry }));
+      for (const text of oneByOne) ws.send(text);
+    }
+  }
+
+  private handleConnection(ws: WebSocket, declared: { h264: boolean; bothScreens: boolean; logBatches: boolean }): void {
     this.clients.add(ws);
     this.startDeviceWatch();
-    const state: ClientState = { h264, bothScreens, keyed: new Set(), touch: null };
+    const { h264 } = declared;
+    const state: ClientState = { ...declared, keyed: new Set(), touch: null };
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -334,10 +386,7 @@ export class SimulatorWsHub {
     }
     this.ensureFrameStream();
     this.ensureSimInput();
-    const logUdid = this.manager.getActiveUdid();
-    if (logUdid) {
-      this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
-    }
+    this.ensureLogStream();
 
     ws.on('message', async (raw, isBinary) => {
       if (isBinary) return;
@@ -1221,6 +1270,9 @@ export class SimulatorWsHub {
     this.stopDeviceWatch();
     this.stopFrameStream();
     this.stopSimInput();
+    if (this.logFlush) clearTimeout(this.logFlush);
+    this.logFlush = null;
+    this.pendingLogs = null;
     for (const ws of this.clients) {
       try { ws.close(); } catch {}
     }

@@ -34078,6 +34078,7 @@ function parseLogJsonLine(line) {
 }
 var APP_RING = 500;
 var ALL_RING = 1e3;
+var RING_SLACK = 200;
 function recentFrom(rings, includeSystem) {
   if (!includeSystem) return rings.app;
   const inAll = new Set(rings.all);
@@ -34103,6 +34104,8 @@ var SimctlBackend = class {
   logsByUdid = /* @__PURE__ */ new Map();
   liveLogStreamCounts = /* @__PURE__ */ new Map();
   liveLogStartedAt = /* @__PURE__ */ new Map();
+  /** Whether a simulator's running log stream takes iOS system processes too (else installed apps only). */
+  liveLogIncludesSystem = /* @__PURE__ */ new Map();
   activeStreams = /* @__PURE__ */ new Set();
   appearances = /* @__PURE__ */ new Map();
   shotSeq = 0;
@@ -34276,11 +34279,12 @@ var SimctlBackend = class {
     if (limit <= 0) return [];
     const includeSystem = options.includeSystem === true;
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
+    const liveHasScope = !includeSystem || this.liveLogIncludesSystem.get(udid) === true;
     const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
-    const liveCoversDefaultWindow = hasLiveStream && startedAt > 0 && Date.now() - startedAt >= 6e4;
+    const liveCoversDefaultWindow = startedAt > 0 && Date.now() - startedAt >= 6e4;
     let entries;
     const rings = this.logsByUdid.get(udid);
-    if (liveCoversDefaultWindow && options.sinceSeconds === void 0 && rings) {
+    if (hasLiveStream && liveHasScope && (liveCoversDefaultWindow || options.preferLive) && options.sinceSeconds === void 0 && rings) {
       entries = recentFrom(rings, includeSystem);
     } else {
       const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
@@ -34299,8 +34303,10 @@ var SimctlBackend = class {
     }
     return entries.slice(-limit);
   }
-  startLogStream(udid, onEntry) {
-    const child = spawn5("xcrun", ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson"], {
+  startLogStream(udid, onEntry, options = {}) {
+    const includeSystem = options.includeSystem === true;
+    const appsOnly = includeSystem ? [] : ["--predicate", `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
+    const child = spawn5("xcrun", ["simctl", "spawn", udid, "log", "stream", "--style", "ndjson", ...appsOnly], {
       stdio: ["ignore", "pipe", "ignore"]
     });
     let pending = "";
@@ -34309,6 +34315,7 @@ var SimctlBackend = class {
     if (prevCount === 0) {
       this.logsByUdid.set(udid, { app: [], all: [] });
       this.liveLogStartedAt.set(udid, Date.now());
+      this.liveLogIncludesSystem.set(udid, includeSystem);
     }
     const rings = this.logsByUdid.get(udid);
     this.liveLogStreamCounts.set(udid, prevCount + 1);
@@ -34319,6 +34326,7 @@ var SimctlBackend = class {
       if (next === 0) {
         this.liveLogStreamCounts.delete(udid);
         this.liveLogStartedAt.delete(udid);
+        this.liveLogIncludesSystem.delete(udid);
       } else {
         this.liveLogStreamCounts.set(udid, next);
       }
@@ -34334,10 +34342,10 @@ var SimctlBackend = class {
         const entry = parseLogJsonLine(line);
         if (!entry) continue;
         rings.all.push(entry);
-        if (rings.all.length > ALL_RING) rings.all.splice(0, rings.all.length - ALL_RING);
+        if (rings.all.length > ALL_RING + RING_SLACK) rings.all.splice(0, rings.all.length - ALL_RING);
         if (entry.source === "app") {
           rings.app.push(entry);
-          if (rings.app.length > APP_RING) rings.app.splice(0, rings.app.length - APP_RING);
+          if (rings.app.length > APP_RING + RING_SLACK) rings.app.splice(0, rings.app.length - APP_RING);
         }
         onEntry(entry);
       }
@@ -35255,11 +35263,12 @@ var MockBackend = class {
     }
     return entries.slice(-limit);
   }
-  startLogStream(_udid, onEntry) {
-    this.logListeners.add(onEntry);
+  startLogStream(_udid, onEntry, options = {}) {
+    const listener = options.includeSystem ? onEntry : (entry) => void (entry.source === "app" && onEntry(entry));
+    this.logListeners.add(listener);
     return {
       stop: () => {
-        this.logListeners.delete(onEntry);
+        this.logListeners.delete(listener);
       }
     };
   }
@@ -35280,7 +35289,9 @@ var BackendManager = class {
   activeUdid = null;
   preferredUdid = null;
   devicesCache = [];
-  logHandle = null;
+  /** The running log stream: its simulator and whether it takes system processes. */
+  logStream = null;
+  logListener = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
   /** A foldable's screens as last read, the screen in use, and when that read started. */
   foldScreens = /* @__PURE__ */ new Map();
@@ -35713,16 +35724,23 @@ var BackendManager = class {
       this.activeUdid = udid;
     }
   }
-  ensureLogStream(onEntry) {
+  /**
+   * Follows the active simulator's log, sending each line to `onEntry`; with `includeSystem`, iOS system processes'
+   * lines too. A stream already following that simulator with that scope keeps running, so the lines it holds stay.
+   */
+  ensureLogStream(onEntry, includeSystem = false) {
     if (!this.activeUdid) return;
+    this.logListener = onEntry;
+    const running = this.logStream;
+    if (running && running.udid === this.activeUdid && running.includeSystem === includeSystem) return;
     this.stopLogStream();
-    this.logHandle = this.activeBackend.startLogStream(this.activeUdid, onEntry);
+    const handle = this.activeBackend.startLogStream(this.activeUdid, (entry) => this.logListener?.(entry), { includeSystem });
+    this.logStream = { udid: this.activeUdid, includeSystem, handle };
   }
   stopLogStream() {
-    if (this.logHandle) {
-      this.logHandle.stop();
-      this.logHandle = null;
-    }
+    const running = this.logStream;
+    this.logStream = null;
+    running?.handle.stop();
   }
   startFrameStream(onFrame, onError) {
     if (!this.activeUdid) return null;
@@ -38394,7 +38412,7 @@ var APP_ONLY_TOOLS = [
     description: "Returns recent simulator console logs tagged with their source UDID.",
     inputSchema: {
       type: "object",
-      properties: { processFilter: { type: "string" }, limit: { type: "number" }, includeSystem: { type: "boolean" } }
+      properties: { processFilter: { type: "string" }, limit: { type: "number" }, includeSystem: { type: "boolean" }, preferLive: { type: "boolean" } }
     },
     _meta: { ui: { visibility: ["app"] } }
   }
@@ -39003,6 +39021,7 @@ function createIosSimulatorMcpServer(deps) {
       const payload = args.payload ?? {};
       if (action === "save_prefs") {
         const prefs2 = store2.savePrefs(payload);
+        if (payload.showSystemLogs !== void 0) hub2.setLogScope(prefs2.showSystemLogs === true);
         return { content: [{ type: "text", text: "ok" }], structuredContent: { prefs: prefs2 } };
       }
       const activeUdid = manager2.getActiveUdid();
@@ -39054,7 +39073,8 @@ function createIosSimulatorMcpServer(deps) {
       const entries = udid ? await manager2.getBackend().getRecentLogs(udid, {
         processFilter: args.processFilter ? String(args.processFilter) : void 0,
         limit: args.limit !== void 0 ? Number(args.limit) : 100,
-        includeSystem: args.includeSystem === true
+        includeSystem: args.includeSystem === true,
+        preferLive: args.preferLive === true
       }) : [];
       return { content: [{ type: "text", text: "ok" }], structuredContent: { udid, entries } };
     }
@@ -39086,6 +39106,8 @@ var MIME_TAG = {
 var VIDEO_TAG = 4;
 var VIDEO_KEY_FLAG = 1;
 var VIDEO_SCREEN_FLAG = { cover: 2, inner: 4 };
+var LOG_BATCH_MS = 150;
+var MAX_LOG_BATCH = 1e3;
 var MAX_BUFFERED_BYTES = 512 * 1024;
 var videoKey = (screen) => screen ?? "main";
 function directRoute(session, device) {
@@ -39162,7 +39184,11 @@ var SimulatorWsHub = class {
     });
     this.wss.on("connection", (ws, req) => {
       const url2 = new URL(req.url || "/", "http://127.0.0.1");
-      this.handleConnection(ws, url2.searchParams.get("video") === "h264", url2.searchParams.get("screens") === "both");
+      this.handleConnection(ws, {
+        h264: url2.searchParams.get("video") === "h264",
+        bothScreens: url2.searchParams.get("screens") === "both",
+        logBatches: url2.searchParams.get("logs") === "batched"
+      });
     });
   }
   token = crypto4.randomBytes(16).toString("hex");
@@ -39177,6 +39203,11 @@ var SimulatorWsHub = class {
    * has settled, so only a stream already running shows a screen lighting up during a fold.
    */
   videos = /* @__PURE__ */ new Map();
+  /** Whether the panes' log follows iOS system processes too (see setLogScope). */
+  logsIncludeSystem = false;
+  /** Log lines waiting to go to the panes (see queueLog). */
+  pendingLogs = null;
+  logFlush = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -39237,10 +39268,7 @@ var SimulatorWsHub = class {
     if (this.clients.size > 0) {
       this.ensureFrameStream();
       this.ensureSimInput();
-      const logUdid = this.manager.getActiveUdid();
-      if (logUdid) {
-        this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
-      }
+      this.ensureLogStream();
     }
   }
   broadcastJson(payload) {
@@ -39251,13 +39279,51 @@ var SimulatorWsHub = class {
       }
     }
   }
-  broadcastLog(udid, entry) {
-    this.broadcastJson({ type: "log", udid, entry });
+  /**
+   * Whether the panes' log follows iOS system processes too (the pane's "All processes"), not only installed apps.
+   * System processes write thousands of lines a second while the device folds, so they are read only when shown.
+   */
+  setLogScope(includeSystem) {
+    if (this.logsIncludeSystem === includeSystem) return;
+    this.logsIncludeSystem = includeSystem;
+    if (this.clients.size > 0) this.ensureLogStream();
   }
-  handleConnection(ws, h264, bothScreens) {
+  /** Follows the active simulator's log for the panes (a stream already following it with this scope keeps running). */
+  ensureLogStream() {
+    const udid = this.manager.getActiveUdid();
+    if (udid) this.manager.ensureLogStream((entry) => this.queueLog(udid, entry), this.logsIncludeSystem);
+  }
+  /** A log line for the panes: lines go out together every LOG_BATCH_MS, at most a pane's worth at a time. */
+  queueLog(udid, entry) {
+    if (this.pendingLogs && this.pendingLogs.udid !== udid) this.flushLogs();
+    const batch = this.pendingLogs ??= { udid, entries: [] };
+    batch.entries.push(entry);
+    if (batch.entries.length > MAX_LOG_BATCH) batch.entries.splice(0, batch.entries.length - MAX_LOG_BATCH);
+    this.logFlush ??= setTimeout(() => this.flushLogs(), LOG_BATCH_MS);
+  }
+  flushLogs() {
+    if (this.logFlush) clearTimeout(this.logFlush);
+    this.logFlush = null;
+    const batch = this.pendingLogs;
+    this.pendingLogs = null;
+    if (!batch) return;
+    const together = JSON.stringify({ type: "logs", udid: batch.udid, entries: batch.entries });
+    let oneByOne = null;
+    for (const [ws, state] of this.clientState) {
+      if (ws.readyState !== 1) continue;
+      if (state.logBatches) {
+        ws.send(together);
+        continue;
+      }
+      oneByOne ??= batch.entries.map((entry) => JSON.stringify({ type: "log", udid: batch.udid, entry }));
+      for (const text of oneByOne) ws.send(text);
+    }
+  }
+  handleConnection(ws, declared) {
     this.clients.add(ws);
     this.startDeviceWatch();
-    const state = { h264, bothScreens, keyed: /* @__PURE__ */ new Set(), touch: null };
+    const { h264 } = declared;
+    const state = { ...declared, keyed: /* @__PURE__ */ new Set(), touch: null };
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -39280,10 +39346,7 @@ var SimulatorWsHub = class {
     }
     this.ensureFrameStream();
     this.ensureSimInput();
-    const logUdid = this.manager.getActiveUdid();
-    if (logUdid) {
-      this.manager.ensureLogStream((entry) => this.broadcastLog(logUdid, entry));
-    }
+    this.ensureLogStream();
     ws.on("message", async (raw, isBinary) => {
       if (isBinary) return;
       try {
@@ -40089,6 +40152,9 @@ var SimulatorWsHub = class {
     this.stopDeviceWatch();
     this.stopFrameStream();
     this.stopSimInput();
+    if (this.logFlush) clearTimeout(this.logFlush);
+    this.logFlush = null;
+    this.pendingLogs = null;
     for (const ws of this.clients) {
       try {
         ws.close();
@@ -40125,6 +40191,7 @@ var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
 manager.setPreferredUdid(prefs.lastUdid);
 var hub = new SimulatorWsHub(manager);
+hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));
 try {

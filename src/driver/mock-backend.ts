@@ -416,7 +416,7 @@ export class MockBackend implements SimulatorBackend {
 
   async getRecentLogs(
     _udid: string,
-    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean } = {},
+    options: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean; preferLive?: boolean } = {},
   ): Promise<LogEntry[]> {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
@@ -430,11 +430,12 @@ export class MockBackend implements SimulatorBackend {
     return entries.slice(-limit);
   }
 
-  startLogStream(_udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle {
-    this.logListeners.add(onEntry);
+  startLogStream(_udid: string, onEntry: (entry: LogEntry) => void, options: { includeSystem?: boolean } = {}): LogStreamHandle {
+    const listener = options.includeSystem ? onEntry : (entry: LogEntry) => void (entry.source === 'app' && onEntry(entry));
+    this.logListeners.add(listener);
     return {
       stop: () => {
-        this.logListeners.delete(onEntry);
+        this.logListeners.delete(listener);
       },
     };
   }

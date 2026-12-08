@@ -88,6 +88,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
   const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number }[] = [];
+  const logStreams: { onEntry: (entry: any) => void; includeSystem: boolean }[] = [];
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
@@ -191,7 +192,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     }),
     setLiveOrientation: (_u: string, o: number) => void backendCalls.push(`live ${o}`),
     coordinator: { recordHumanStep() {} },
-    ensureLogStream() {},
+    ensureLogStream: (onEntry: (entry: any) => void, includeSystem?: boolean) => void logStreams.push({ onEntry, includeSystem: includeSystem === true }),
     stopLogStream() {},
     refreshDevices: async () => [],
     // Video runs once a viewer that decodes H.264 connects; each start is noted with the screen it captures, and kept
@@ -228,7 +229,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams };
+  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -572,6 +573,34 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     made.springBoard.betweenPick = 'inner';  // both screens lit until SpringBoard moves to the inner one
     expect(await hub.fold(UDID, 95)).toMatchObject({ screen: 'inner' });
   }, 10_000);
+
+  it('sends log lines in batches to panes that take them, and follows system processes only when asked', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const got: Record<string, any[]> = { batched: [], single: [] };
+    const open = async (name: string, url: string) => {
+      const ws = new WebSocket(url);
+      ws.on('message', (data, binary) => {
+        const m = binary ? null : JSON.parse(String(data));
+        if (m && (m.type === 'log' || m.type === 'logs')) got[name].push(m);
+      });
+      await new Promise((r) => ws.once('open', r));
+      return ws;
+    };
+    const batched = await open('batched', `${hub.getWsUrl()}&logs=batched`);
+    const single = await open('single', hub.getWsUrl()!);
+    const stream = made.logStreams.at(-1)!;
+    expect(stream.includeSystem).toBe(false);
+    for (const message of ['a', 'b', 'c']) stream.onEntry({ ts: '', level: 'info', process: 'App', message, source: 'app' });
+    await sleep(250);
+    expect(got.batched.map((m) => [m.type, m.entries.map((e: any) => e.message)])).toEqual([['logs', ['a', 'b', 'c']]]);
+    expect(got.single.map((m) => [m.type, m.entry.message])).toEqual([['log', 'a'], ['log', 'b'], ['log', 'c']]);
+    hub.setLogScope(true);  // a pane turned on "All processes"
+    expect(made.logStreams.at(-1)!.includeSystem).toBe(true);
+    batched.close();
+    single.close();
+  });
 
   it("moves the hinge as a pane's slider is dragged, over the live connection", async () => {
     const made = setup(true);

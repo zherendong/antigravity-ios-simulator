@@ -97,6 +97,8 @@ The iPhone Duo has two built-in screens: a cover screen (466×678 pt), the model
 
 Logs come from `log stream --style ndjson`. A line counts as an app's when its process runs from the simulator's `data/Containers/Bundle/Application` folder (apps installed on it and their extensions); the pane and the agent tools show only those by default, because an idle simulator logs thousands of lines a minute from iOS itself, including many harmless errors from services the simulator does not have.
 
+While panes are open, the server follows one log stream for the active simulator, filtered in the simulator to installed apps unless a pane has "All processes" turned on. System processes are read only then because of their volume: measured on an iPhone Duo, one fold cycle of about 12 seconds wrote 17,000 lines (about 50 MB of JSON), mostly from `backboardd` and SpringBoard, none from installed apps. The stream keeps running when more panes connect, so the lines it holds stay; the pane's log drawer and the agent tools answer from them, and the agent tools read the log afresh (`log show`) when the stream does not hold what they ask for. Lines go to the panes in batches every 150 ms.
+
 ## Installation and updates
 
 Antigravity installs a plugin into a read-only folder and runs it as is, so the repository ships the built plugin: `dist/server/index.js` contains the server and all its dependencies, and `dist/ui/app.html` the pane. The native helpers are compiled from `native/` on the user's Mac the first time a plugin version runs, into the plugin's writable data folder (`${PLUGIN_DATA}/bin`), and reused until their sources change. Until they are built, video, input and the element tree use their fallbacks.

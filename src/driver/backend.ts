@@ -78,12 +78,19 @@ export interface SimulatorBackend {
   /** Re-reads the simulator's real logical screen size (drivers that can measure it). */
   measureScreen?(udid: string): Promise<void>;
 
-  /** Logs from apps installed on the simulator, plus iOS system processes when includeSystem is set. */
+  /**
+   * Logs from apps installed on the simulator, plus iOS system processes when includeSystem is set. `preferLive`
+   * takes what a running log stream holds even when it has not yet run for the whole default window.
+   */
   getRecentLogs(
     udid: string,
-    options?: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean },
+    options?: { sinceSeconds?: number; processFilter?: string; limit?: number; includeSystem?: boolean; preferLive?: boolean },
   ): Promise<LogEntry[]>;
-  startLogStream(udid: string, onEntry: (entry: LogEntry) => void): LogStreamHandle;
+  /**
+   * Follows the simulator's log as it is written: lines from installed apps, and from iOS system processes too with
+   * includeSystem (thousands of lines a second while the device folds or launches apps).
+   */
+  startLogStream(udid: string, onEntry: (entry: LogEntry) => void, options?: { includeSystem?: boolean }): LogStreamHandle;
 
   /** Like dispose, resolving once child processes have exited (used before the server process exits). */
   disposeAndWait?(): Promise<void>;

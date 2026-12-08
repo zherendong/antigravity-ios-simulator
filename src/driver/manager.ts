@@ -40,7 +40,9 @@ export class BackendManager {
   private activeUdid: string | null = null;
   private preferredUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
-  private logHandle: LogStreamHandle | null = null;
+  /** The running log stream: its simulator and whether it takes system processes. */
+  private logStream: { udid: string; includeSystem: boolean; handle: LogStreamHandle } | null = null;
+  private logListener: ((entry: import('../shared/types.js').LogEntry) => void) | null = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
   /** A foldable's screens as last read, the screen in use, and when that read started. */
   private foldScreens = new Map<string, { cover: SimScreen; inner: SimScreen; lit: FoldScreen; readAt: number }>();
@@ -528,17 +530,24 @@ export class BackendManager {
     }
   }
 
-  ensureLogStream(onEntry: (entry: import('../shared/types.js').LogEntry) => void): void {
+  /**
+   * Follows the active simulator's log, sending each line to `onEntry`; with `includeSystem`, iOS system processes'
+   * lines too. A stream already following that simulator with that scope keeps running, so the lines it holds stay.
+   */
+  ensureLogStream(onEntry: (entry: import('../shared/types.js').LogEntry) => void, includeSystem = false): void {
     if (!this.activeUdid) return;
+    this.logListener = onEntry;
+    const running = this.logStream;
+    if (running && running.udid === this.activeUdid && running.includeSystem === includeSystem) return;
     this.stopLogStream();
-    this.logHandle = this.activeBackend.startLogStream(this.activeUdid, onEntry);
+    const handle = this.activeBackend.startLogStream(this.activeUdid, (entry) => this.logListener?.(entry), { includeSystem });
+    this.logStream = { udid: this.activeUdid, includeSystem, handle };
   }
 
   stopLogStream(): void {
-    if (this.logHandle) {
-      this.logHandle.stop();
-      this.logHandle = null;
-    }
+    const running = this.logStream;
+    this.logStream = null;
+    running?.handle.stop();
   }
 
   startFrameStream(

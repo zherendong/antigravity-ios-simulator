@@ -508,8 +508,8 @@ function startTransport() {
     serverSupportsTouch = false;
     serverSupportsTwoFingers = false;
     serverSupportsHinge = false;
-    // A pane that decodes H.264 draws both of a foldable's screens from their own streams.
-    const sock = new WebSocket(h264Supported ? `${url}&video=h264&screens=both` : url);
+    // A pane that decodes H.264 draws both of a foldable's screens from their own streams; log lines come in batches.
+    const sock = new WebSocket(`${url}${h264Supported ? '&video=h264&screens=both' : ''}&logs=batched`);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
@@ -529,8 +529,10 @@ function startTransport() {
             serverSupportsTouch = msg.features?.touch === true;
             serverSupportsTwoFingers = msg.features?.twoFingers === true;
             serverSupportsHinge = msg.features?.hinge === true;
+          } else if (msg.type === 'logs' && Array.isArray(msg.entries) && msg.udid) {
+            appendLogs(String(msg.udid), msg.entries);
           } else if (msg.type === 'log' && msg.entry && msg.udid) {
-            appendLog(String(msg.udid), msg.entry);
+            appendLogs(String(msg.udid), [msg.entry]);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
             showToast(msg.error);
           } else if ((msg.type === 'stream_error' || msg.type === 'notice') && msg.message) {
@@ -2264,23 +2266,24 @@ function setLogs(entries: LogEntry[]) {
   appLogs = entries.filter((e) => e.source === 'app').slice(-APP_LOG_LIMIT);
 }
 
-function appendLog(udid: string, entry: LogEntry) {
-  if (!snapshot?.activeUdid || udid !== snapshot.activeUdid) return;
+/** New log lines of a simulator: kept, and drawn once for the batch while the drawer is open. */
+function appendLogs(udid: string, entries: LogEntry[]) {
+  if (!snapshot?.activeUdid || udid !== snapshot.activeUdid || entries.length === 0) return;
   if (logsUdid !== udid) {
     setLogs([]);
     logsUdid = udid;
   }
-  logs.push(entry);
+  let shown = showSystemLogs;
+  for (const entry of entries) {
+    logs.push(entry);
+    if (entry.source === 'app') {
+      appLogs.push(entry);
+      shown = true;
+    }
+  }
   if (logs.length > ALL_LOG_LIMIT) logs.splice(0, logs.length - ALL_LOG_LIMIT);
-  if (entry.source === 'app') {
-    appLogs.push(entry);
-    if (appLogs.length > APP_LOG_LIMIT) appLogs.splice(0, appLogs.length - APP_LOG_LIMIT);
-  } else if (!showSystemLogs) {
-    return;  // nothing changes on screen
-  }
-  if ($('log-drawer').classList.contains('open')) {
-    renderLogs();
-  }
+  if (appLogs.length > APP_LOG_LIMIT) appLogs.splice(0, appLogs.length - APP_LOG_LIMIT);
+  if (shown && $('log-drawer').classList.contains('open')) renderLogs();
 }
 
 function renderLogs() {
@@ -2312,7 +2315,12 @@ async function loadInitialLogs() {
   }
   const reqSeq = ++logsRequestSeq;
   try {
-    const res: any = await app.callServerTool({ name: 'app_logs', arguments: { limit: ALL_LOG_LIMIT, includeSystem: true } });
+    // What the server's live log holds: system processes' lines only while "All processes" is on (the server follows
+    // them only then), and no fresh read of the whole log while the stream is young.
+    const res: any = await app.callServerTool({
+      name: 'app_logs',
+      arguments: { limit: ALL_LOG_LIMIT, includeSystem: showSystemLogs, preferLive: true },
+    });
     const sc = res?.structuredContent;
     if (reqSeq !== logsRequestSeq || snapshot?.activeUdid !== expectedUdid || sc?.udid !== expectedUdid) {
       return; // Ignore stale out-of-order response from a previous device

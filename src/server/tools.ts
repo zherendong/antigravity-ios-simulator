@@ -338,7 +338,7 @@ const APP_ONLY_TOOLS = [
     description: 'Returns recent simulator console logs tagged with their source UDID.',
     inputSchema: {
       type: 'object',
-      properties: { processFilter: { type: 'string' }, limit: { type: 'number' }, includeSystem: { type: 'boolean' } },
+      properties: { processFilter: { type: 'string' }, limit: { type: 'number' }, includeSystem: { type: 'boolean' }, preferLive: { type: 'boolean' } },
     },
     _meta: { ui: { visibility: ['app'] } },
   },
@@ -1064,6 +1064,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
 
       if (action === 'save_prefs') {
         const prefs = store.savePrefs(payload);
+        if (payload.showSystemLogs !== undefined) hub.setLogScope(prefs.showSystemLogs === true);
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { prefs } };
       }
 
@@ -1125,6 +1126,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
             processFilter: args.processFilter ? String(args.processFilter) : undefined,
             limit: args.limit !== undefined ? Number(args.limit) : 100,
             includeSystem: args.includeSystem === true,
+            preferLive: args.preferLive === true,
           })
         : [];
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: { udid, entries } };
