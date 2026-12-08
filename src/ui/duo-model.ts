@@ -102,13 +102,15 @@ interface Box {
 
 /** The light falls from the upper left, in front (x right, y down, z toward the viewer). */
 const LIGHT = normalize([-0.35, -0.45, 1]);
-/** How thick each half is, as a share of the device's height (about 5.5 mm on a 150 mm phone). */
+/** How thick each half is, as a share of the device's height, when the cover's artwork does not show it. */
 const THICKNESS = 0.037;
 /**
  * The viewer's distance, in device heights: far enough that a half-open device narrows mostly by the angle of its
  * halves, with a gentle bend of its top and bottom edges at the hinge.
  */
 const PERSPECTIVE = 6.6;
+/** How many straight strips stand in for the hinge barrel's outside. */
+const BARREL_STRIPS = 12;
 /** How many straight strips stand in for each rounded corner of a slab's side. */
 const CORNER_STRIPS = 7;
 
@@ -181,7 +183,12 @@ export class DuoModel {
   private thickness = 0;
   /** The cover screen's size in its own points. */
   private coverPoints = { width: 0, height: 0 };
+  /** Where the hinge is on the cover's artwork, from its left edge, and where the closed device's spine runs. */
+  private hingeInCover = 0;
+  private spine = { y: 0, height: 0 };
   private pose: DuoPose = { hinge: 180, cover: 0 };
+  /** The hinge barrel: strips around the hinge, covering the outside between the halves' backs (see placeBarrel). */
+  private barrel: HTMLDivElement[] = [];
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -197,10 +204,10 @@ export class DuoModel {
    * layout (the model turns it a quarter clockwise), `cover` upright.
    */
   async setArtwork(inner: DeviceFrame, cover: DeviceFrame): Promise<void> {
-    const [innerImg, innerMask, , coverMask] = await Promise.all([
+    const [innerImg, innerMask, coverImg, coverMask] = await Promise.all([
       loadImage(inner.image),
       inner.screenMask ? loadImage(inner.screenMask) : Promise.resolve(null),
-      loadImage(cover.image),  // decoded before the model shows it
+      loadImage(cover.image),
       cover.screenMask ? loadImage(cover.screenMask) : Promise.resolve(null),
     ]);
     const S = 2;  // pixels per point for the artwork the model reads and shows
@@ -230,7 +237,27 @@ export class DuoModel {
     let radius = 0;
     while (radius < this.body.height / 4 && a(left + 1, top + radius) < 128) radius++;
     const cornerRadius = radius / S;
-    this.thickness = this.body.height * THICKNESS;
+    // The thickness of a half: the closed device's spine as the cover's artwork draws it, from its outer edge to the
+    // hinge (the cover's artwork lies centered on the body turned over, see build). The hinge barrel then draws the
+    // spine where the artwork does, so the closed model and the flat frame meet without a step.
+    const coverArt = document.createElement('canvas');
+    coverArt.width = Math.round(cover.width * S);
+    coverArt.height = Math.round(cover.height * S);
+    coverArt.getContext('2d')!.drawImage(coverImg, 0, 0, coverArt.width, coverArt.height);
+    const ca = alphaOf(coverArt);
+    let spineLeft = 0;
+    while (spineLeft < coverArt.width / 2 && ca(spineLeft, coverArt.height / 2) < 128) spineLeft++;
+    this.hingeInCover = cover.width / 2 - (this.hingeX - this.body.x) / 2 - (this.width / 2 - this.hingeX);
+    const spine = this.hingeInCover - spineLeft / S;
+    this.thickness = spine >= 4 && spine <= this.body.height * 0.06 ? spine : this.body.height * THICKNESS;
+    // The spine's length: the cover artwork's body along its hinge edge, which has square corners.
+    const spineCol = Math.round((this.hingeInCover + 2) * S);
+    let spineTop = 0;
+    while (spineTop < coverArt.height / 2 && ca(spineCol, spineTop) < 128) spineTop++;
+    let spineBottom = coverArt.height - 1;
+    while (spineBottom > coverArt.height / 2 && ca(spineCol, spineBottom) < 128) spineBottom--;
+    const coverTop = this.height / 2 - cover.height / 2;
+    this.spine = { y: coverTop + spineTop / S, height: (spineBottom + 1 - spineTop) / S };
 
     this.coverPoints = { width: cover.screenWidth, height: cover.screenHeight };
     this.build(art, innerMask, cornerRadius, cover, coverMask, S);
@@ -346,6 +373,8 @@ export class DuoModel {
           width: `${cover.width}px`,
           height: `${cover.height}px`,
           backgroundImage: `url("${cover.image}")`,
+          // The spine the artwork draws left of the hinge is the hinge barrel's (see placeBarrel).
+          clipPath: `inset(0 0 0 ${this.hingeInCover}px)`,
         });
         this.coverBox = { x: left + cover.screenX, y: top + cover.screenY, width: cover.screenWidth, height: cover.screenHeight };
         const box = document.createElement('div');
@@ -375,6 +404,7 @@ export class DuoModel {
           webkitMaskImage: mask,
           maskSize: '100% 100%',
           webkitMaskSize: '100% 100%',
+          clipPath: art.style.clipPath,
         });
         back.append(art, box);
       } else {
@@ -419,11 +449,19 @@ export class DuoModel {
       return { side, el, frontShade, screen, backShade, strips } as Half;
     });
     this.halves = [halves[0], halves[1]];
+    this.barrel = Array.from({ length: BARREL_STRIPS }, () => {
+      const strip = document.createElement('div');
+      strip.className = 'duo-hinge';
+      strip.style.height = `${this.spine.height}px`;
+      this.device.appendChild(strip);
+      return strip;
+    });
   }
 
   /**
-   * Straight pieces along one half's outline, clockwise on screen (so each piece's outward side is to its left as
-   * drawn): `cx, cy` its middle in the half's own box, `angle` its direction in degrees.
+   * Straight pieces along one half's outline but its hinge edge (the hinge barrel covers that), clockwise on screen (so
+   * each piece's outward side is to its left as drawn): `cx, cy` its middle in the half's own box, `angle` its
+   * direction in degrees.
    */
   private sideStrips(side: 'left' | 'right', body: Box, r: number) {
     const pts: [number, number][] = [];
@@ -443,14 +481,12 @@ export class DuoModel {
       arc(left + r, bottom - r, 90, 180);
       arc(left + r, top + r, 180, 270);
       pts.push([hinge, top]);
-      pts.push([hinge, bottom]);
     } else {
       const right = body.width;
       pts.push([0, top]);
       arc(right - r, top + r, 270, 360);
       arc(right - r, bottom - r, 0, 90);
       pts.push([0, bottom]);
-      pts.push([0, top]);
     }
     const strips: { cx: number; cy: number; length: number; angle: number }[] = [];
     for (let i = 0; i + 1 < pts.length; i++) {
@@ -479,6 +515,37 @@ export class DuoModel {
     right.el.style.transform = `rotateY(${-turnRight}deg)`;
     this.shade(left, turnLeft);
     this.shade(right, -turnRight);
+    this.placeBarrel(turnLeft, turnRight);
+  }
+
+  /**
+   * The hinge barrel, a cylinder a half's thickness around the hinge. Only its outside shows, between the backs of
+   * the halves: half a cylinder along the spine when closed, narrowing as the device opens, none when flat. Each
+   * strip faces its own way, so the light runs smoothly around it.
+   */
+  private placeBarrel(turnLeft: number, turnRight: number): void {
+    // A direction around the hinge, `b` degrees: (-sin b, 0, -cos b); the right half's back points at -turnRight,
+    // the left half's at turnLeft, and the outside between them runs through 0 (straight away from the viewer).
+    const from = -turnRight;
+    const span = turnLeft + turnRight;
+    const step = span / BARREL_STRIPS;
+    const radius = this.thickness;
+    const width = 2 * radius * Math.sin(((Math.abs(step) / 2) * Math.PI) / 180) + 0.6;
+    const distance = radius * Math.cos(((step / 2) * Math.PI) / 180);
+    const cy = this.spine.y + this.spine.height / 2;
+    this.barrel.forEach((strip, i) => {
+      if (span < 0.5) {
+        strip.style.display = 'none';
+        return;
+      }
+      const b = from + step * (i + 0.5);
+      const rad = (b * Math.PI) / 180;
+      strip.style.display = '';
+      strip.style.width = `${width}px`;
+      strip.style.transform = `translate3d(${this.hingeX}px, ${cy}px, 0) rotateY(${b + 180}deg) translateZ(${distance}px) translate(-50%, -50%)`;
+      const v = Math.round(24 + 70 * lit([-Math.sin(rad), 0, -Math.cos(rad)], 0.22));
+      strip.style.background = `rgb(${v},${v},${v + 3})`;
+    });
   }
 
   private shade(half: Half, rotateY: number): void {
