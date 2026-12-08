@@ -143,6 +143,8 @@ export class SimulatorWsHub {
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
   private simInput: SimInputSession | null = null;
+  /** Counts fold requests per simulator: a newer one cancels what an older one still meant to do. */
+  private foldRequests = new Map<string, number>();
   /** The hinge angle last asked for per simulator, and until when its own (trailing) readings are ignored. */
   private hingeAsked = new Map<string, { degrees: number; until: number }>();
   /** Re-reads which of the active foldable's screens is lit while its helper runs (see watchScreens). */
@@ -840,12 +842,15 @@ export class SimulatorWsHub {
     this.screenWatchUdid = null;
   }
 
-  /** Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment) or `ms` pass. */
-  private async waitForScreen(udid: string, wanted: FoldScreen | null, ms: number): Promise<void> {
+  /**
+   * Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
+   * or `stillWanted` says a newer request took over.
+   */
+  private async waitForScreen(udid: string, wanted: FoldScreen | null, ms: number, stillWanted: () => boolean = () => true): Promise<void> {
     const deadline = Date.now() + ms;
     let last = this.manager.foldScreen(udid);
     let held = 0;
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && stillWanted()) {
       await sleep(SCREEN_FAST_MS);
       await this.checkScreens(udid);
       const now = this.manager.foldScreen(udid);
@@ -888,8 +893,13 @@ export class SimulatorWsHub {
   async fold(udid: string, degrees: number, quick = false): Promise<FoldState | null> {
     const session = await this.helperFor(udid, 'touchscreen');
     if (!session || !session.foldReady) return null;
+    const request = (this.foldRequests.get(udid) ?? 0) + 1;
+    this.foldRequests.set(udid, request);
+    // A newer request (the slider dragged on) takes over: this one stops waiting and nudging.
+    const current = () => this.foldRequests.get(udid) === request && this.simInput === session;
     const target = Math.round(Math.max(0, Math.min(180, degrees)));
     const move = (to: number, ms: number) => {
+      if (!current()) return;
       this.hingeAsked.set(udid, { degrees: target, until: Date.now() + ms + HINGE_SETTLE_MS });
       session.setHinge(to, ms);
     };
@@ -902,13 +912,13 @@ export class SimulatorWsHub {
     // A hinge that sweeps past about 90 degrees moves SpringBoard to the other screen; one moved in small steps can
     // leave it where it was. Expect the inner screen from 100 degrees and the cover up to 80.
     const wanted: FoldScreen | null = target >= 100 ? 'inner' : target <= 80 ? 'cover' : null;
-    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS);
-    if (wanted && this.manager.foldScreen(udid) !== wanted && this.simInput === session) {
+    await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
+    if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
       // Sweep through again from the other side.
       move(wanted === 'inner' ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);
       await sleep(400);
       move(target, 350);
-      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS);
+      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
     }
     this.watchScreens(udid, 3000);
     return this.manager.foldState(udid);

@@ -189,6 +189,8 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard };
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function connect(hub: SimulatorWsHub) {
   const ws = new WebSocket(hub.getWsUrl()!);
   await new Promise((r) => ws.once('open', r));
@@ -417,6 +419,21 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(seen.at(-1)).toEqual([1, 4]);
     ws.close();
   });
+
+  it('lets a newer fold take over from one still waiting for its screen', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    await hub.fold(UDID, 180);
+    made.springBoard.closesIgnored = 5;  // the first fold would wait and then nudge
+    const first = hub.fold(UDID, 60);
+    await sleep(700);
+    made.springBoard.closesIgnored = 0;
+    await hub.fold(UDID, 0);
+    await first;
+    // The first fold neither nudged nor moved the hinge after the second.
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 0 500']);
+  }, 10_000);
 
   it('names fold positions by the hinge angle', () => {
     expect([0, 2, 3, 130, 177, 178, 180].map(foldPositionAt)).toEqual(['closed', 'closed', 'half_open', 'half_open', 'half_open', 'open', 'open']);
