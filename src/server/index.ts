@@ -30,6 +30,7 @@ const hub = new SimulatorWsHub(manager);
 hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path.join(store.dataDir, 'frames'));
+manager.onChange(() => hub.publishState());  // panes get the state as it changes
 
 // Keep stdio MCP available even if the host denies listening loopback sockets
 try {
@@ -60,7 +61,6 @@ void prepareNativeHelpers(store.dataDir).then(async (helpers) => {
   }
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
-  if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: 'state_changed' });
 });
 
 let shuttingDown = false;

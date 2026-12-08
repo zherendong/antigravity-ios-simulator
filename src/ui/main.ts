@@ -4,7 +4,7 @@ import type { PrivateAppSnapshot } from '../shared/types.js';
 import { applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { $ } from './dom.js';
 import { PANE_BUILD_ID, app } from './host.js';
-import { applySnapshotFrom, ensureEnvPolling, refreshState, setSnapshot, snapshot, stopEnvPolling, takeSnapshotTicket } from './session.js';
+import { applyServerState, ensureEnvPolling, refreshState, setSnapshot, snapshot, stopEnvPolling } from './session.js';
 import { clearFrames, forgetShownFrame, installFrameRateBadge, setDisplayedFrameUdid } from './frames.js';
 import { initVideoSupport } from './video.js';
 import { bumpTransportGen, fallbackTimer, installTransportPause, setWsUrl, startTransport, stopTransport, ws, wsUrlPrivate } from './transport.js';
@@ -138,7 +138,7 @@ installMenus();
 app.ontoolresult = (result: any) => {
   const sc = result?.structuredContent;
   if (sc && sc.env && sc.capabilities) {
-    applySnapshotFrom(takeSnapshotTicket(), { ...sc, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 } as PrivateAppSnapshot);
+    applyServerState({ ...sc, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 } as PrivateAppSnapshot);
     if (!wsUrlPrivate) {
       void refreshState(false);
     }

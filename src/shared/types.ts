@@ -197,6 +197,11 @@ export interface PublicAppSnapshot {
   /** Plugin version and the id of the build the server runs (a pane compares it with its own). */
   version: string;
   buildId: string;
+  /**
+   * Numbers the server's states in the order they happened (a newer state has a larger number, also after the server
+   * restarts), so a pane can drop one older than the state it shows.
+   */
+  stateVersion: number;
 }
 
 /** App-only snapshot returned exclusively via visibility:["app"] tools. */

@@ -42,8 +42,8 @@ function fakeManager(foldScreen: 'cover' | 'inner' | null = null) {
 
 interface Received { text: any[]; binary: Buffer[] }
 
-async function connect(hub: SimulatorWsHub, h264: boolean): Promise<{ ws: WebSocket; got: Received }> {
-  const ws = new WebSocket(`${hub.getWsUrl()}${h264 ? '&video=h264' : ''}`);
+async function connect(hub: SimulatorWsHub, h264: boolean, extra = ''): Promise<{ ws: WebSocket; got: Received }> {
+  const ws = new WebSocket(`${hub.getWsUrl()}${h264 ? '&video=h264' : ''}${extra}`);
   const got: Received = { text: [], binary: [] };
   ws.on('message', (data, isBinary) => {
     if (isBinary) got.binary.push(data as Buffer);
@@ -141,8 +141,9 @@ describe('SimulatorWsHub H.264 video', () => {
     (manager as any).getActiveDevice = () => ({ udid: UDID, state });
     (manager as any).refreshDevices = async () => [];
     hub = new SimulatorWsHub(manager as any);
+    hub.setStateSource(() => ({ activeDevice: { udid: UDID, state } }) as any);
     await hub.start();
-    const a = await connect(hub, true);
+    const a = await connect(hub, true);  // a pane that asks for the state when told it changed
     sockets.push(a.ws);
     expect(video.starts).toBe(1);
     state = 'Shutdown';
@@ -153,6 +154,40 @@ describe('SimulatorWsHub H.264 video', () => {
     state = 'Booted';
     await (hub as any).checkActiveDevice();
     expect(video.starts).toBe(2);
+  });
+
+  it('pushes the state to panes that take it when it changes, each newer than the last', async () => {
+    const { manager } = fakeManager();
+    let state = { activeUdid: UDID, activeDevice: { udid: UDID, state: 'Booted', fold: { position: 'open', hinge: 180, screen: 'inner' } } };
+    hub = new SimulatorWsHub(manager as any);
+    hub.setStateSource(() => state as any);
+    await hub.start();
+    const a = await connect(hub, false, '&state=push');
+    sockets.push(a.ws);
+    const pushed = () => a.got.text.filter((m) => m.type === 'state');
+    expect(pushed()).toHaveLength(1);  // the state as it is, on connecting
+    const first = pushed()[0].state.stateVersion;
+    expect(first).toBeGreaterThan(0);
+
+    hub.publishState();  // nothing changed: nothing pushed
+    await tick();
+    expect(pushed()).toHaveLength(1);
+
+    // The hinge alone reaches panes in hinge messages; it is not a new state.
+    state = { ...state, activeDevice: { ...state.activeDevice, fold: { ...state.activeDevice.fold, hinge: 170 } } };
+    hub.publishState();
+    await tick();
+    expect(pushed()).toHaveLength(1);
+
+    state = { ...state, activeDevice: { ...state.activeDevice, fold: { position: 'half_open', hinge: 120, screen: 'inner' } } };
+    hub.publishState();
+    hub.publishState();  // many calls in one turn make one push
+    await tick();
+    expect(pushed()).toHaveLength(2);
+    expect(pushed()[1].state.activeDevice.fold).toEqual({ position: 'half_open', hinge: 120, screen: 'inner' });
+    expect(pushed()[1].state.stateVersion).toBeGreaterThan(first);
+    expect(a.got.text.some((m) => m.type === 'state_changed')).toBe(false);
+    expect(hub.currentState()?.stateVersion).toBe(pushed()[1].state.stateVersion);
   });
 
   it('honors a keyframe request from a viewer whose decoder lost sync', async () => {

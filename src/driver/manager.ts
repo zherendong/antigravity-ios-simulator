@@ -65,11 +65,25 @@ export class BackendManager {
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
   private measuredScreens = new Map<string, { width: number; height: number }>();
   readonly coordinator = new InteractionCoordinator();
+  private changeListeners = new Set<() => void>();
 
   constructor(initialDemoMode = process.env.SIM_MOCK === '1') {
     this.env = probeEnvironment();
     this.demoMode = initialDemoMode;
     this.activeBackend = this.createBackend();
+  }
+
+  /**
+   * Calls `listener` after anything the panes show may have changed: the environment, the devices, the active one,
+   * a foldable's hinge or screen in use, what the plugin can do. Returns a function that stops the calls.
+   */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(): void {
+    for (const listener of this.changeListeners) listener();
   }
 
   private createBackend(): SimulatorBackend {
@@ -96,6 +110,7 @@ export class BackendManager {
         this.activeBackend = this.createBackend();
       }
     }
+    this.changed();
     return this.env;
   }
 
@@ -116,6 +131,7 @@ export class BackendManager {
     this.activeUdid = null;
     this.devicesCache = [];
     this.activeBackend = this.createBackend();
+    this.changed();
   }
 
   getBackend(): SimulatorBackend {
@@ -147,6 +163,7 @@ export class BackendManager {
     if (!this.demoMode && this.env.state !== 'ready') {
       this.devicesCache = [];
       this.activeUdid = null;
+      this.changed();
       return [];
     }
     try {
@@ -180,6 +197,7 @@ export class BackendManager {
       const booted = this.devicesCache.find((d) => d.state === 'Booted');
       this.activeUdid = ((chosen?.state === 'Booted' ? chosen : undefined) ?? booted ?? chosen ?? this.devicesCache[0]).udid;
     }
+    this.changed();
     return this.devicesCache;
   }
 
@@ -193,6 +211,7 @@ export class BackendManager {
     this.booting.add(udid);
     const cached = this.devicesCache.find((d) => d.udid === udid);
     if (cached && cached.state === 'Shutdown') cached.state = 'Booting';
+    this.changed();
     try {
       return await this.activeBackend.boot(udid);
     } finally {
@@ -223,11 +242,13 @@ export class BackendManager {
     this.measuredScreens.set(udid, measured);
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) device.screenPoints = { ...device.screenPoints, ...measured };
+    this.changed();
   }
 
   /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
   setDeviceTypes(types: Map<string, DeviceTypeScreen>): void {
     this.deviceTypes = types;
+    this.changed();
   }
 
   /** Where rendered device frames are kept (in the plugin's data folder). */
@@ -305,6 +326,7 @@ export class BackendManager {
       }
       this.applyFold(device);
     }
+    this.changed();
     return before !== lit;
   }
 
@@ -314,6 +336,7 @@ export class BackendManager {
     this.foldHinges.set(udid, degrees);
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) this.applyFold(device);
+    this.changed();
     return before === undefined || Math.abs(before - degrees) >= 1;
   }
 
@@ -509,6 +532,7 @@ export class BackendManager {
     this.liveOrientations.set(udid, orientation);
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) device.orientation = toPortraitOrLandscape(orientation);
+    this.changed();
   }
 
   getActiveUdid(): string | null {
@@ -528,6 +552,7 @@ export class BackendManager {
     if (this.activeUdid !== udid) {
       this.stopLogStream();
       this.activeUdid = udid;
+      this.changed();
     }
   }
 
@@ -564,6 +589,7 @@ export class BackendManager {
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
     this.nativeHelpersKnown = true;
     if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
+    this.changed();
   }
 
   /**

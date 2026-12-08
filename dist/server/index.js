@@ -35400,10 +35400,22 @@ var BackendManager = class {
   /** Portrait-normalized logical screen size read from the element tree's root; it overrides the model table. */
   measuredScreens = /* @__PURE__ */ new Map();
   coordinator = new InteractionCoordinator();
+  changeListeners = /* @__PURE__ */ new Set();
   constructor(initialDemoMode = process.env.SIM_MOCK === "1") {
     this.env = probeEnvironment();
     this.demoMode = initialDemoMode;
     this.activeBackend = this.createBackend();
+  }
+  /**
+   * Calls `listener` after anything the panes show may have changed: the environment, the devices, the active one,
+   * a foldable's hinge or screen in use, what the plugin can do. Returns a function that stops the calls.
+   */
+  onChange(listener) {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+  changed() {
+    for (const listener of this.changeListeners) listener();
   }
   createBackend() {
     if (this.demoMode) {
@@ -35428,6 +35440,7 @@ var BackendManager = class {
         this.activeBackend = this.createBackend();
       }
     }
+    this.changed();
     return this.env;
   }
   getEnv() {
@@ -35445,6 +35458,7 @@ var BackendManager = class {
     this.activeUdid = null;
     this.devicesCache = [];
     this.activeBackend = this.createBackend();
+    this.changed();
   }
   getBackend() {
     return this.activeBackend;
@@ -35473,6 +35487,7 @@ var BackendManager = class {
     if (!this.demoMode && this.env.state !== "ready") {
       this.devicesCache = [];
       this.activeUdid = null;
+      this.changed();
       return [];
     }
     try {
@@ -35505,6 +35520,7 @@ var BackendManager = class {
       const booted = this.devicesCache.find((d2) => d2.state === "Booted");
       this.activeUdid = ((chosen?.state === "Booted" ? chosen : void 0) ?? booted ?? chosen ?? this.devicesCache[0]).udid;
     }
+    this.changed();
     return this.devicesCache;
   }
   /** The simulator last chosen in a pane (kept with the plugin's settings), to show again when the plugin starts. */
@@ -35516,6 +35532,7 @@ var BackendManager = class {
     this.booting.add(udid);
     const cached2 = this.devicesCache.find((d2) => d2.udid === udid);
     if (cached2 && cached2.state === "Shutdown") cached2.state = "Booting";
+    this.changed();
     try {
       return await this.activeBackend.boot(udid);
     } finally {
@@ -35546,10 +35563,12 @@ var BackendManager = class {
     this.measuredScreens.set(udid, measured);
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) device.screenPoints = { ...device.screenPoints, ...measured };
+    this.changed();
   }
   /** Screens of the simulator models, read from CoreSimulator once the native helper is built. */
   setDeviceTypes(types) {
     this.deviceTypes = types;
+    this.changed();
   }
   /** Where rendered device frames are kept (in the plugin's data folder). */
   setFrameCacheDir(dir) {
@@ -35607,6 +35626,7 @@ var BackendManager = class {
       }
       this.applyFold(device);
     }
+    this.changed();
     return before !== lit;
   }
   /** Records a foldable's hinge angle; returns true when it moved by a degree or more. */
@@ -35615,6 +35635,7 @@ var BackendManager = class {
     this.foldHinges.set(udid, degrees);
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) this.applyFold(device);
+    this.changed();
     return before === void 0 || Math.abs(before - degrees) >= 1;
   }
   /** How the system turns a foldable's inner screen, as a UIKit orientation (null before its screens are read). */
@@ -35794,6 +35815,7 @@ var BackendManager = class {
     this.liveOrientations.set(udid, orientation);
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) device.orientation = toPortraitOrLandscape(orientation);
+    this.changed();
   }
   getActiveUdid() {
     return this.activeUdid;
@@ -35809,6 +35831,7 @@ var BackendManager = class {
     if (this.activeUdid !== udid) {
       this.stopLogStream();
       this.activeUdid = udid;
+      this.changed();
     }
   }
   /**
@@ -35838,6 +35861,7 @@ var BackendManager = class {
     this.nativeHelpers = { simStream: paths.simStream, simInput: paths.simInput, simAx: paths.simAx };
     this.nativeHelpersKnown = true;
     if (this.activeBackend instanceof AxeBackend) this.activeBackend.measureScreensOnList = !paths.simAx;
+    this.changed();
   }
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
@@ -38528,24 +38552,28 @@ function createIosSimulatorMcpServer(deps) {
       }
     };
   }
-  async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true) {
-    if (refreshEnv) {
-      const prevKind = manager2.getBackend().capabilities.kind;
-      await manager2.refreshEnv();
-      if (manager2.getBackend().capabilities.kind !== prevKind) hub2.restartStream();
-    }
-    const devices = refreshDevices || manager2.getDevicesCache().length === 0 ? await manager2.refreshDevices() : manager2.getDevicesCache();
+  function stateNow() {
     return {
       env: manager2.getEnv(),
       capabilities: manager2.getCapabilities(),
       demoMode: manager2.isDemoMode(),
-      devices,
+      devices: manager2.getDevicesCache(),
       activeUdid: manager2.getActiveUdid(),
       activeDevice: manager2.getActiveDevice(),
       prefs: store2.loadPrefs(),
       version: build.version,
       buildId: build.buildId
     };
+  }
+  hub2.setStateSource(stateNow);
+  async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true) {
+    if (refreshEnv) {
+      const prevKind = manager2.getBackend().capabilities.kind;
+      await manager2.refreshEnv();
+      if (manager2.getBackend().capabilities.kind !== prevKind) hub2.restartStream();
+    }
+    if (refreshDevices || manager2.getDevicesCache().length === 0) await manager2.refreshDevices();
+    return hub2.currentState() ?? { ...stateNow(), stateVersion: 0 };
   }
   async function buildPrivateSnapshot(refreshEnv = false, refreshDevices = true) {
     const pub = await buildPublicSnapshot(refreshEnv, refreshDevices);
@@ -38573,7 +38601,7 @@ function createIosSimulatorMcpServer(deps) {
       if (options.selectInPane && manager2.getActiveUdid() !== matched.udid) {
         manager2.setActiveUdid(matched.udid);
         hub2.restartStream();
-        hub2.broadcastJson({ type: "state_changed" });
+        hub2.publishState();
       }
       return matched;
     }
@@ -38729,7 +38757,7 @@ function createIosSimulatorMcpServer(deps) {
         manager2.setActiveUdid(device.udid);
         const snapshot = await buildPublicSnapshot();
         hub2.restartStream();
-        hub2.broadcastJson({ type: "state_changed" });
+        hub2.publishState();
         return {
           content: [
             {
@@ -38745,7 +38773,7 @@ function createIosSimulatorMcpServer(deps) {
         const snapshot = await buildPublicSnapshot();
         if (udid === manager2.getActiveUdid()) {
           hub2.restartStream();
-          hub2.broadcastJson({ type: "state_changed" });
+          hub2.publishState();
         }
         return {
           content: [{ type: "text", text: `Shut down simulator ${target.name} (${udid}).` }],
@@ -38911,7 +38939,7 @@ function createIosSimulatorMcpServer(deps) {
         const result = await hub2.fold(udid, degrees);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager2.refreshDevices();
-        hub2.broadcastJson({ type: "state_changed" });
+        hub2.publishState();
         await manager2.waitForSettledTree(udid);
         const device = manager2.getActiveDevice();
         const short = device ? Math.min(device.screenPoints.width, device.screenPoints.height) : 0;
@@ -38934,7 +38962,7 @@ function createIosSimulatorMcpServer(deps) {
         if (onScreen === null) await backend.setOrientation(udid, next);
         await manager2.refreshDevices();
         if (udid === manager2.getActiveUdid()) {
-          hub2.broadcastJson({ type: "state_changed" });
+          hub2.publishState();
         }
         const text = onScreen === null || onScreen === next ? `Rotated simulator to ${next}.` : `Rotated the device to ${next}; the app on screen was still in ${onScreen} after 2.5 s, so it likely does not support ${next} (check with sim_inspect if it may still be turning).`;
         return { content: [{ type: "text", text }] };
@@ -38985,10 +39013,10 @@ function createIosSimulatorMcpServer(deps) {
           if (manager2.getActiveUdid() === target.udid) hub2.restartStream();
         }).catch((err) => {
           hub2.broadcastJson({ type: "notice", message: `Could not boot ${target.name}: ${String(err?.message || err).trim()}` });
-        }).finally(() => hub2.broadcastJson({ type: "state_changed" }));
+        }).finally(() => hub2.publishState());
       }
       if (switching) hub2.restartStream();
-      hub2.broadcastJson({ type: "state_changed" });
+      hub2.publishState();
       const snapshot = await buildPrivateSnapshot(false, false);
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
@@ -39110,6 +39138,7 @@ function createIosSimulatorMcpServer(deps) {
       if (action === "save_prefs") {
         const prefs2 = store2.savePrefs(payload);
         if (payload.showSystemLogs !== void 0) hub2.setLogScope(prefs2.showSystemLogs === true);
+        hub2.publishState();
         return { content: [{ type: "text", text: "ok" }], structuredContent: { prefs: prefs2 } };
       }
       const activeUdid = manager2.getActiveUdid();
@@ -39152,7 +39181,7 @@ function createIosSimulatorMcpServer(deps) {
       const snapshot = await buildPrivateSnapshot();
       if (action === "shutdown") {
         hub2.restartStream();
-        hub2.broadcastJson({ type: "state_changed" });
+        hub2.publishState();
       }
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
@@ -39195,6 +39224,7 @@ var VIDEO_TAG = 4;
 var VIDEO_KEY_FLAG = 1;
 var VIDEO_SCREEN_FLAG = { cover: 2, inner: 4 };
 var ENCODE_SCALES = [0.5, 0.75, 1];
+var LIVE_STATE_FIELDS = /* @__PURE__ */ new Set(["hinge"]);
 var VIEW_SCALE_GRACE_MS = 1e3;
 var LOG_BATCH_MS = 150;
 var MAX_LOG_BATCH = 1e3;
@@ -39311,7 +39341,8 @@ var SimulatorWsHub = class {
       this.handleConnection(ws, {
         h264: url2.searchParams.get("video") === "h264",
         bothScreens: url2.searchParams.get("screens") === "both",
-        logBatches: url2.searchParams.get("logs") === "batched"
+        logBatches: url2.searchParams.get("logs") === "batched",
+        pushState: url2.searchParams.get("state") === "push"
       });
     });
   }
@@ -39368,6 +39399,11 @@ var SimulatorWsHub = class {
   deviceWatch = null;
   deviceWatchBusy = false;
   lastDeviceKey = null;
+  /** Builds the state the panes show (see setStateSource), the last one pushed (see currentState), and its version. */
+  stateSource = null;
+  pushedState = "";
+  stateVersion = 0;
+  statePush = null;
   port = 0;
   /**
    * Listens on loopback: on `preferredPort` (the port it had before a restart) when that is free, else on any port.
@@ -39420,6 +39456,38 @@ var SimulatorWsHub = class {
       this.ensureSimInput();
       this.ensureLogStream();
     }
+  }
+  /** How the state the panes show is built, from what the server already knows (it reads nothing new). */
+  setStateSource(source) {
+    this.stateSource = source;
+  }
+  /**
+   * Something the panes show may have changed: once the work under way is done, the state is built and, if it differs
+   * from the one last pushed, pushed to the panes (see currentState). Many calls meanwhile make one push.
+   */
+  publishState() {
+    if (this.statePush || !this.stateSource) return;
+    this.statePush = setImmediate(() => {
+      this.statePush = null;
+      this.currentState();
+    });
+  }
+  /**
+   * The state the panes show, built now, with its version; pushed first when it differs from the one last pushed. The
+   * version follows the clock, so a restarted server's states are newer than any its predecessor sent.
+   */
+  currentState() {
+    if (!this.stateSource) return null;
+    const state = this.stateSource();
+    const compared = JSON.stringify(state, (name, value) => LIVE_STATE_FIELDS.has(name) ? void 0 : value);
+    if (compared !== this.pushedState) {
+      this.pushedState = compared;
+      this.stateVersion = Math.max(this.stateVersion + 1, Date.now());
+      const pushed = JSON.stringify({ type: "state", state: { ...state, stateVersion: this.stateVersion } });
+      const changed = JSON.stringify({ type: "state_changed" });
+      for (const [ws, client] of this.clientState) if (ws.readyState === 1) ws.send(client.pushState ? pushed : changed);
+    }
+    return { ...state, stateVersion: this.stateVersion };
   }
   broadcastJson(payload) {
     const text = JSON.stringify(payload);
@@ -39485,6 +39553,7 @@ var SimulatorWsHub = class {
     setTimeout(() => {
       if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
     }, VIEW_SCALE_GRACE_MS).unref?.();
+    const current = state.pushState ? this.currentState() : null;
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -39495,6 +39564,7 @@ var SimulatorWsHub = class {
         features: { touch: true, twoFingers: true, hinge: true, viewScale: true }
       })
     );
+    if (current) ws.send(JSON.stringify({ type: "state", state: current }));
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
       ws.send(JSON.stringify({ type: "orientation", ...this.lastOrientation }));
     }
@@ -39985,7 +40055,7 @@ var SimulatorWsHub = class {
     const before = this.manager.foldState(udid)?.position;
     if (!this.manager.setFoldHinge(udid, degrees)) return;
     this.broadcastJson({ type: "hinge", udid, degrees });
-    if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: "state_changed" });
+    if (this.manager.foldState(udid)?.position !== before) this.publishState();
   }
   /**
    * Re-reads which of a foldable's screens is in use and makes touches go to it; once the screens are known, streams
@@ -40009,7 +40079,7 @@ var SimulatorWsHub = class {
         if (this.videos.size > 0) this.followScreenInUse(udid);
         else this.restartFrameStream();
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
-        this.broadcastJson({ type: "state_changed" });
+        this.publishState();
       } catch {
       } finally {
         this.screenCheck = null;
@@ -40247,7 +40317,7 @@ var SimulatorWsHub = class {
     const key = this.deviceKey();
     if (key === this.lastDeviceKey) return;
     this.restartStream();
-    this.broadcastJson({ type: "state_changed" });
+    this.publishState();
   }
   /** Video only when every viewer can decode H.264; one viewer without it moves everyone to image frames. */
   wantsVideo(udid) {
@@ -40439,6 +40509,7 @@ var hub = new SimulatorWsHub(manager);
 hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));
+manager.onChange(() => hub.publishState());
 try {
   const port = await hub.start(prefs.hubPort);
   if (port !== prefs.hubPort) store.savePrefs({ hubPort: port });
@@ -40463,7 +40534,6 @@ void prepareNativeHelpers(store.dataDir).then(async (helpers) => {
   }
   manager.setNativeHelpers(helpers);
   if (helpers.simStream || helpers.simInput) hub.restartStream();
-  if (helpers.simStream || helpers.simInput || helpers.simAx) hub.broadcastJson({ type: "state_changed" });
 });
 var shuttingDown = false;
 async function shutdown() {

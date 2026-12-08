@@ -30,22 +30,21 @@ export function stopEnvPolling() {
   }
 }
 
+/** The version of the server's state last shown (see PublicAppSnapshot.stateVersion). */
+let shownVersion = 0;
+
 /**
- * Snapshots apply in the order they were asked for: each request for one takes a ticket as it is sent, and an answer
- * older than the snapshot last applied is dropped (a slow refresh must not undo a newer state, such as a device just
- * picked).
+ * Shows a state from the server: pushed over the WebSocket as it changes, or in the answer to a request. One no newer
+ * than the state shown is dropped (a slow answer must not undo a newer state, such as a device just picked).
  */
-let snapshotTickets = 0;
-
-let appliedTicket = 0;
-
-export function takeSnapshotTicket(): number {
-  return ++snapshotTickets;
+export function applyServerState(next: PrivateAppSnapshot) {
+  if (next.stateVersion <= shownVersion) return;
+  shownVersion = next.stateVersion;
+  applySnapshot(next);
 }
 
-export function applySnapshotFrom(ticket: number, next: PrivateAppSnapshot) {
-  if (ticket < appliedTicket) return;
-  appliedTicket = ticket;
+/** Shows a state the pane expects before the server confirms it (the server's next state replaces it). */
+export function showExpectedState(next: PrivateAppSnapshot) {
   applySnapshot(next);
 }
 
@@ -74,10 +73,9 @@ export function refreshState(refreshEnv: boolean, remeasureScreen = false): Prom
 }
 
 function startRefresh(refreshEnv: boolean, remeasureScreen: boolean): Promise<void> {
-  const ticket = takeSnapshotTicket();
   const run = (async () => {
     const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv, remeasureScreen } });
-    if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+    if (res?.structuredContent) applyServerState(res.structuredContent as PrivateAppSnapshot);
   })();
   refreshRunning = run;
   return run.finally(() => {
@@ -86,10 +84,9 @@ function startRefresh(refreshEnv: boolean, remeasureScreen: boolean): Promise<vo
 }
 
 export async function toggleDemoMode(enabled: boolean) {
-  const ticket = takeSnapshotTicket();
   const res: any = await app.callServerTool({ name: 'app_toggle_demo', arguments: { enabled } });
   if (res?.structuredContent) {
-    applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+    applyServerState(res.structuredContent as PrivateAppSnapshot);
     showToast(enabled ? 'Demo Mode enabled' : 'Returned to live macOS environment');
   }
 }
@@ -105,7 +102,6 @@ export async function runControl(action: string, payload?: Record<string, unknow
       }
       args.expectedUdid = displayedFrameUdid;
     }
-    const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({ name: 'app_control', arguments: args });
     if (res?.isError) {
       const msg = res?.content?.[0]?.text || `Action "${action}" failed`;
@@ -113,7 +109,7 @@ export async function runControl(action: string, payload?: Record<string, unknow
       return null;
     }
     if (res?.structuredContent && res.structuredContent.env) {
-      applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+      applyServerState(res.structuredContent as PrivateAppSnapshot);
     }
     return res?.structuredContent ?? null;
   } catch (err: any) {

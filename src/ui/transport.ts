@@ -4,7 +4,7 @@
 import type { FoldScreen } from '../shared/types.js';
 import { $, showToast } from './dom.js';
 import { app } from './host.js';
-import { refreshState, snapshot } from './session.js';
+import { applyServerState, refreshState, snapshot } from './session.js';
 import { displayedFrameUdid, drawImageFrame, forgetShownFrame } from './frames.js';
 import { closeVideoDecoders, configureVideo, decodeVideoChunk, h264Supported } from './video.js';
 import { applyOrientationReport, reportViewScaleAfresh } from './layout.js';
@@ -142,8 +142,9 @@ export function startTransport() {
     serverSupportsTwoFingers = false;
     serverSupportsHinge = false;
     serverSupportsViewScale = false;
-    // A pane that decodes H.264 draws both of a foldable's screens from their own streams; log lines come in batches.
-    const sock = new WebSocket(`${url}${h264Supported ? '&video=h264&screens=both' : ''}&logs=batched`);
+    // A pane that decodes H.264 draws both of a foldable's screens from their own streams; log lines come in batches,
+    // and the server's state as it changes.
+    const sock = new WebSocket(`${url}${h264Supported ? '&video=h264&screens=both' : ''}&logs=batched&state=push`);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
@@ -173,8 +174,8 @@ export function startTransport() {
             showToast(msg.error);
           } else if ((msg.type === 'stream_error' || msg.type === 'notice') && msg.message) {
             showToast(msg.message);
-          } else if (msg.type === 'state_changed') {
-            void refreshState(false);
+          } else if (msg.type === 'state' && msg.state) {
+            applyServerState({ ...msg.state, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 });
           } else if (msg.type === 'orientation' && msg.udid === snapshot?.activeUdid) {
             applyOrientationReport(msg.device, msg.screen, msg.fold);
           } else if (msg.type === 'hinge' && msg.udid === snapshot?.activeUdid && typeof msg.degrees === 'number') {

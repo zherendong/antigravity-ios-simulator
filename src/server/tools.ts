@@ -22,7 +22,7 @@ import type {
 } from '../shared/types.js';
 import type { BackendManager } from '../driver/manager.js';
 import type { PluginStore } from './store.js';
-import type { SimulatorWsHub } from './ws-hub.js';
+import type { AppState, SimulatorWsHub } from './ws-hub.js';
 
 /** A foldable's positions as tool replies and recorded steps name them. */
 const FOLD_WORDS: Record<FoldPosition, string> = { closed: 'closed', half_open: 'half open', open: 'open' };
@@ -371,6 +371,22 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     };
   }
 
+  /** The state the panes show, from what the server already knows (the hub pushes it as it changes). */
+  function stateNow(): AppState {
+    return {
+      env: manager.getEnv(),
+      capabilities: manager.getCapabilities(),
+      demoMode: manager.isDemoMode(),
+      devices: manager.getDevicesCache(),
+      activeUdid: manager.getActiveUdid(),
+      activeDevice: manager.getActiveDevice(),
+      prefs: store.loadPrefs(),
+      version: build.version,
+      buildId: build.buildId,
+    };
+  }
+  hub.setStateSource(stateNow);
+
   /** `refreshDevices: false` answers from the device list as last read, for a response that must not wait on simctl. */
   async function buildPublicSnapshot(refreshEnv = false, refreshDevices = true): Promise<PublicAppSnapshot> {
     if (refreshEnv) {
@@ -380,18 +396,9 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       await manager.refreshEnv();
       if (manager.getBackend().capabilities.kind !== prevKind) hub.restartStream();
     }
-    const devices = refreshDevices || manager.getDevicesCache().length === 0 ? await manager.refreshDevices() : manager.getDevicesCache();
-    return {
-      env: manager.getEnv(),
-      capabilities: manager.getCapabilities(),
-      demoMode: manager.isDemoMode(),
-      devices,
-      activeUdid: manager.getActiveUdid(),
-      activeDevice: manager.getActiveDevice(),
-      prefs: store.loadPrefs(),
-      version: build.version,
-      buildId: build.buildId,
-    };
+    if (refreshDevices || manager.getDevicesCache().length === 0) await manager.refreshDevices();
+    // With its version, so a pane can order it against the states the hub pushes.
+    return hub.currentState() ?? { ...stateNow(), stateVersion: 0 };
   }
 
   async function buildPrivateSnapshot(refreshEnv = false, refreshDevices = true): Promise<PrivateAppSnapshot> {
@@ -430,7 +437,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       if (options.selectInPane && manager.getActiveUdid() !== matched.udid) {
         manager.setActiveUdid(matched.udid);
         hub.restartStream();
-        hub.broadcastJson({ type: 'state_changed' });
+        hub.publishState();
       }
       return matched;
     }
@@ -617,7 +624,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         manager.setActiveUdid(device.udid);
         const snapshot = await buildPublicSnapshot();
         hub.restartStream();
-        hub.broadcastJson({ type: 'state_changed' });
+        hub.publishState();
         return {
           content: [
             {
@@ -634,7 +641,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const snapshot = await buildPublicSnapshot();
         if (udid === manager.getActiveUdid()) {
           hub.restartStream();
-          hub.broadcastJson({ type: 'state_changed' });
+          hub.publishState();
         }
         return {
           content: [{ type: 'text', text: `Shut down simulator ${target.name} (${udid}).` }],
@@ -824,7 +831,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const result = await hub.fold(udid, degrees);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
         await manager.refreshDevices();
-        hub.broadcastJson({ type: 'state_changed' });
+        hub.publishState();
         await manager.waitForSettledTree(udid);
         const device = manager.getActiveDevice();
         const short = device ? Math.min(device.screenPoints.width, device.screenPoints.height) : 0;
@@ -858,7 +865,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         if (onScreen === null) await backend.setOrientation(udid, next);
         await manager.refreshDevices();
         if (udid === manager.getActiveUdid()) {
-          hub.broadcastJson({ type: 'state_changed' });
+          hub.publishState();
         }
         const text =
           onScreen === null || onScreen === next
@@ -932,10 +939,10 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
           .catch((err: any) => {
             hub.broadcastJson({ type: 'notice', message: `Could not boot ${target.name}: ${String(err?.message || err).trim()}` });
           })
-          .finally(() => hub.broadcastJson({ type: 'state_changed' }));
+          .finally(() => hub.publishState());
       }
       if (switching) hub.restartStream();
-      hub.broadcastJson({ type: 'state_changed' });
+      hub.publishState();
       const snapshot = await buildPrivateSnapshot(false, false);
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
@@ -1065,6 +1072,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       if (action === 'save_prefs') {
         const prefs = store.savePrefs(payload);
         if (payload.showSystemLogs !== undefined) hub.setLogScope(prefs.showSystemLogs === true);
+        hub.publishState();
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: { prefs } };
       }
 
@@ -1114,7 +1122,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const snapshot = await buildPrivateSnapshot();
       if (action === 'shutdown') {
         hub.restartStream();
-        hub.broadcastJson({ type: 'state_changed' });
+        hub.publishState();
       }
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }

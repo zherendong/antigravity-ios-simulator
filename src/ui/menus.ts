@@ -3,7 +3,7 @@
 import type { PrivateAppSnapshot, DeviceInfo } from '../shared/types.js';
 import { $, escapeHtml, showToast } from './dom.js';
 import { app } from './host.js';
-import { applySnapshotFrom, refreshState, runControl, snapshot, takeSnapshotTicket, toggleDemoMode } from './session.js';
+import { applyServerState, refreshState, runControl, showExpectedState, snapshot, toggleDemoMode } from './session.js';
 import { setDisplayedFrameUdid } from './frames.js';
 import { sendManualInput } from './transport.js';
 import { applyZoom, layoutDeviceFrame, rotateDevice, setShowBezel, setZoom, showBezel, zoomFactor } from './layout.js';
@@ -44,12 +44,11 @@ async function selectDevice(udid: string) {
   if (snapshot && found) {
     const chosen = found.state === 'Shutdown' ? { ...found, state: 'Booting' } : found;
     const devices = snapshot.devices.map((d) => (d.udid === udid ? chosen : d));
-    applySnapshotFrom(takeSnapshotTicket(), { ...snapshot, devices, activeUdid: udid, activeDevice: chosen });
+    showExpectedState({ ...snapshot, devices, activeUdid: udid, activeDevice: chosen });
   }
   try {
-    const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
-    if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+    if (res?.structuredContent) applyServerState(res.structuredContent as PrivateAppSnapshot);
   } catch (err: any) {
     showToast(String(err?.message || err));
   }
@@ -153,12 +152,11 @@ export function installMenus() {
     button.textContent = 'Booting…';
     setDisplayedFrameUdid(null);
     try {
-      const ticket = takeSnapshotTicket();
       const res: any = await app.callServerTool({
         name: 'app_select_device',
         arguments: { udid: snapshot.activeUdid, boot: true },
       });
-      if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+      if (res?.structuredContent) applyServerState(res.structuredContent as PrivateAppSnapshot);
     } catch (err: any) {
       showToast(String(err?.message || err));
       button.disabled = false;

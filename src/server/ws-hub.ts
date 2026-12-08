@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { DeviceInfo, FoldScreen, FoldState, FramePayload, HardwareButton, LogEntry, Orientation, VideoChunk, VideoConfig } from '../shared/types.js';
+import type { DeviceInfo, FoldScreen, FoldState, FramePayload, HardwareButton, LogEntry, Orientation, PublicAppSnapshot, VideoChunk, VideoConfig } from '../shared/types.js';
 import type { FrameStreamHandle, VideoStreamHandle } from '../driver/backend.js';
 import { LEFT_SHIFT, resolveHidKey, splitUtf8, textToKeyStrokes } from '../driver/hid-keys.js';
 import type { SimInputSession } from '../driver/sim-input.js';
@@ -22,6 +22,13 @@ const VIDEO_KEY_FLAG = 1;
 const VIDEO_SCREEN_FLAG: Record<FoldScreen, number> = { cover: 2, inner: 4 };
 /** The shares of a screen's size the video is encoded at (see encodeScale). */
 const ENCODE_SCALES = [0.5, 0.75, 1];
+/**
+ * Parts of the state that reach the panes in messages of their own as they change, many times a second while the
+ * hinge moves: a change in them alone does not push the state (it carries their newest values when it is pushed).
+ */
+const LIVE_STATE_FIELDS = new Set(['hinge']);
+/** The state as the panes see it, without its version (see SimulatorWsHub.setStateSource). */
+export type AppState = Omit<PublicAppSnapshot, 'stateVersion'>;
 /** A pane that has not said how large it draws this long after connecting is taken to draw at full size. */
 const VIEW_SCALE_GRACE_MS = 1000;
 /** Log lines go to the panes together this often, at most this many at a time (a pane keeps 1000). */
@@ -62,6 +69,11 @@ interface ClientState {
   drainWatch: NodeJS.Timeout | null;
   /** The pane takes log lines in batches (declared with ?logs=batched); otherwise one message a line. */
   logBatches: boolean;
+  /**
+   * The pane takes the server's state as it changes (declared with ?state=push). Otherwise it is told the state changed
+   * and asks for it.
+   */
+  pushState: boolean;
   /**
    * How large the pane draws the screen, as a share of the screen's own pixels (from `view_scale` messages); null
    * until it says. A pane that has not said within VIEW_SCALE_GRACE_MS of connecting gets the full size.
@@ -277,6 +289,11 @@ export class SimulatorWsHub {
   private deviceWatch: NodeJS.Timeout | null = null;
   private deviceWatchBusy = false;
   private lastDeviceKey: string | null = null;
+  /** Builds the state the panes show (see setStateSource), the last one pushed (see currentState), and its version. */
+  private stateSource: (() => AppState) | null = null;
+  private pushedState = '';
+  private stateVersion = 0;
+  private statePush: NodeJS.Immediate | null = null;
   private port = 0;
 
   /**
@@ -330,6 +347,7 @@ export class SimulatorWsHub {
         h264: url.searchParams.get('video') === 'h264',
         bothScreens: url.searchParams.get('screens') === 'both',
         logBatches: url.searchParams.get('logs') === 'batched',
+        pushState: url.searchParams.get('state') === 'push',
       });
     });
   }
@@ -393,6 +411,41 @@ export class SimulatorWsHub {
     }
   }
 
+  /** How the state the panes show is built, from what the server already knows (it reads nothing new). */
+  setStateSource(source: () => AppState): void {
+    this.stateSource = source;
+  }
+
+  /**
+   * Something the panes show may have changed: once the work under way is done, the state is built and, if it differs
+   * from the one last pushed, pushed to the panes (see currentState). Many calls meanwhile make one push.
+   */
+  publishState(): void {
+    if (this.statePush || !this.stateSource) return;
+    this.statePush = setImmediate(() => {
+      this.statePush = null;
+      this.currentState();
+    });
+  }
+
+  /**
+   * The state the panes show, built now, with its version; pushed first when it differs from the one last pushed. The
+   * version follows the clock, so a restarted server's states are newer than any its predecessor sent.
+   */
+  currentState(): PublicAppSnapshot | null {
+    if (!this.stateSource) return null;
+    const state = this.stateSource();
+    const compared = JSON.stringify(state, (name, value) => (LIVE_STATE_FIELDS.has(name) ? undefined : value));
+    if (compared !== this.pushedState) {
+      this.pushedState = compared;
+      this.stateVersion = Math.max(this.stateVersion + 1, Date.now());
+      const pushed = JSON.stringify({ type: 'state', state: { ...state, stateVersion: this.stateVersion } });
+      const changed = JSON.stringify({ type: 'state_changed' });
+      for (const [ws, client] of this.clientState) if (ws.readyState === 1) ws.send(client.pushState ? pushed : changed);
+    }
+    return { ...state, stateVersion: this.stateVersion };
+  }
+
   broadcastJson(payload: unknown): void {
     const text = JSON.stringify(payload);
     for (const ws of this.clients) {
@@ -446,7 +499,7 @@ export class SimulatorWsHub {
     }
   }
 
-  private handleConnection(ws: WebSocket, declared: { h264: boolean; bothScreens: boolean; logBatches: boolean }): void {
+  private handleConnection(ws: WebSocket, declared: { h264: boolean; bothScreens: boolean; logBatches: boolean; pushState: boolean }): void {
     this.clients.add(ws);
     this.startDeviceWatch();
     const { h264 } = declared;
@@ -457,6 +510,8 @@ export class SimulatorWsHub {
     setTimeout(() => {
       if (this.clientState.get(ws) === state && state.viewScale === null) this.applyEncodeScale();
     }, VIEW_SCALE_GRACE_MS).unref?.();
+    // Built before this pane is listed, so a state new to everyone goes to the others and once (below) to it.
+    const current = state.pushState ? this.currentState() : null;
     this.clientState.set(ws, state);
     ws.send(
       JSON.stringify({
@@ -467,6 +522,7 @@ export class SimulatorWsHub {
         features: { touch: true, twoFingers: true, hinge: true, viewScale: true },
       }),
     );
+    if (current) ws.send(JSON.stringify({ type: 'state', state: current }));
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
       ws.send(JSON.stringify({ type: 'orientation', ...this.lastOrientation }));
     }
@@ -993,7 +1049,7 @@ export class SimulatorWsHub {
     const before = this.manager.foldState(udid)?.position;
     if (!this.manager.setFoldHinge(udid, degrees)) return;
     this.broadcastJson({ type: 'hinge', udid, degrees });
-    if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: 'state_changed' });
+    if (this.manager.foldState(udid)?.position !== before) this.publishState();
   }
 
   /**
@@ -1020,7 +1076,7 @@ export class SimulatorWsHub {
         if (this.videos.size > 0) this.followScreenInUse(udid);
         else this.restartFrameStream();  // screenshots come from the screen in use
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
-        this.broadcastJson({ type: 'state_changed' });
+        this.publishState();
       } catch {
       } finally {
         this.screenCheck = null;
@@ -1292,7 +1348,7 @@ export class SimulatorWsHub {
     const key = this.deviceKey();
     if (key === this.lastDeviceKey) return;
     this.restartStream();  // stops streams for a device that went away, starts them for one that booted
-    this.broadcastJson({ type: 'state_changed' });
+    this.publishState();
   }
 
   /** Video only when every viewer can decode H.264; one viewer without it moves everyone to image frames. */
