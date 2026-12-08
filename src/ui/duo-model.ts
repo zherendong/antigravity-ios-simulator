@@ -23,22 +23,31 @@ export interface DuoPose {
    * and the left half swings about it.
    */
   right?: number;
+  /**
+   * How much the view follows the device opening while the cover faces the viewer, 0 to 1 (see viewFollowsOpening):
+   * 1 while the hinge is being moved by hand, so a device being opened is seen opening; 0 at rest, where the cover in
+   * use faces the viewer at any angle. 0 unless given.
+   */
+  follow?: number;
 }
 
 /**
- * With the cover in use, how far the view follows the device opening, 0 to 1: up to 45 degrees the cover faces the
- * viewer with the right half behind it; by 105 the right half faces the viewer and the cover swings away from it like
- * a book's front, so a device being opened is seen opening, and turning to the inner screen is a small turn.
+ * How far the view follows a device being opened with the cover facing the viewer, 0 to 1: up to 45 degrees the cover
+ * faces the viewer with the right half behind it; by 105 the right half faces the viewer and the cover swings away
+ * from it like a book's front, so turning to the inner screen is a small turn.
  */
 function viewFollowsOpening(hinge: number): number {
   const t = Math.max(0, Math.min(1, (hinge - 45) / 60));
   return t * t * (3 - 2 * t);
 }
 
-/** Where the right half is turned for a hinge angle, with the inner screen facing the viewer (0) or the cover (1). */
-export function rightTurnFor(hinge: number, cover: number): number {
+/**
+ * Where the right half is turned for a hinge angle, with the inner screen facing the viewer (`cover` 0) or the cover
+ * (1), and the view following the opening by `follow` (see DuoPose.follow).
+ */
+export function rightTurnFor(hinge: number, cover: number, follow = 0): number {
   const open = (180 - hinge) / 2;
-  const behindCover = -hinge * (1 - viewFollowsOpening(hinge));
+  const behindCover = -hinge * (1 - follow * viewFollowsOpening(hinge));
   return open + (behindCover - open) * cover;
 }
 
@@ -50,7 +59,7 @@ export function rightTurnFor(hinge: number, cover: number): number {
 export function halfTurns(pose: DuoPose): { left: number; right: number; shift: number } {
   const hinge = Math.max(0, Math.min(180, pose.hinge));
   const c = Math.max(0, Math.min(1, pose.cover));
-  const right = pose.right ?? rightTurnFor(hinge, c);
+  const right = pose.right ?? rightTurnFor(hinge, c, Math.max(0, Math.min(1, pose.follow ?? 0)));
   // The halves are the hinge angle apart: 180 less the sum of their turns.
   const left = 180 - hinge - right;
   // Each half's outer edge, across the view from the hinge (in half widths): the middle of what the device spans.

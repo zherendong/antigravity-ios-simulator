@@ -39817,12 +39817,14 @@ var SimulatorWsHub = class {
     }
   }
   /**
-   * Re-reads the screen in use until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
-   * or `stillWanted` says a newer request took over.
+   * Re-reads the screen in use until it is `wanted`, `ms` pass, or `stillWanted` says a newer request took over. With
+   * none wanted, until SpringBoard has settled after a hinge move that takes `moveMs`: two reads in a row, both begun
+   * after the hinge stopped, that find one screen lit, the same one.
    */
-  async waitForScreen(udid, wanted, ms, stillWanted = () => true) {
+  async waitForScreen(udid, wanted, ms, stillWanted = () => true, moveMs = 0) {
     const deadline = Date.now() + ms;
-    let last = this.manager.foldScreen(udid);
+    const stopped = Date.now() + moveMs + SETTLE_GRACE_MS;
+    let last = null;
     let held = 0;
     while (Date.now() < deadline && stillWanted()) {
       await sleep(SCREEN_FAST_MS);
@@ -39830,12 +39832,13 @@ var SimulatorWsHub = class {
       const now = this.manager.foldScreen(udid);
       if (wanted) {
         if (now === wanted) return;
-      } else if (now === last) {
-        if (++held >= 4) return;
-      } else {
-        last = now;
-        held = 0;
+        continue;
       }
+      const settledAt = this.manager.foldSettledAt(udid);
+      const settled = settledAt !== null && settledAt >= stopped;
+      held = !settled ? 0 : now === last ? held + 1 : 1;
+      last = now;
+      if (held >= 2) return;
     }
   }
   /**
@@ -39905,8 +39908,7 @@ var SimulatorWsHub = class {
         return this.manager.foldState(udid);
       }
       const wanted = heading;
-      if (!wanted) await this.waitForScreen(udid, null, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
-      else if (released) await this.checkScreens(udid);
+      if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
       else await this.waitForSwitch(udid, wanted, sweepMs, current);
       if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
         const end = wanted === "inner" ? 180 : 0;

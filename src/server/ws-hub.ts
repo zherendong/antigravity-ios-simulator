@@ -894,12 +894,16 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Re-reads the screen in use until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
-   * or `stillWanted` says a newer request took over.
+   * Re-reads the screen in use until it is `wanted`, `ms` pass, or `stillWanted` says a newer request took over. With
+   * none wanted, until SpringBoard has settled after a hinge move that takes `moveMs`: two reads in a row, both begun
+   * after the hinge stopped, that find one screen lit, the same one.
    */
-  private async waitForScreen(udid: string, wanted: FoldScreen | null, ms: number, stillWanted: () => boolean = () => true): Promise<void> {
+  private async waitForScreen(
+    udid: string, wanted: FoldScreen | null, ms: number, stillWanted: () => boolean = () => true, moveMs = 0,
+  ): Promise<void> {
     const deadline = Date.now() + ms;
-    let last = this.manager.foldScreen(udid);
+    const stopped = Date.now() + moveMs + SETTLE_GRACE_MS;
+    let last: FoldScreen | null = null;
     let held = 0;
     while (Date.now() < deadline && stillWanted()) {
       await sleep(SCREEN_FAST_MS);
@@ -907,12 +911,13 @@ export class SimulatorWsHub {
       const now = this.manager.foldScreen(udid);
       if (wanted) {
         if (now === wanted) return;
-      } else if (now === last) {
-        if (++held >= 4) return;
-      } else {
-        last = now;
-        held = 0;
+        continue;
       }
+      const settledAt = this.manager.foldSettledAt(udid);
+      const settled = settledAt !== null && settledAt >= stopped;
+      held = !settled ? 0 : now === last ? held + 1 : 1;
+      last = now;
+      if (held >= 2) return;
     }
   }
 
@@ -994,10 +999,9 @@ export class SimulatorWsHub {
         return this.manager.foldState(udid);
       }
       const wanted = heading;
-      // SpringBoard mostly follows a sweep, but seldom a slider dragged in small steps: after a release, unless it has
-      // already moved, fold all the way at once.
-      if (!wanted) await this.waitForScreen(udid, null, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
-      else if (released) await this.checkScreens(udid);
+      // SpringBoard picks the screen about a second after the hinge stops, a released slider's included (both screens
+      // stay lit until then). Folding further before it has picked would replay its change of screen.
+      if (!wanted) await this.waitForScreen(udid, null, sweepMs + FOLD_WAIT_MS, current, sweepMs);
       else await this.waitForSwitch(udid, wanted, sweepMs, current);
       if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
         // SpringBoard follows a fold all the way (shut, or flat open) more reliably, and failing that picks the screen

@@ -95,8 +95,24 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   let lit: 'cover' | 'inner' = 'cover';
   let known: 'cover' | 'inner' | null = null;
   let foldHinge = 0;
-  // `stuck`: no hinge move switches screens; putting the device to sleep and waking it does.
-  const springBoard = { opensIgnored: 0, closesIgnored: 0, stuck: false };
+  // `stuck`: no hinge move switches screens; putting the device to sleep and waking it does. `decideMs`: a move that
+  // switches lights both screens, and SpringBoard moves to the new one this long after the hinge stops.
+  // `betweenPick`: the screen a move ending between 80 and 100 degrees leaves SpringBoard on (none: it stays).
+  const springBoard = { opensIgnored: 0, closesIgnored: 0, stuck: false, decideMs: 0, betweenPick: null as 'cover' | 'inner' | null };
+  let bothLit = false;
+  let deciding: ReturnType<typeof setTimeout> | null = null;
+  const switchTo = (screen: 'cover' | 'inner') => {
+    if (!springBoard.decideMs) {
+      lit = screen;
+      return;
+    }
+    bothLit = true;
+    deciding = setTimeout(() => {
+      lit = screen;
+      bothLit = false;
+      deciding = null;
+    }, springBoard.decideMs);
+  };
   let asleep = false;
   let screenInUse = 'cover';
   const session = {
@@ -132,13 +148,18 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       setTimeout(() => {
         session.hinge = degrees;
         callbacks.onHinge?.(degrees);
+        if (deciding) clearTimeout(deciding);  // the hinge moved again: SpringBoard waits for it to stop
+        deciding = null;
+        bothLit = false;
         if (springBoard.stuck) return;
         if (degrees >= 100 && lit === 'cover') {
           if (springBoard.opensIgnored > 0) springBoard.opensIgnored--;
-          else lit = 'inner';
+          else switchTo('inner');
         } else if (degrees <= 80 && lit === 'inner') {
           if (springBoard.closesIgnored > 0) springBoard.closesIgnored--;
-          else lit = 'cover';
+          else switchTo('cover');
+        } else if (degrees > 80 && degrees < 100 && springBoard.betweenPick && springBoard.betweenPick !== lit) {
+          switchTo(springBoard.betweenPick);
         }
       }, 10);
     },
@@ -177,7 +198,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       return { stop() {}, requestKeyframe() {} };
     },
     foldScreen: () => known ?? 'cover',
-    foldSettledAt: () => Date.now(),  // this SpringBoard decides at once
+    foldSettledAt: () => (bothLit ? null : Date.now()),
     foldState: () => (known ? { position: foldPositionAt(foldHinge), hinge: foldHinge, screen: known } : null),
     innerScreenTurn: () => 4,
     refreshFoldScreens: async () => {
@@ -524,6 +545,26 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual([
       'hinge 80 150', 'hinge 110 150', 'hinge 140 150', 'hinge 140 120', 'hinge 180 300', 'hinge 140 300',
     ]);
+  }, 10_000);
+
+  it('waits for SpringBoard to pick the screen after a slider release, without folding further', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    made.springBoard.decideMs = 1200;  // both screens lit until SpringBoard picks one, a second or so after the hinge stops
+    for (const degrees of [80, 110, 140]) await hub.fold(UDID, degrees, true);
+    expect(await hub.fold(UDID, 140)).toMatchObject({ screen: 'inner' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 80 150', 'hinge 110 150', 'hinge 140 150', 'hinge 140 120']);
+  }, 10_000);
+
+  it('reports the screen SpringBoard settles on after a fold between 80 and 100 degrees', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    await hub.fold(UDID, 60);
+    made.springBoard.decideMs = 1200;
+    made.springBoard.betweenPick = 'inner';  // both screens lit until SpringBoard moves to the inner one
+    expect(await hub.fold(UDID, 95)).toMatchObject({ screen: 'inner' });
   }, 10_000);
 
   it("moves the hinge as a pane's slider is dragged, over the live connection", async () => {

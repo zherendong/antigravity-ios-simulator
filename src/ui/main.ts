@@ -926,6 +926,12 @@ let hingeAnimation: { from: number; to: number; start: number; ms: number; then?
 let facingAnimation: { from: number; to: number; rightFrom: number; start: number; ms: number } | null = null;
 /** The right half's turn while the device turns over (see DuoPose.right); null otherwise. */
 let shownRight: number | null = null;
+/**
+ * How much the view follows the opening with the cover facing (see DuoPose.follow): it eases to 1 while the slider is
+ * dragged, and back to 0 once the fold has ended, so the cover in use faces the viewer at rest.
+ */
+let shownFollow = 0;
+let followAnimation: { from: number; to: number; start: number; ms: number } | null = null;
 let hingeFrame: number | null = null;
 let hingeDragging = false;
 /** The screen left, which goes dark once the device has turned away from it. */
@@ -1052,7 +1058,9 @@ function syncFold() {
     pendingScreen = null;
     hingeAnimation = null;
     facingAnimation = null;
+    followAnimation = null;
     shownRight = null;
+    shownFollow = 0;
     foldSyncedUdid = null;
     setShownScreen('cover');
     shownHinge = 180;
@@ -1068,7 +1076,9 @@ function syncFold() {
     setShownScreen(fold.screen);
     hingeAnimation = null;
     facingAnimation = null;
+    followAnimation = null;
     shownRight = null;
+    shownFollow = 0;
     shownHinge = fold.hinge;
     shownFacing = facingFor(fold.screen);
     updateModel();
@@ -1162,8 +1172,15 @@ function animateFacing(to: number, ms = TURN_MS) {
     shownRight = null;
     return;
   }
-  const rightFrom = shownRight ?? rightTurnFor(shownHinge, shownFacing);
+  const rightFrom = shownRight ?? rightTurnFor(shownHinge, shownFacing, shownFollow);
   facingAnimation = { from: shownFacing, to, rightFrom, start: performance.now(), ms };
+  if (hingeFrame === null) scheduleHingeStep();
+}
+
+/** Eases how much the view follows the opening (see shownFollow) toward `to`. */
+function animateFollow(to: number, ms = TURN_MS) {
+  if (Math.abs(to - (followAnimation?.to ?? shownFollow)) < 0.001) return;
+  followAnimation = { from: shownFollow, to, start: performance.now(), ms };
   if (hingeFrame === null) scheduleHingeStep();
 }
 
@@ -1184,7 +1201,13 @@ function stepHinge(now: number) {
   const ease = (t: number) => 1 - Math.pow(1 - t, 3);
   const hinge = hingeAnimation;
   const facing = facingAnimation;
-  if (!hinge && !facing) return;
+  const follow = followAnimation;
+  if (!hinge && !facing && !follow) return;
+  if (follow) {
+    const t = Math.min(1, (now - follow.start) / follow.ms);
+    shownFollow = follow.from + (follow.to - follow.from) * ((1 - Math.cos(Math.PI * t)) / 2);
+    if (t >= 1) followAnimation = null;
+  }
   let hingeDone = false;
   if (hinge) {
     // A fold eases in and out like a hinge moved by hand; the short steps of a dragged slider only ease out.
@@ -1201,7 +1224,7 @@ function stepHinge(now: number) {
     // The right half moves straight from where it was to where it ends up, for the angle the hinge is heading to; the
     // left half swings about it.
     const heading = hingeAnimation?.to ?? shownHinge;
-    shownRight = facing.rightFrom + (rightTurnFor(heading, facing.to) - facing.rightFrom) * e;
+    shownRight = facing.rightFrom + (rightTurnFor(heading, facing.to, shownFollow) - facing.rightFrom) * e;
     if (t >= 1) {
       facingAnimation = null;
       shownRight = null;
@@ -1216,7 +1239,7 @@ function stepHinge(now: number) {
     const fold = activeFold();
     if (fold && !paneFolding() && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
   }
-  if (hingeAnimation || facingAnimation) scheduleHingeStep();
+  if (hingeAnimation || facingAnimation || followAnimation) scheduleHingeStep();
 }
 
 /** Shows the model or the flat frame, poses the model as drawn now, and moves the fold controls with it. */
@@ -1226,7 +1249,7 @@ function updateModel() {
   $('bezel').classList.toggle('folded', shown);
   duoHost.classList.toggle('visible', shown);
   if (!shown) return;
-  duoModel.setPose({ hinge: shownHinge, cover: shownFacing, ...(shownRight === null ? {} : { right: shownRight }) });
+  duoModel.setPose({ hinge: shownHinge, cover: shownFacing, follow: shownFollow, ...(shownRight === null ? {} : { right: shownRight }) });
   paintModelScreen();
 }
 
@@ -1277,8 +1300,10 @@ async function foldTo(degrees: number) {
   lastHingeSent = performance.now();
   await runControl('fold', { angle: degrees });
   ownFoldUntil = performance.now() + 1500;  // reports already on their way may still carry the old angle
-  // The server has waited for SpringBoard to move to the screen: what it reports now stands.
+  // The server has waited for SpringBoard to move to the screen: what it reports now stands, and the screen in use
+  // turns to face the viewer (a cover SpringBoard kept at a wide angle included).
   if (pendingScreen && !hingeAnimation) endPendingScreen();
+  if (!hingeDragging) animateFollow(0);
   void refreshState(false).catch(() => {});
 }
 
@@ -1293,6 +1318,7 @@ function foldDevice(position: FoldPosition) {
 $('hinge-range').addEventListener('input', () => {
   const degrees = Number($<HTMLInputElement>('hinge-range').value);
   hingeDragging = true;
+  animateFollow(1);  // a device opened by hand is seen opening
   $('hinge-value').textContent = `${degrees}°`;
   // The screen the angle calls for shows at once; SpringBoard moves there once the slider stops (the server's video
   // is already on it).
