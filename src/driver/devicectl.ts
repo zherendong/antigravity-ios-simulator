@@ -14,8 +14,9 @@ export interface SimScreen {
   /** Its backlight is on (also dimmed, as on the lock screen after a wake). While the hinge moves both screens are lit. */
   lit: boolean;
   /**
-   * The system shows its interface on this screen. It moves to the other screen about half a second after the hinge
-   * stops, when the move calls for it; older Xcode versions may not report it.
+   * Marked active: while both screens are lit, the one the system shows its interface on. It moves to the other screen
+   * about a second after the hinge stops, when the move calls for it; with only one screen lit it can lag behind (as
+   * after a wake). Older Xcode versions may not report it.
    */
   active: boolean;
   /** How far the screen is turned clockwise from its panel's own orientation, in quarter turns (the inner screen of an open iPhone Duo is turned once). */

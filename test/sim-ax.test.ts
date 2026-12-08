@@ -359,12 +359,16 @@ describe('BackendManager element tree', () => {
     expect(manager.setFoldHinge(UDID, 130)).toBe(true);
     expect(manager.getActiveDevice()?.fold).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
     expect(manager.setFoldHinge(UDID, 130.4)).toBe(false);
-    // While the hinge moves both screens are lit: the one the system shows its interface on is in use.
+    // While the hinge moves both screens are lit: the one the system shows its interface on (marked active) is in use.
     manager.screens = duoScreens('inner').map((screen) => ({ ...screen, lit: true }));
     manager.setFoldHinge(UDID, 60);
     expect(await manager.refreshFoldScreens(UDID)).toBe(false);
     expect(manager.foldScreen(UDID)).toBe('inner');
     expect(manager.foldSettledAt(UDID)).toBeNull();  // SpringBoard has not decided yet
+    // With one screen lit, that one is in use, whatever the active mark says (it can lag, as after a wake).
+    manager.screens = duoScreens('inner').map((screen) => ({ ...screen, active: screen.primary }));
+    expect(await manager.refreshFoldScreens(UDID)).toBe(false);
+    expect(manager.foldScreen(UDID)).toBe('inner');
     // Where devicectl does not say (older Xcode versions), both lit or neither, the hinge decides: the inner screen
     // from 90 degrees.
     manager.screens = duoScreens('inner').map((screen) => ({ ...screen, lit: true, active: false }));

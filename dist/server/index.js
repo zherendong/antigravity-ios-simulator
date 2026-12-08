@@ -35486,10 +35486,10 @@ var BackendManager = class {
     return readScreens(udid, this.env.developerDir);
   }
   /**
-   * Reads which of a foldable's screens is in use and records it; resolves to true when that changed. devicectl
-   * marks the screen the system shows its interface on as active. The backlight alone says less: while the hinge
-   * moves both screens are lit, and the one left can stay lit for seconds after the switch. Other devices (one
-   * screen) change nothing.
+   * Reads which of a foldable's screens is in use and records it; resolves to true when that changed. With one screen
+   * lit, that one. While the hinge moves both are lit, and the one left can stay lit for seconds after a switch; then
+   * devicectl's active mark tells which one the system shows its interface on (with one screen lit the mark can be
+   * stale, as after a wake). Other devices (one screen) change nothing.
    */
   async refreshFoldScreens(udid) {
     const readAt = Date.now();
@@ -35499,7 +35499,7 @@ var BackendManager = class {
     if (!cover || !inner) return false;
     const before = this.foldScreens.get(udid)?.lit;
     const hinge = this.foldHinges.get(udid);
-    const lit = cover.active !== inner.active ? inner.active ? "inner" : "cover" : cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
+    const lit = cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : cover.active !== inner.active ? inner.active ? "inner" : "cover" : hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
     this.foldScreens.set(udid, { cover, inner, lit, readAt });
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) {
