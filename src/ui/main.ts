@@ -61,11 +61,12 @@ let lastRemeasureKey: string | null = null;
  * The newest frame. Video frames come in the panel's portrait layout; image frames (screenshots) come upright
  * for the app and carry `turn`, the clockwise degrees that put them in the panel's layout.
  */
-let lastFrame: { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHeight: number; turn: number } | null = null;
+/** The newest frame, and for a foldable's video the screen it shows (image frames do not say). */
+let lastFrame: { source: VideoFrame | ImageBitmap; sourceWidth: number; sourceHeight: number; turn: number; screen?: FoldScreen } | null = null;
 /** Device and app orientations the in-simulator helper reported over the WebSocket (UIKit numbering). */
 let reportedDevice: UIKitOrientation | null = null;
 let reportedScreen: UIKitOrientation | null = null;
-/** For a foldable, the screen the last report describes (the server reports the device held by its lit screen). */
+/** For a foldable, the screen the last report describes (the server reports the device held by its screen in use). */
 let reportedFoldScreen: FoldScreen | null = null;
 /** Where a rotate press is turning the device, shown at once and kept until the helper confirms it. */
 let requestedDevice: { orientation: UIKitOrientation; until: number } | null = null;
@@ -215,9 +216,18 @@ async function drawImageFrame(gen: number, udid: string, blob: Blob) {
   rendering = false;
 }
 
-function keepLastFrame(source: VideoFrame | ImageBitmap, sourceWidth: number, sourceHeight: number, turn = 0) {
+function keepLastFrame(source: VideoFrame | ImageBitmap, sourceWidth: number, sourceHeight: number, turn = 0, screen?: FoldScreen) {
   if (lastFrame && lastFrame.source !== source) lastFrame.source.close();
-  lastFrame = { source, sourceWidth, sourceHeight, turn };
+  lastFrame = { source, sourceWidth, sourceHeight, turn, screen };
+}
+
+/**
+ * The newest frame belongs on the screen drawn now: a foldable's video frame when it comes from that screen, an image
+ * frame (which does not say) once the pane is not switching screens ahead of the server.
+ */
+function lastFrameFits(): boolean {
+  if (!lastFrame) return false;
+  return lastFrame.screen ? lastFrame.screen === shownScreen : !pendingScreen;
 }
 
 /** The last frame's size in the panel's portrait layout. */
@@ -254,8 +264,7 @@ function clearLastFrame() {
  */
 function drawLastFrame() {
   const panel = lastFramePanelSize();
-  if (!lastFrame || !panel) return;
-  if (pendingScreen) return;  // frames still come from the screen being left
+  if (!lastFrame || !panel || !lastFrameFits()) return;
   // The device may be turned, so the on-screen size comes from the box and zoom, not the rotated bounds.
   const dpr = window.devicePixelRatio || 1;
   const width = Math.min(panel.width, Math.round(currentScreenBox.width * currentScale * dpr));
@@ -378,13 +387,13 @@ function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
   try {
     // While Inspect/Annotate freeze the picture, keep decoding (so the decoder stays in sync) but do not paint.
     if (gen !== transportGen || (snapshot?.activeUdid && udid !== snapshot.activeUdid) || isScreenFrozen()) return;
-    // A foldable's frames show only on the screen they come from: while the pane draws the other screen (switching,
-    // before the stream has restarted on it), they would show that screen's picture turned the wrong way.
-    if (activeFold() && videoStream?.screen && videoStream.screen !== shownScreen) return;
     const width = frame.displayWidth;
     const height = frame.displayHeight;
-    keepLastFrame(frame, width, height);
+    // A foldable's frames show only on the screen they come from. One from the other screen (the video moves to a
+    // fold's new screen as the fold starts) waits until the pane draws that screen.
+    keepLastFrame(frame, width, height, 0, activeFold() ? videoStream?.screen : undefined);
     kept = true;
+    if (!lastFrameFits()) return;
     notePaintedFrame(udid, width, height);  // may resize the screen box first
     drawLastFrame();
   } finally {
@@ -473,6 +482,7 @@ function startTransport() {
   try {
     serverSupportsTouch = false;
     serverSupportsTwoFingers = false;
+    serverSupportsHinge = false;
     const sock = new WebSocket(h264Supported ? `${url}&video=h264` : url);
     sock.binaryType = 'arraybuffer';
     ws = sock;
@@ -492,6 +502,7 @@ function startTransport() {
           if (msg.type === 'hello') {
             serverSupportsTouch = msg.features?.touch === true;
             serverSupportsTwoFingers = msg.features?.twoFingers === true;
+            serverSupportsHinge = msg.features?.hinge === true;
           } else if (msg.type === 'log' && msg.entry && msg.udid) {
             appendLog(String(msg.udid), msg.entry);
           } else if (msg.type === 'ack' && !msg.ok && msg.error) {
@@ -911,8 +922,8 @@ function targetHinge(): number {
 let lastHingeSent = 0;
 /** How long the pane's own drawing of a fold takes; the hinge itself moves in about half a second. */
 const FOLD_DRAW_MS = 450;
-/** A screen the pane switched to ahead of the server stands this long at most. */
-const PENDING_SCREEN_MS = 6000;
+/** A screen the pane switched to ahead of the server stands this long at most (a fold SpringBoard does not follow at once takes a few seconds). */
+const PENDING_SCREEN_MS = 9000;
 /** Below this angle a half-open foldable is drawn nearly closed when its inner screen first appears. */
 const UNFOLD_FROM = 40;
 const HALF_OPEN_DEGREES = 130;
@@ -932,7 +943,7 @@ function foldShown(): boolean {
   return Boolean(activeFold()) && shownScreen === 'inner' && shownHinge < 179.5 && uiMode === 'live';
 }
 
-/** Follows the server's report: the screen lit and the hinge angle. */
+/** Follows the server's report: the screen in use and the hinge angle. */
 function syncFold() {
   const fold = activeFold();
   if (!fold) {
@@ -944,16 +955,14 @@ function syncFold() {
     updateFoldControls();
     return;
   }
-  if (pendingScreen && (fold.screen === pendingScreen.screen || performance.now() > pendingScreen.until)) {
-    pendingScreen = null;
-    drawLastFrame();
-  }
-  if (!pendingScreen && fold.screen === 'cover' && shownScreen === 'inner') {
-    // Closed from elsewhere (the agent, another tool): fold the inner screen shut, then show the cover.
+  if (pendingScreen && (fold.screen === pendingScreen.screen || performance.now() > pendingScreen.until)) endPendingScreen();
+  if (!pendingScreen && fold.screen === 'cover' && shownScreen === 'inner' && !hingeDragging) {
+    // Closed from elsewhere (the agent, another tool): fold the inner screen shut, then show the cover. While the
+    // slider is dragged the pane draws the hinge where the slider is, so it switches screens at once instead.
     pendingScreen = { screen: 'cover', until: performance.now() + PENDING_SCREEN_MS };
     animateHinge(Math.min(shownHinge, UNFOLD_FROM), () => {
       setShownScreen('cover');
-      pendingScreen = null;
+      endPendingScreen();
     }, FOLD_DRAW_MS * 0.6);
   } else if (!pendingScreen) {
     setShownScreen(fold.screen);
@@ -964,7 +973,7 @@ function syncFold() {
 
 /**
  * Draws the device with `screen`. A change of screen turns the device at once (the inner screen is shown turned
- * a quarter) and unfolds it from nearly closed; the picture waits for the new screen's frames.
+ * a quarter) and unfolds it from nearly closed; the picture is the new screen's newest frame, or waits for one.
  */
 function setShownScreen(screen: FoldScreen) {
   if (screen === shownScreen) return;
@@ -973,14 +982,27 @@ function setShownScreen(screen: FoldScreen) {
   bezel.classList.add('instant');
   window.setTimeout(() => bezel.classList.remove('instant'), 80);
   if (screen === 'inner') shownHinge = Math.min(shownHinge, UNFOLD_FROM);
-  // The last picture belongs to the other screen; the box takes the new screen's size until its frames arrive.
-  clearLastFrame();
+  // The box takes the new screen's size until its frames arrive; one may have arrived already (see paintVideoFrame).
+  const waiting = lastFrame?.screen === screen ? lastFrame : null;
+  if (waiting) screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
+  else clearLastFrame();
   displayedFrameSize = null;
   updateScreenBoxSize();
   updateDeviceRotation();
   applyZoom();
+  const udid = displayedFrameUdid ?? snapshot?.activeUdid;
+  if (waiting && udid) {
+    notePaintedFrame(udid, waiting.sourceWidth, waiting.sourceHeight);
+    drawLastFrame();
+  }
   updateFoldView();
   if (screen === 'inner') animateHinge(targetHinge());  // unfold from nearly shut
+}
+
+/** The server has confirmed the screen the pane switched to (or it gave up on it): image frames draw again. */
+function endPendingScreen() {
+  pendingScreen = null;
+  drawLastFrame();
 }
 
 /** Moves the drawn hinge to `to` degrees (easing out), then runs `then`. */
@@ -1066,20 +1088,22 @@ function setSliderValue(degrees: number) {
   $('hinge-value').textContent = `${Math.round(degrees)}°`;
 }
 
-/** Folds to `degrees`, drawing the fold right away; the server's report then confirms or corrects it. */
 /**
- * Folds to `degrees`. A press of Closed, Half open or Open draws the change of screen right away (`ahead`); a slider
- * release keeps the screen that is lit until the server reports the other one, so the picture never goes blank
- * while SpringBoard decides.
+ * The screen a hinge angle calls for: the server sees to it that the inner screen is in use from 100 degrees and the
+ * cover up to 80 (see fold() in ws-hub.ts); between them, either.
  */
-async function foldTo(degrees: number, ahead = true) {
+function screenForHinge(degrees: number): FoldScreen | null {
+  return degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : null;
+}
+
+/** Folds to `degrees`, drawing the fold and the change of screen right away; the server's report then confirms or corrects it. */
+async function foldTo(degrees: number) {
   const fold = activeFold();
   if (!fold) return;
   // From here until the server has answered (and a moment after), this request is what the pane draws toward.
   ownFoldDegrees = degrees;
   ownFoldUntil = Infinity;
-  // The server sees to it that the inner screen is lit from 100 degrees and the cover up to 80 (see fold() in ws-hub.ts).
-  const expected: FoldScreen = !ahead ? shownScreen : degrees >= 100 ? 'inner' : degrees <= 80 ? 'cover' : shownScreen;
+  const expected = screenForHinge(degrees) ?? shownScreen;
   if (expected !== shownScreen) {
     pendingScreen = { screen: expected, until: performance.now() + PENDING_SCREEN_MS };
     if (expected === 'cover') {
@@ -1095,15 +1119,15 @@ async function foldTo(degrees: number, ahead = true) {
   lastHingeSent = performance.now();
   await runControl('fold', { angle: degrees });
   ownFoldUntil = performance.now() + 1500;  // reports already on their way may still carry the old angle
-  // The server has waited for the screen to light: what it reports now stands.
-  if (pendingScreen && !hingeAnimation) pendingScreen = null;
+  // The server has waited for SpringBoard to move to the screen: what it reports now stands.
+  if (pendingScreen && !hingeAnimation) endPendingScreen();
   void refreshState(false).catch(() => {});
 }
 
 function foldDevice(position: FoldPosition) {
   const fold = activeFold();
   if (!fold) return;
-  // Half open starts at 130 degrees, where the inner screen is lit; the slider moves it from there.
+  // Half open starts at 130 degrees, where the inner screen is in use; the slider moves it from there.
   if (fold.position === position) return;
   const degrees = position === 'closed' ? 0 : position === 'open' ? 180 : HALF_OPEN_DEGREES;
   if (position === 'half_open') {
@@ -1117,16 +1141,26 @@ $('hinge-range').addEventListener('input', () => {
   const degrees = Number($<HTMLInputElement>('hinge-range').value);
   hingeDragging = true;
   $('hinge-value').textContent = `${degrees}°`;
+  // The screen the angle calls for shows at once; SpringBoard moves there once the slider stops (the server's video
+  // is already on it).
+  const heading = screenForHinge(degrees);
+  if (heading && heading !== shownScreen) {
+    pendingScreen = { screen: heading, until: Infinity };
+    setShownScreen(heading);
+  }
+  if (pendingScreen) pendingScreen.until = Infinity;  // stands while the slider is held
   animateHinge(degrees, undefined, 80);
-  // While dragging, move the hinge as the slider goes (quick moves, at most every 120 ms).
+  // While dragging, move the hinge as the slider goes, at most every 120 ms: over the live connection, which keeps
+  // the moves in order and on time, else as quick tool calls.
   if (performance.now() - lastHingeSent > 120) {
     lastHingeSent = performance.now();
-    void runControl('fold', { angle: degrees, quick: true });
+    if (!sendHingeMove(degrees)) void runControl('fold', { angle: degrees, quick: true });
   }
 });
 $('hinge-range').addEventListener('change', () => {
   hingeDragging = false;
-  void foldTo(Number($<HTMLInputElement>('hinge-range').value), false);
+  if (pendingScreen) pendingScreen.until = performance.now() + PENDING_SCREEN_MS;
+  void foldTo(Number($<HTMLInputElement>('hinge-range').value));
 });
 
 /**
@@ -1294,6 +1328,8 @@ let pointerDownTs = 0;
 /** The connected server announced live touch in its hello; older servers only understand tap/swipe. */
 let serverSupportsTouch = false;
 let serverSupportsTwoFingers = false;
+/** The server takes a dragged hinge slider's moves over the WebSocket. */
+let serverSupportsHinge = false;
 /**
  * A finger streamed live over the WebSocket: down now, the newest position each display frame, lift on release.
  * `pair` marks a two-finger gesture, and `second` is where its other finger is.
@@ -1396,6 +1432,14 @@ function showPress(on: boolean) {
       screenCanvas.classList.remove('pressing');
     }, wait);
   }
+}
+
+function sendHingeMove(degrees: number): boolean {
+  const udid = snapshot?.activeUdid;
+  if (!ws || ws.readyState !== WebSocket.OPEN || !serverSupportsHinge || !udid || displayedFrameUdid !== udid) return false;
+  cmdSeq++;
+  ws.send(JSON.stringify({ type: 'hinge', degrees, expectedUdid: udid, seq: cmdSeq }));
+  return true;
 }
 
 function sendTouch(phase: 'down' | 'move' | 'up', pt: LogicalPoint, udid: string, second?: LogicalPoint | null): boolean {

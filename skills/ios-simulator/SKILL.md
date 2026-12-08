@@ -18,7 +18,7 @@ Use the `ios-simulator` MCP server's 4 compact tools (`sim_device`, `sim_inspect
 3. **Interact Precisely (`sim_interact`)**:
    - Prefer tapping by `identifier` or `label` when available, or use the center `(x, y)` of a node's `frame` from `sim_inspect`.
    - Zoom maps, photos and web pages with `action: "pinch"`: `scale` above 1 zooms in, below 1 zooms out, around `(x, y)` (default the screen center); `angle` turns the two fingers for rotation gestures.
-   - Fold a foldable such as the iPhone Duo with `action: "fold"` and `state: "closed"` (cover screen), `"open"` (inner screen, shown in landscape), or `"half_open"` with `angle` (1-179, default 130). The reply says which screen is lit; apps may lay out per half while half open. The screen size changes with it, so read the tree again before tapping by coordinates.
+   - Fold a foldable such as the iPhone Duo with `action: "fold"` and `state: "closed"` (cover screen), `"open"` (inner screen, shown in landscape), or `"half_open"` with `angle` (1-179, default 130). The reply says which screen is in use; apps may lay out per half while half open. If the simulator does not move to the expected screen, the fold may put the device to sleep and wake it, which leaves the lock screen (swipe up from the bottom edge to unlock). The screen size changes with it, so read the tree again before tapping by coordinates.
    - Before automating a multi-step sequence, check `sim_device(action="recent_user_actions")` if the user may have interacted with the simulator manually.
 4. **Stay Build-System Agnostic**:
    - This plugin intentionally does not wrap `xcodebuild`, Metro, or Flutter build commands.

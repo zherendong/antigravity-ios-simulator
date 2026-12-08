@@ -41,10 +41,10 @@ export function foldDegrees(state: unknown, angle: unknown): number | null {
   return state === 'half_open' ? (degrees > 0 && degrees < 180 ? degrees : null) : degrees >= 0 && degrees <= 180 ? degrees : null;
 }
 
-/** A fold's result as a sentence: position, hinge angle and the screen lit. */
+/** A fold's result as a sentence: position, hinge angle and the screen in use. */
 function describeFold(name: string, fold: FoldState): string {
   const angle = fold.position === 'half_open' ? ` (hinge at ${Math.round(fold.hinge)} degrees)` : '';
-  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen lit.`;
+  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen in use.`;
 }
 
 export const APP_URI = 'ui://ios-simulator/app.html';
@@ -175,7 +175,7 @@ const MODEL_TOOLS = [
           type: 'string',
           enum: ['closed', 'half_open', 'open'],
           description:
-            'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), where the inner screen is lit once it is past about 120.',
+            'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), with the inner screen in use from 100 degrees and the cover up to 80. If the simulator does not move to that screen, the fold may put the device to sleep and wake it, which leaves the lock screen.',
         },
         udid: { type: 'string' },
       },
@@ -583,7 +583,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
         const snapshot = await buildPublicSnapshot(action === 'open');
         const dev = snapshot.activeDevice;
         const summary = dev
-          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === 'half_open' ? ` at ${Math.round(dev.fold.hinge)} degrees` : ''}, ${dev.fold.screen} screen lit` : ''}), backend=${snapshot.capabilities.label}.`
+          ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) — screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === 'half_open' ? ` at ${Math.round(dev.fold.hinge)} degrees` : ''}, ${dev.fold.screen} screen in use` : ''}), backend=${snapshot.capabilities.label}.`
           : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} — ${snapshot.env.message}`;
         return {
           content: [{ type: 'text', text: summary }],
@@ -1089,10 +1089,12 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       } else if (action === 'fold') {
         const degrees = foldDegrees(payload.state, payload.angle);
         if (degrees === null) throw new Error('A fold needs state: "closed", "open" or "half_open", or an angle.');
-        // A slider being dragged sends quick moves; the last one, on release, waits for the screen.
+        // A slider being dragged sends quick moves (here only when the pane has no live connection); the last one, on
+        // release, waits for the screen. A quick move answers at once, without the full state.
         const result = await hub.fold(target.udid, degrees, payload.quick === true);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        if (payload.quick !== true) manager.coordinator.recordHumanStep({ kind: 'fold', summary: describeFold('It', result) });
+        if (payload.quick === true) return { content: [{ type: 'text', text: 'ok' }] };
+        manager.coordinator.recordHumanStep({ kind: 'fold', summary: describeFold('It', result) });
       } else if (action === 'appearance') {
         const appearance = (payload.appearance === 'light' ? 'light' : 'dark') as Appearance;
         await backend.setAppearance(target.udid, appearance);

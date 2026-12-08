@@ -42,7 +42,8 @@ export class BackendManager {
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
-  private foldScreens = new Map<string, { cover: SimScreen; inner: SimScreen; lit: FoldScreen }>();
+  /** A foldable's screens as last read, the screen in use, and when that read started. */
+  private foldScreens = new Map<string, { cover: SimScreen; inner: SimScreen; lit: FoldScreen; readAt: number }>();
   /** A foldable's hinge angle: the one last asked for, or else as the in-simulator helper reads it. */
   private foldHinges = new Map<string, number>();
   /** Simulators this manager is booting; they read as Booting until simctl reports them booted. */
@@ -262,29 +263,36 @@ export class BackendManager {
   }
 
   /**
-   * Reads which of a foldable's screens is lit and records it; resolves to true when the screen in use changed.
-   * The lit screen is in use. While SpringBoard switches, both screens read as lit for a second or two before the
-   * old one goes dark; then, and with neither lit (asleep), the hinge decides: the inner screen from 90 degrees.
-   * Other devices (one screen) change nothing.
+   * Reads which of a foldable's screens is in use and records it; resolves to true when that changed. devicectl
+   * marks the screen the system shows its interface on as active. The backlight alone says less: while the hinge
+   * moves both screens are lit, and the one left can stay lit for seconds after the switch. Other devices (one
+   * screen) change nothing.
    */
   async refreshFoldScreens(udid: string): Promise<boolean> {
+    const readAt = Date.now();
     const screens = await this.readScreens(udid);
     const cover = screens?.find((s) => s.primary);
     const inner = screens?.find((s) => !s.primary);
     if (!cover || !inner) return false;
     const before = this.foldScreens.get(udid)?.lit;
     const hinge = this.foldHinges.get(udid);
+    // The screen the system shows its interface on; without that, the one lit, and while both are (the hinge
+    // moving) or neither is (asleep), the one the hinge calls for.
     const lit: FoldScreen =
-      cover.lit !== inner.lit
-        ? inner.lit
+      cover.active !== inner.active
+        ? inner.active
           ? 'inner'
           : 'cover'
-        : hinge !== undefined
-          ? hinge >= 90
+        : cover.lit !== inner.lit
+          ? inner.lit
             ? 'inner'
             : 'cover'
-          : (before ?? 'cover');
-    this.foldScreens.set(udid, { cover, inner, lit });
+          : hinge !== undefined
+            ? hinge >= 90
+              ? 'inner'
+              : 'cover'
+            : (before ?? 'cover');
+    this.foldScreens.set(udid, { cover, inner, lit, readAt });
     const device = this.devicesCache.find((d) => d.udid === udid);
     if (device) {
       if (before !== lit && lit === 'cover') {
@@ -317,7 +325,21 @@ export class BackendManager {
     return this.foldScreens.get(udid)?.lit ?? 'cover';
   }
 
-  /** A foldable's position, hinge angle and lit screen, or null before its screens have been read (or for another device). */
+  /**
+   * When the last read of a foldable's screens, which found them settled (only the screen in use lit), started; null
+   * when it found them otherwise. While the hinge moves, and for about a second after it stops, both screens are lit;
+   * then either SpringBoard has moved to the other screen or it stays. A read takes a tenth of a second to seconds,
+   * so what it saw is from no earlier than its start.
+   */
+  foldSettledAt(udid: string): number | null {
+    const screens = this.foldScreens.get(udid);
+    if (!screens) return null;
+    const inUse = screens.lit === 'inner' ? screens.inner : screens.cover;
+    const other = screens.lit === 'inner' ? screens.cover : screens.inner;
+    return inUse.lit && !other.lit ? screens.readAt : null;
+  }
+
+  /** A foldable's position, hinge angle and screen in use, or null before its screens have been read (or for another device). */
   foldState(udid: string): FoldState | null {
     const screens = this.foldScreens.get(udid);
     if (!screens) return null;
@@ -536,13 +558,14 @@ export class BackendManager {
 
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
-   * (demo mode, environment not ready, non-macOS, or the helper is not built yet).
+   * (demo mode, environment not ready, non-macOS, or the helper is not built yet). A foldable's stream captures
+   * `screen`, by default the one lit now.
    */
-  startVideoStream(callbacks: VideoStreamCallbacks): VideoStreamHandle | null {
+  startVideoStream(callbacks: VideoStreamCallbacks, screen?: FoldScreen): VideoStreamHandle | null {
     if (this.demoMode || this.env.state !== 'ready' || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldScreen(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid));
   }
 
   /**

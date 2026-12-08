@@ -28,10 +28,13 @@ type SimAxTree = import('../src/driver/sim-ax.js').SimAxTree;
 const { parseScreens } = await import('../src/driver/devicectl.js');
 type SimScreen = import('../src/driver/devicectl.js').SimScreen;
 
-/** The iPhone Duo's screens as devicectl reads them, with the given one lit (none: asleep). */
-function duoScreens(lit: 'cover' | 'inner' | null): SimScreen[] {
+/** The iPhone Duo's screens as devicectl reads them, with the given one lit and in use (none: neither). */
+function duoScreens(used: 'cover' | 'inner' | null): SimScreen[] {
   const json = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'devicectl-displays-duo.json'), 'utf8'));
-  return parseScreens(json).map((screen) => ({ ...screen, lit: lit === (screen.primary ? 'cover' : 'inner') }));
+  return parseScreens(json).map((screen) => {
+    const on = used === (screen.primary ? 'cover' : 'inner');
+    return { ...screen, lit: on, active: on };
+  });
 }
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-sim-ax.mjs');
@@ -348,15 +351,23 @@ describe('BackendManager element tree', () => {
     expect(await manager.refreshFoldScreens(UDID)).toBe(true);
     expect(manager.getActiveDevice()).toMatchObject({ fold: { position: 'open', screen: 'inner' }, screenPoints: { width: 669, height: 951, scale: 3 } });
     expect(manager.foldScreen(UDID)).toBe('inner');
+    const readFrom = Date.now();
+    expect(manager.foldSettledAt(UDID)).toBeLessThanOrEqual(readFrom);  // only the screen in use is lit
     expect(manager.innerScreenTurn(UDID)).toBe(4);  // the system shows the inner screen turned a quarter
     const [listed] = await manager.refreshDevices();  // kept across a device list refresh
     expect(listed).toMatchObject({ fold: { screen: 'inner' }, screenPoints: { width: 669, height: 951 } });
     expect(manager.setFoldHinge(UDID, 130)).toBe(true);
     expect(manager.getActiveDevice()?.fold).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
     expect(manager.setFoldHinge(UDID, 130.4)).toBe(false);
-    // Switching, both screens read as lit; asleep, neither: the hinge decides, the inner screen from 90 degrees.
+    // While the hinge moves both screens are lit: the one the system shows its interface on is in use.
     manager.screens = duoScreens('inner').map((screen) => ({ ...screen, lit: true }));
     manager.setFoldHinge(UDID, 60);
+    expect(await manager.refreshFoldScreens(UDID)).toBe(false);
+    expect(manager.foldScreen(UDID)).toBe('inner');
+    expect(manager.foldSettledAt(UDID)).toBeNull();  // SpringBoard has not decided yet
+    // Where devicectl does not say (older Xcode versions), both lit or neither, the hinge decides: the inner screen
+    // from 90 degrees.
+    manager.screens = duoScreens('inner').map((screen) => ({ ...screen, lit: true, active: false }));
     expect(await manager.refreshFoldScreens(UDID)).toBe(true);
     expect(manager.foldScreen(UDID)).toBe('cover');
     manager.setFoldHinge(UDID, 130);

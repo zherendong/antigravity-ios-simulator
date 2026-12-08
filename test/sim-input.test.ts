@@ -95,7 +95,9 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
   let lit: 'cover' | 'inner' = 'cover';
   let known: 'cover' | 'inner' | null = null;
   let foldHinge = 0;
-  const springBoard = { opensIgnored: 0, closesIgnored: 0 };
+  // `stuck`: no hinge move switches screens; putting the device to sleep and waking it does.
+  const springBoard = { opensIgnored: 0, closesIgnored: 0, stuck: false };
+  let asleep = false;
   let screenInUse = 'cover';
   const session = {
     udid: UDID,
@@ -112,7 +114,15 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     keyboardReady,
     key: (usage: number, down: boolean) => void helperCalls.push(`key ${usage} ${down ? 'down' : 'up'}`),
     text: (text: string) => void helperCalls.push(`text ${text}`),
-    pressButton: (button: string, holdMs?: number) => void helperCalls.push(`button ${button} ${holdMs}`),
+    pressButton: (button: string, holdMs?: number) => {
+      helperCalls.push(`button ${button} ${holdMs}`);
+      if (button !== 'lock') return;
+      asleep = !asleep;
+      if (!asleep) {
+        springBoard.stuck = false;
+        lit = (session.hinge ?? 0) >= 90 ? 'inner' : 'cover';  // a wake lights the screen the hinge calls for
+      }
+    },
     stop: () => void helperCalls.push('stop'),
     foldReady: false,
     display: null as { name: 'cover' | 'inner'; width: number; height: number } | null,
@@ -122,6 +132,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
       setTimeout(() => {
         session.hinge = degrees;
         callbacks.onHinge?.(degrees);
+        if (springBoard.stuck) return;
         if (degrees >= 100 && lit === 'cover') {
           if (springBoard.opensIgnored > 0) springBoard.opensIgnored--;
           else lit = 'inner';
@@ -160,8 +171,13 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     ensureLogStream() {},
     stopLogStream() {},
     refreshDevices: async () => [],
-    startVideoStream: () => null,
+    // Video runs once a viewer that decodes H.264 connects; each start is noted with the screen it captures.
+    startVideoStream: (_c: unknown, screen?: string) => {
+      backendCalls.push(`video ${screen}`);
+      return { stop() {}, requestKeyframe() {} };
+    },
     foldScreen: () => known ?? 'cover',
+    foldSettledAt: () => Date.now(),  // this SpringBoard decides at once
     foldState: () => (known ? { position: foldPositionAt(foldHinge), hinge: foldHinge, screen: known } : null),
     innerScreenTurn: () => 4,
     refreshFoldScreens: async () => {
@@ -190,6 +206,8 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A slider's hold on the video lasts 3 seconds after its last move; the lit screen is re-read every 3 seconds after that. */
+const QUICK_AIM_WAIT_MS = 6500;
 
 async function connect(hub: SimulatorWsHub) {
   const ws = new WebSocket(hub.getWsUrl()!);
@@ -383,24 +401,79 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.backendCalls.filter((c) => c.startsWith('lit'))).toEqual(['lit inner', 'lit cover']);
   });
 
-  it('opens again when SpringBoard keeps the cover lit after an open', async () => {
+  it('opens flat and back when SpringBoard keeps the cover after an open', async () => {
     const made = setup(true);
     hub = made.hub;
     made.session.foldReady = true;
     made.springBoard.opensIgnored = 1;
-    expect(await hub.fold(UDID, 130)).toMatchObject({ screen: 'inner' });
-    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 130 500', 'hinge 40 250', 'hinge 130 350']);
+    expect(await hub.fold(UDID, 130)).toEqual({ position: 'half_open', hinge: 130, screen: 'inner' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 130 500', 'hinge 180 300', 'hinge 130 300']);
   }, 10_000);
 
-  it('closes again when SpringBoard keeps the inner screen lit after a close', async () => {
+  it('closes shut and back when SpringBoard keeps the inner screen after a close', async () => {
     const made = setup(true);
     hub = made.hub;
     made.session.foldReady = true;
     await hub.fold(UDID, 180);
     made.springBoard.closesIgnored = 1;
-    expect(await hub.fold(UDID, 60)).toMatchObject({ position: 'half_open', screen: 'cover' });
-    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 150 250', 'hinge 60 350']);
+    expect(await hub.fold(UDID, 60)).toEqual({ position: 'half_open', hinge: 60, screen: 'cover' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 0 300', 'hinge 60 300']);
   }, 10_000);
+
+  it('puts the device to sleep and wakes it, shut, when not even a fold all the way moves SpringBoard', async () => {
+    const made = setup(true);
+    hub = made.hub;
+    made.session.foldReady = true;
+    await hub.fold(UDID, 180);
+    made.springBoard.stuck = true;
+    expect(await hub.fold(UDID, 60)).toMatchObject({ position: 'half_open', screen: 'cover' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge') || c.startsWith('button'))).toEqual([
+      'hinge 180 500',
+      'hinge 60 500',
+      'hinge 0 300',
+      'button lock 50',
+      'button lock 50',
+      'hinge 60 300',
+    ]);
+    // Already shut, there is no further to fold: straight to sleep and wake.
+    await hub.fold(UDID, 180);
+    made.springBoard.stuck = true;
+    made.helperCalls.length = 0;
+    expect(await hub.fold(UDID, 0)).toMatchObject({ position: 'closed', screen: 'cover' });
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge') || c.startsWith('button'))).toEqual(['hinge 0 500', 'button lock 50', 'button lock 50']);
+  }, 25_000);
+
+  it("starts the video on a fold's new screen as the fold starts, and back on the lit screen if the fold does not take", async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    await new Promise((r) => ws.once('open', r));
+    made.session.foldReady = true;
+    await hub.fold(UDID, 0);
+    const videos = () => made.backendCalls.filter((c) => c.startsWith('video') || c.startsWith('lit'));
+    made.backendCalls.length = 0;
+    const opening = hub.fold(UDID, 180);
+    await sleep(50);
+    expect(videos()).toEqual(['video inner']);  // as the fold starts, before SpringBoard has switched
+    await opening;
+    expect(videos()).toEqual(['video inner', 'lit inner']);  // the inner screen lit: the video is already there
+    made.backendCalls.length = 0;
+    const closing = hub.fold(UDID, 0);
+    await sleep(50);
+    expect(videos()).toEqual(['video cover']);
+    await closing;
+    expect(videos()).toEqual(['video cover', 'lit cover']);  // the cover lit: the video is already there
+
+    // A close that never takes (the helper has no lock button here): the video goes back to the lit inner screen.
+    await hub.fold(UDID, 180);
+    made.backendCalls.length = 0;
+    made.springBoard.stuck = true;
+    made.session.pressButton = (button: string) => void made.helperCalls.push(`button ${button}`);
+    await hub.fold(UDID, 0);
+    expect(videos()).toEqual(['video cover', 'video inner']);
+    ws.close();
+  }, 20_000);
 
   it('holds a closed foldable upright while the hinge moves the app through the inner screen\'s orientation', async () => {
     const made = setup(true);
@@ -440,20 +513,61 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 180 500', 'hinge 60 500', 'hinge 0 500']);
   }, 10_000);
 
-  it('sweeps through at once on a slider release that finds the hinge already at its angle', async () => {
+  it('opens flat and back after a slider release that SpringBoard does not follow', async () => {
     const made = setup(true);
     hub = made.hub;
     made.session.foldReady = true;
     made.springBoard.opensIgnored = 3;  // a drag in small steps: SpringBoard keeps the cover
     for (const degrees of [80, 110, 140]) await hub.fold(UDID, degrees, true);
     await sleep(50);
-    const started = Date.now();
     expect(await hub.fold(UDID, 140)).toMatchObject({ screen: 'inner' });
-    expect(Date.now() - started).toBeLessThan(1500);  // no wait for a sweep that never happened
     expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual([
-      'hinge 80 120', 'hinge 110 120', 'hinge 140 120', 'hinge 140 500', 'hinge 50 250', 'hinge 140 350',
+      'hinge 80 150', 'hinge 110 150', 'hinge 140 150', 'hinge 140 120', 'hinge 180 300', 'hinge 140 300',
     ]);
   }, 10_000);
+
+  it("moves the hinge as a pane's slider is dragged, over the live connection", async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    made.session.foldReady = true;
+    await hub.fold(UDID, 140);  // the pane shows the slider once the foldable's state is known
+    made.helperCalls.length = 0;
+    const acks: any[] = [];
+    ws.on('message', (data) => {
+      const m = JSON.parse(String(data));
+      if (m.type === 'ack') acks.push(m);
+    });
+    for (const degrees of [130, 124, 118]) send(ws, { type: 'hinge', degrees });
+    await sleep(100);
+    expect(made.helperCalls.filter((c) => c.startsWith('hinge'))).toEqual(['hinge 130 150', 'hinge 124 150', 'hinge 118 150']);
+    expect(acks.map((a) => a.ok)).toEqual([true, true, true]);
+    ws.close();
+  });
+
+  it("keeps the video on the screen a dragged slider's angle calls for, until the drag rests", async () => {
+    const made = setup(true);
+    hub = made.hub;
+    await hub.start();
+    const ws = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    await new Promise((r) => ws.once('open', r));
+    made.session.foldReady = true;
+    await hub.fold(UDID, 60);
+    made.springBoard.opensIgnored = 100;  // SpringBoard stays on the cover throughout
+    const videos = () => made.backendCalls.filter((c) => c.startsWith('video'));
+    made.backendCalls.length = 0;
+    for (const degrees of [70, 90, 110, 120]) await hub.fold(UDID, degrees, true);
+    expect(videos()).toEqual(['video inner']);  // from 100 degrees
+    for (const degrees of [95, 85, 75]) await hub.fold(UDID, degrees, true);
+    expect(videos()).toEqual(['video inner', 'video cover']);  // back at 80 degrees, where the cover is in use
+    await hub.fold(UDID, 110, true);
+    expect(videos()).toEqual(['video inner', 'video cover', 'video inner']);
+    // The slider is not released (the pane went away): the video goes back to the screen in use.
+    await sleep(QUICK_AIM_WAIT_MS);
+    expect(videos()).toEqual(['video inner', 'video cover', 'video inner', 'video cover']);
+    ws.close();
+  }, 20_000);
 
   it('names fold positions by the hinge angle', () => {
     expect([0, 2, 3, 130, 177, 178, 180].map(foldPositionAt)).toEqual(['closed', 'closed', 'half_open', 'half_open', 'half_open', 'open', 'open']);

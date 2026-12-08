@@ -92,12 +92,25 @@ const HELPER_READY_NO_FALLBACK_MS = 12_000;
 /** The helper delivers keys this far apart (see sim-input.m). */
 const KEY_GAP_MS = 8;
 
-/** A fold moves the hinge over this long, then waits up to FOLD_WAIT_MS for the screen it should light. */
+/** A fold moves the hinge over this long, then waits up to FOLD_WAIT_MS for SpringBoard to move to the screen to expect. */
 const FOLD_SWEEP_MS = 500;
-const FOLD_WAIT_MS = 1500;
+const FOLD_WAIT_MS = 2000;
+/** A fold that SpringBoard did not follow moves the hinge all the way and back, each over this long. */
+const NUDGE_MS = 300;
+/** Both screens light while the hinge moves; screens settled this long after it stopped mean SpringBoard stays. */
+const SETTLE_GRACE_MS = 300;
+/** While a slider is dragged, the video stays on the screen its angle calls for this long after each move. */
+const QUICK_AIM_MS = 3000;
+/**
+ * A dragged slider's moves come at most every 120 ms; each moves the hinge over a little longer, so the hinge does not
+ * rest mid-drag (SpringBoard takes a rest for the end of a move).
+ */
+const QUICK_MOVE_MS = 150;
+/** A foldable put to sleep is woken this long after, when a fold left SpringBoard on the other screen. */
+const WAKE_AFTER_SLEEP_MS = 1000;
 /** Hinge readings trail a move by up to a few seconds; until then the angle asked for stands. */
 const HINGE_SETTLE_MS = 3000;
-/** Which of a foldable's screens is lit is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
+/** Which of a foldable's screens is in use is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
 const SCREEN_CHECK_MS = 3000;
 const SCREEN_FAST_MS = 250;
 
@@ -140,6 +153,13 @@ export class SimulatorWsHub {
   private videoHandle: VideoStreamHandle | null = null;
   /** The video stream's format, and for a foldable the screen it captures (frames of the other screen are not drawn). */
   private lastVideoConfig: (VideoConfig & { udid: string; screen?: FoldScreen }) | null = null;
+  /** The foldable screen the running video captures. */
+  private videoScreen: FoldScreen | undefined;
+  /**
+   * The screen a fold under way is heading to. The video moves there as the fold starts, so the new screen's picture
+   * arrives as soon as SpringBoard draws there (a stream takes about half a second to start).
+   */
+  private foldAim: { udid: string; screen: FoldScreen; request: number; until: number } | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -148,7 +168,7 @@ export class SimulatorWsHub {
   private foldRequests = new Map<string, number>();
   /** The hinge angle last asked for per simulator, and until when its own (trailing) readings are ignored. */
   private hingeAsked = new Map<string, { degrees: number; until: number }>();
-  /** Re-reads which of the active foldable's screens is lit while its helper runs (see watchScreens). */
+  /** Re-reads which of the active foldable's screens is in use while its helper runs (see watchScreens). */
   private screenWatch: NodeJS.Timeout | null = null;
   private screenWatchUdid: string | null = null;
   private screenFastUntil = 0;
@@ -281,7 +301,7 @@ export class SimulatorWsHub {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true, twoFingers: true },
+        features: { touch: true, twoFingers: true, hinge: true },
       }),
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -532,6 +552,9 @@ export class SimulatorWsHub {
           summary: `Pressed key ${msg.key}`,
         });
         if (!(await this.keyDirect(udid, String(msg.key)))) await backend.pressKey(udid, String(msg.key));
+      } else if (msg.type === 'hinge') {
+        // A slider being dragged: each move goes on at once, in order (its release comes as a fold action).
+        if (!(await this.fold(udid, Number(msg.degrees), true))) throw new Error('This simulator does not fold, or its input helper is not available.');
       } else if (msg.type === 'button') {
         const button = String(msg.button) as HardwareButton;
         this.manager.coordinator.recordHumanStep({
@@ -793,8 +816,9 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Re-reads which of a foldable's screens is lit and makes touches go to it; when it changed, restarts the video on
-   * it and tells the panes. Concurrent callers share one read.
+   * Re-reads which of a foldable's screens is in use and makes touches go to it; moves the video to the screen it
+   * should capture (see videoScreenFor), and when the screen in use changed, tells the panes. Concurrent callers share
+   * one read.
    */
   private checkScreens(udid: string): Promise<void> {
     if (this.screenCheck) return this.screenCheck;
@@ -805,11 +829,12 @@ export class SimulatorWsHub {
         if (!session || this.manager.getActiveUdid() !== udid) return;
         const screen = this.manager.foldScreen(udid);
         session.useScreen(screen);
-        if (!changed) return;
+        if (!changed) return this.followScreen(udid);
         // Closed, the phone is held upright: without that the app keeps the inner screen's landscape on the cover
         // (the simulator has no accelerometer to turn it).
         if (screen === 'cover') session.orientDevice(1);
-        this.restartVideo();
+        if (this.videoHandle) this.followScreen(udid);
+        else this.restartVideo();
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
         this.broadcastJson({ type: 'state_changed' });
       } catch {
@@ -821,8 +846,8 @@ export class SimulatorWsHub {
   }
 
   /**
-   * While the helper runs for a foldable, re-reads its lit screen every few seconds (sleep, wake and other tools can
-   * switch it), and quickly for `fastMs` after something that may switch it.
+   * While the helper runs for a foldable, re-reads its screen in use every few seconds (sleep, wake and other tools
+   * can switch it), and quickly for `fastMs` after something that may switch it.
    */
   private watchScreens(udid: string, fastMs = 0): void {
     this.screenFastUntil = Math.max(this.screenFastUntil, Date.now() + fastMs);
@@ -848,7 +873,28 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
+   * After a hinge move that takes `moveMs`, re-reads a foldable's screens until SpringBoard is on `wanted`, or has
+   * settled on the other screen (it is not moving), or a few seconds pass, or `stillWanted` says a newer request took
+   * over.
+   */
+  private async waitForSwitch(udid: string, wanted: FoldScreen, moveMs: number, stillWanted: () => boolean): Promise<void> {
+    const stopped = Date.now() + moveMs + SETTLE_GRACE_MS;
+    const deadline = Date.now() + moveMs + FOLD_WAIT_MS;
+    // Two reads in a row, both begun after the hinge stopped, that find the screens settled on the other one.
+    const settledReads = new Set<number>();
+    while (Date.now() < deadline && stillWanted()) {
+      await sleep(SCREEN_FAST_MS);
+      await this.checkScreens(udid);
+      if (this.manager.foldScreen(udid) === wanted) return;
+      const settledAt = this.manager.foldSettledAt(udid);
+      if (settledAt === null || settledAt < stopped) settledReads.clear();
+      else settledReads.add(settledAt);
+      if (settledReads.size >= 2) return;
+    }
+  }
+
+  /**
+   * Re-reads the screen in use until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
    * or `stillWanted` says a newer request took over.
    */
   private async waitForScreen(udid: string, wanted: FoldScreen | null, ms: number, stillWanted: () => boolean = () => true): Promise<void> {
@@ -871,7 +917,7 @@ export class SimulatorWsHub {
   }
 
   /**
-   * Tells the panes how the device and the app on screen are turned. A foldable is held by its lit screen: the inner
+   * Tells the panes how the device and the app on screen are turned. A foldable is held by its screen in use: the inner
    * screen the way the system turns it (a quarter on the iPhone Duo, so it is landscape with the hinge upright), the
    * cover upright unless the device was turned. It reports no device orientation of its own, and while the hinge
    * moves the app's orientation passes through the other screen's, so neither stands in for it.
@@ -884,6 +930,19 @@ export class SimulatorWsHub {
     this.broadcastJson({ type: 'orientation', ...this.lastOrientation });
   }
 
+  /** The screen a foldable's video should capture: the one a fold under way is heading to, else the one in use. */
+  private videoScreenFor(udid: string): FoldScreen | undefined {
+    if (!this.manager.foldState(udid)) return undefined;
+    const aim = this.foldAim;
+    return aim?.udid === udid && Date.now() < aim.until ? aim.screen : this.manager.foldScreen(udid);
+  }
+
+  /** Moves a foldable's video to the screen it should capture, when it captures the other one. */
+  private followScreen(udid: string): void {
+    if (!this.videoHandle || this.manager.getActiveUdid() !== udid) return;
+    if (this.videoScreen !== this.videoScreenFor(udid)) this.restartVideo();
+  }
+
   /** Restarts only the video (a foldable switched displays), keeping the input helper and its session. */
   private restartVideo(): void {
     this.stopFrameStream();
@@ -893,7 +952,7 @@ export class SimulatorWsHub {
 
   /**
    * Folds the active foldable to `degrees` (0 closed, 180 open) through the in-simulator helper and resolves to its
-   * state once the screen to expect is lit (or after a few seconds); null when the simulator does not fold or the
+   * state once the screen to expect is in use (or after a few seconds); null when the simulator does not fold or the
    * helper is not available. `quick` (a slider being dragged) only moves the hinge.
    */
   async fold(udid: string, degrees: number, quick = false): Promise<FoldState | null> {
@@ -909,31 +968,63 @@ export class SimulatorWsHub {
       this.hingeAsked.set(udid, { degrees: to, until: Date.now() + ms + HINGE_SETTLE_MS });
       session.setHinge(to, ms);
     };
-    // Where the hinge is now, as far as this server moved it; a slider being dragged has usually brought it to the target already.
-    const from = this.hingeAsked.get(udid)?.degrees ?? this.manager.foldState(udid)?.hinge;
-    this.noteHinge(udid, target);
-    move(target, quick ? 120 : FOLD_SWEEP_MS);
-    if (quick) {
-      this.watchScreens(udid, 2000);
+    // Where the hinge is, as far as this server moved it: a slider released at the angle it was dragged to.
+    const from = this.hingeAsked.get(udid)?.degrees;
+    // About a second after the hinge stops, SpringBoard moves to the other screen when the move calls for it:
+    // expect the inner screen from 100 degrees and the cover up to 80 (between them it stays where it is).
+    const heading: FoldScreen | null = target >= 100 ? 'inner' : target <= 80 ? 'cover' : null;
+    if (heading) {
+      // The video moves to that screen now; a slider being dragged keeps it there while it keeps moving.
+      const until = quick ? Date.now() + QUICK_AIM_MS : Infinity;
+      this.foldAim = heading === this.manager.foldScreen(udid) ? null : { udid, screen: heading, request, until };
+    } else if (!quick) {
+      this.foldAim = null;
+    } else if (this.foldAim?.udid === udid) {
+      this.foldAim.until = Date.now() + QUICK_AIM_MS;
+    }
+    this.followScreen(udid);
+    try {
+      this.noteHinge(udid, target);
+      // A slider released where it was dragged takes one more short step; a press of a fold button sweeps.
+      const released = !quick && from !== undefined && Math.abs(from - target) < 10;
+      const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
+      move(target, sweepMs);
+      if (quick) {
+        this.watchScreens(udid, 2000);
+        return this.manager.foldState(udid);
+      }
+      const wanted = heading;
+      // SpringBoard mostly follows a sweep, but seldom a slider dragged in small steps: after a release, unless it has
+      // already moved, fold all the way at once.
+      if (!wanted) await this.waitForScreen(udid, null, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
+      else if (released) await this.checkScreens(udid);
+      else await this.waitForSwitch(udid, wanted, sweepMs, current);
+      if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
+        // SpringBoard follows a fold all the way (shut, or flat open) more reliably, and failing that picks the screen
+        // again when the device wakes (which leaves it at the lock screen). Then the hinge goes back to the angle asked for.
+        const end = wanted === 'inner' ? 180 : 0;
+        if (target !== end) {
+          move(end, NUDGE_MS);
+          await this.waitForSwitch(udid, wanted, NUDGE_MS, current);
+        }
+        if (this.manager.foldScreen(udid) !== wanted && current() && (await this.buttonDirect(udid, 'lock'))) {
+          await sleep(WAKE_AFTER_SLEEP_MS);
+          await this.buttonDirect(udid, 'lock');  // once asleep, the device is always woken again
+          await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
+        }
+        if (target !== end && current()) {
+          move(target, NUDGE_MS);
+          await sleep(NUDGE_MS);
+        }
+      }
+      this.watchScreens(udid, 3000);
       return this.manager.foldState(udid);
+    } finally {
+      if (!quick && this.foldAim?.udid === udid && this.foldAim.request === request) {
+        this.foldAim = null;
+        this.followScreen(udid);
+      }
     }
-    // A hinge that sweeps past about 90 degrees moves SpringBoard to the other screen; one moved in small steps can
-    // leave it where it was. Expect the inner screen from 100 degrees and the cover up to 80.
-    const wanted: FoldScreen | null = target >= 100 ? 'inner' : target <= 80 ? 'cover' : null;
-    // With the hinge already there (the release after a drag), this move is no sweep at all: if the screen to
-    // expect is not lit, sweep through at once rather than wait for SpringBoard.
-    const swept = from === undefined || Math.abs(from - target) >= 5;
-    if (!swept) await this.checkScreens(udid);
-    else await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
-    if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
-      // Sweep through again from the other side.
-      move(wanted === 'inner' ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);
-      await sleep(400);
-      move(target, 350);
-      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
-    }
-    this.watchScreens(udid, 3000);
-    return this.manager.foldState(udid);
   }
 
   private stopSimInput(): void {
@@ -996,8 +1087,8 @@ export class SimulatorWsHub {
 
   private startVideoStream(streamUdid: string): boolean {
     for (const state of this.clientState.values()) state.needsKeyframe = true;
-    // A foldable's stream captures the screen lit now; the panes draw its frames only on that screen.
-    const screen = this.manager.foldState(streamUdid) ? this.manager.foldScreen(streamUdid) : undefined;
+    // A foldable's stream captures one screen (see videoScreenFor); the panes draw its frames only on that screen.
+    const screen = this.videoScreenFor(streamUdid);
     let handle: VideoStreamHandle | null = null;
     handle = this.manager.startVideoStream({
       onConfig: (config) => {
@@ -1017,8 +1108,9 @@ export class SimulatorWsHub {
         this.broadcastJson({ type: 'stream_error', udid: streamUdid, message: `${err.message}; switching to image frames.` });
         this.ensureFrameStream();
       },
-    });
+    }, screen);
     this.videoHandle = handle;
+    this.videoScreen = handle ? screen : undefined;
     // Not available here (helper not built, demo mode): stay on image frames instead of retrying per viewer.
     if (!handle) this.videoFailedUdid = streamUdid;
     return handle !== null;
@@ -1087,6 +1179,7 @@ export class SimulatorWsHub {
       handle.stop();
     }
     this.lastVideoConfig = null;
+    this.videoScreen = undefined;
   }
 
   close(): void {

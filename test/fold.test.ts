@@ -10,12 +10,25 @@ const fixture = JSON.parse(
 );
 
 describe('devicectl screens', () => {
+  it('counts a dimmed backlight (the lock screen just after a wake) as lit, and none when asleep', () => {
+    const withBacklight = (cover: string, inner: string) => {
+      const copy = structuredClone(fixture);
+      const [a, b] = copy.result.displays.filter((d: any) => d.type && 'integrated' in d.type);
+      a.backlightState = cover;
+      b.backlightState = inner;
+      return parseScreens(copy).map((screen) => screen.lit);
+    };
+    expect(withBacklight('inactiveOn', 'off')).toEqual([true, false]);
+    expect(withBacklight('off', 'off')).toEqual([false, false]);
+  });
+
   it("reads an iPhone Duo's cover and inner screens, main screen first", () => {
     const [cover, inner] = parseScreens(fixture);
     expect(cover).toEqual({
       name: 'LCD',
       primary: true,
       lit: true,
+      active: true,
       quarterTurns: 0,
       pixels: { width: 1398, height: 2034 },
       scale: 3,

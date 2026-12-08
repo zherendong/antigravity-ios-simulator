@@ -58,7 +58,7 @@ export interface DeviceInfo {
   appearance?: Appearance;
   /** iPhone or iPad (from the device type); the pane draws the matching frame. */
   family?: DeviceFamily;
-  /** A foldable's hinge and the screen lit, once read (absent for other devices). */
+  /** A foldable's hinge and the screen in use, once read (absent for other devices). */
   fold?: FoldState;
 }
 

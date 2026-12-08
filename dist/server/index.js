@@ -33463,7 +33463,8 @@ function parseScreens(json2) {
     screens.push({
       name: d2.name,
       primary: d2.primary === true,
-      lit: d2.backlightState === "activeOn",
+      lit: d2.backlightState === "activeOn" || d2.backlightState === "inactiveOn",
+      active: d2.active === true,
       quarterTurns: TURNS[String(d2.currentOrientation)] ?? 0,
       pixels: { width, height },
       scale,
@@ -35277,9 +35278,11 @@ var BackendManager = class {
   demoMode;
   activeBackend;
   activeUdid = null;
+  preferredUdid = null;
   devicesCache = [];
   logHandle = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
+  /** A foldable's screens as last read, the screen in use, and when that read started. */
   foldScreens = /* @__PURE__ */ new Map();
   /** A foldable's hinge angle: the one last asked for, or else as the in-simulator helper reads it. */
   foldHinges = /* @__PURE__ */ new Map();
@@ -35400,10 +35403,15 @@ var BackendManager = class {
       this.activeUdid = null;
     }
     if (!this.activeUdid && this.devicesCache.length > 0) {
+      const chosen = this.devicesCache.find((d2) => d2.udid === this.preferredUdid);
       const booted = this.devicesCache.find((d2) => d2.state === "Booted");
-      this.activeUdid = (booted ?? this.devicesCache[0]).udid;
+      this.activeUdid = ((chosen?.state === "Booted" ? chosen : void 0) ?? booted ?? chosen ?? this.devicesCache[0]).udid;
     }
     return this.devicesCache;
+  }
+  /** The simulator last chosen in a pane (kept with the plugin's settings), to show again when the plugin starts. */
+  setPreferredUdid(udid) {
+    this.preferredUdid = udid ?? null;
   }
   /** Boots a simulator; until it is booted, device lists report it as Booting. */
   async bootDevice(udid) {
@@ -35478,20 +35486,21 @@ var BackendManager = class {
     return readScreens(udid, this.env.developerDir);
   }
   /**
-   * Reads which of a foldable's screens is lit and records it; resolves to true when the screen in use changed.
-   * The lit screen is in use. While SpringBoard switches, both screens read as lit for a second or two before the
-   * old one goes dark; then, and with neither lit (asleep), the hinge decides: the inner screen from 90 degrees.
-   * Other devices (one screen) change nothing.
+   * Reads which of a foldable's screens is in use and records it; resolves to true when that changed. devicectl
+   * marks the screen the system shows its interface on as active. The backlight alone says less: while the hinge
+   * moves both screens are lit, and the one left can stay lit for seconds after the switch. Other devices (one
+   * screen) change nothing.
    */
   async refreshFoldScreens(udid) {
+    const readAt = Date.now();
     const screens = await this.readScreens(udid);
     const cover = screens?.find((s) => s.primary);
     const inner = screens?.find((s) => !s.primary);
     if (!cover || !inner) return false;
     const before = this.foldScreens.get(udid)?.lit;
     const hinge = this.foldHinges.get(udid);
-    const lit = cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
-    this.foldScreens.set(udid, { cover, inner, lit });
+    const lit = cover.active !== inner.active ? inner.active ? "inner" : "cover" : cover.lit !== inner.lit ? inner.lit ? "inner" : "cover" : hinge !== void 0 ? hinge >= 90 ? "inner" : "cover" : before ?? "cover";
+    this.foldScreens.set(udid, { cover, inner, lit, readAt });
     const device = this.devicesCache.find((d2) => d2.udid === udid);
     if (device) {
       if (before !== lit && lit === "cover") {
@@ -35519,7 +35528,20 @@ var BackendManager = class {
   foldScreen(udid) {
     return this.foldScreens.get(udid)?.lit ?? "cover";
   }
-  /** A foldable's position, hinge angle and lit screen, or null before its screens have been read (or for another device). */
+  /**
+   * When the last read of a foldable's screens, which found them settled (only the screen in use lit), started; null
+   * when it found them otherwise. While the hinge moves, and for about a second after it stops, both screens are lit;
+   * then either SpringBoard has moved to the other screen or it stays. A read takes a tenth of a second to seconds,
+   * so what it saw is from no earlier than its start.
+   */
+  foldSettledAt(udid) {
+    const screens = this.foldScreens.get(udid);
+    if (!screens) return null;
+    const inUse = screens.lit === "inner" ? screens.inner : screens.cover;
+    const other = screens.lit === "inner" ? screens.cover : screens.inner;
+    return inUse.lit && !other.lit ? screens.readAt : null;
+  }
+  /** A foldable's position, hinge angle and screen in use, or null before its screens have been read (or for another device). */
   foldState(udid) {
     const screens = this.foldScreens.get(udid);
     if (!screens) return null;
@@ -35714,13 +35736,14 @@ var BackendManager = class {
   }
   /**
    * Starts the native H.264 stream for the active simulator, or returns null when it is not available
-   * (demo mode, environment not ready, non-macOS, or the helper is not built yet).
+   * (demo mode, environment not ready, non-macOS, or the helper is not built yet). A foldable's stream captures
+   * `screen`, by default the one lit now.
    */
-  startVideoStream(callbacks) {
+  startVideoStream(callbacks, screen) {
     if (this.demoMode || this.env.state !== "ready" || !this.activeUdid) return null;
     const binary = this.nativeHelpers.simStream;
     if (!binary) return null;
-    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, this.foldScreen(this.activeUdid));
+    return startSimStream(binary, this.activeUdid, this.env.developerDir, callbacks, screen ?? this.foldScreen(this.activeUdid));
   }
   /**
    * Starts the in-simulator input helper for the active simulator, or returns null when it is not available
@@ -38096,7 +38119,7 @@ function foldDegrees(state, angle) {
 }
 function describeFold(name, fold) {
   const angle = fold.position === "half_open" ? ` (hinge at ${Math.round(fold.hinge)} degrees)` : "";
-  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen lit.`;
+  return `${name} is ${FOLD_WORDS[fold.position]}${angle}, with its ${fold.screen} screen in use.`;
 }
 var APP_URI = "ui://ios-simulator/app.html";
 var STATE_URI = "sim://state";
@@ -38211,7 +38234,7 @@ var MODEL_TOOLS = [
         state: {
           type: "string",
           enum: ["closed", "half_open", "open"],
-          description: 'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), where the inner screen is lit once it is past about 120.'
+          description: 'action="fold", for a foldable such as the iPhone Duo: closed (hinge at 0 degrees) shows the cover screen; open (180) the inner screen; half_open holds the hinge at `angle` (default 130), with the inner screen in use from 100 degrees and the cover up to 80. If the simulator does not move to that screen, the fold may put the device to sleep and wake it, which leaves the lock screen.'
         },
         udid: { type: "string" }
       },
@@ -38574,7 +38597,7 @@ function createIosSimulatorMcpServer(deps) {
         }
         const snapshot = await buildPublicSnapshot(action === "open");
         const dev = snapshot.activeDevice;
-        const summary = dev ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) \u2014 screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === "half_open" ? ` at ${Math.round(dev.fold.hinge)} degrees` : ""}, ${dev.fold.screen} screen lit` : ""}), backend=${snapshot.capabilities.label}.` : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} \u2014 ${snapshot.env.message}`;
+        const summary = dev ? `Active simulator: ${dev.name} (${dev.runtime}, ${dev.state}) \u2014 screenPoints ${dev.screenPoints.width}x${dev.screenPoints.height} pt (${dev.orientation}${dev.fold ? `, ${FOLD_WORDS[dev.fold.position]}${dev.fold.position === "half_open" ? ` at ${Math.round(dev.fold.hinge)} degrees` : ""}, ${dev.fold.screen} screen in use` : ""}), backend=${snapshot.capabilities.label}.` : `iOS Simulator panel opened. Environment state: ${snapshot.env.state} \u2014 ${snapshot.env.message}`;
         return {
           content: [{ type: "text", text: summary }],
           structuredContent: snapshot
@@ -38849,6 +38872,7 @@ function createIosSimulatorMcpServer(deps) {
       const target = await resolveTargetDevice(String(args.udid));
       const switching = manager2.getActiveUdid() !== target.udid;
       manager2.setActiveUdid(target.udid);
+      manager2.setPreferredUdid(target.udid);
       store2.savePrefs({ lastUdid: target.udid });
       if (args.boot && target.state !== "Booted") {
         void manager2.bootDevice(target.udid).then(() => {
@@ -39002,7 +39026,8 @@ function createIosSimulatorMcpServer(deps) {
         if (degrees === null) throw new Error('A fold needs state: "closed", "open" or "half_open", or an angle.');
         const result = await hub2.fold(target.udid, degrees, payload.quick === true);
         if (!result) throw new Error(`${target.name} does not fold, or its input helper is not available.`);
-        if (payload.quick !== true) manager2.coordinator.recordHumanStep({ kind: "fold", summary: describeFold("It", result) });
+        if (payload.quick === true) return { content: [{ type: "text", text: "ok" }] };
+        manager2.coordinator.recordHumanStep({ kind: "fold", summary: describeFold("It", result) });
       } else if (action === "appearance") {
         const appearance = payload.appearance === "light" ? "light" : "dark";
         await backend.setAppearance(target.udid, appearance);
@@ -39086,7 +39111,12 @@ var HELPER_READY_MS = 2e3;
 var HELPER_READY_NO_FALLBACK_MS = 12e3;
 var KEY_GAP_MS = 8;
 var FOLD_SWEEP_MS = 500;
-var FOLD_WAIT_MS = 1500;
+var FOLD_WAIT_MS = 2e3;
+var NUDGE_MS = 300;
+var SETTLE_GRACE_MS = 300;
+var QUICK_AIM_MS = 3e3;
+var QUICK_MOVE_MS = 150;
+var WAKE_AFTER_SLEEP_MS = 1e3;
 var HINGE_SETTLE_MS = 3e3;
 var SCREEN_CHECK_MS = 3e3;
 var SCREEN_FAST_MS = 250;
@@ -39142,6 +39172,13 @@ var SimulatorWsHub = class {
   videoHandle = null;
   /** The video stream's format, and for a foldable the screen it captures (frames of the other screen are not drawn). */
   lastVideoConfig = null;
+  /** The foldable screen the running video captures. */
+  videoScreen;
+  /**
+   * The screen a fold under way is heading to. The video moves there as the fold starts, so the new screen's picture
+   * arrives as soon as SpringBoard draws there (a stream takes about half a second to start).
+   */
+  foldAim = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -39150,7 +39187,7 @@ var SimulatorWsHub = class {
   foldRequests = /* @__PURE__ */ new Map();
   /** The hinge angle last asked for per simulator, and until when its own (trailing) readings are ignored. */
   hingeAsked = /* @__PURE__ */ new Map();
-  /** Re-reads which of the active foldable's screens is lit while its helper runs (see watchScreens). */
+  /** Re-reads which of the active foldable's screens is in use while its helper runs (see watchScreens). */
   screenWatch = null;
   screenWatchUdid = null;
   screenFastUntil = 0;
@@ -39230,7 +39267,7 @@ var SimulatorWsHub = class {
         activeUdid: this.manager.getActiveUdid(),
         capabilities: this.manager.getCapabilities(),
         // Message types this server understands beyond tap/swipe; a pane only uses what is listed here.
-        features: { touch: true, twoFingers: true }
+        features: { touch: true, twoFingers: true, hinge: true }
       })
     );
     if (this.lastOrientation && this.lastOrientation.udid === this.manager.getActiveUdid()) {
@@ -39462,6 +39499,8 @@ var SimulatorWsHub = class {
           summary: `Pressed key ${msg.key}`
         });
         if (!await this.keyDirect(udid, String(msg.key))) await backend.pressKey(udid, String(msg.key));
+      } else if (msg.type === "hinge") {
+        if (!await this.fold(udid, Number(msg.degrees), true)) throw new Error("This simulator does not fold, or its input helper is not available.");
       } else if (msg.type === "button") {
         const button = String(msg.button);
         this.manager.coordinator.recordHumanStep({
@@ -39707,8 +39746,9 @@ var SimulatorWsHub = class {
     if (this.manager.foldState(udid)?.position !== before) this.broadcastJson({ type: "state_changed" });
   }
   /**
-   * Re-reads which of a foldable's screens is lit and makes touches go to it; when it changed, restarts the video on
-   * it and tells the panes. Concurrent callers share one read.
+   * Re-reads which of a foldable's screens is in use and makes touches go to it; moves the video to the screen it
+   * should capture (see videoScreenFor), and when the screen in use changed, tells the panes. Concurrent callers share
+   * one read.
    */
   checkScreens(udid) {
     if (this.screenCheck) return this.screenCheck;
@@ -39719,9 +39759,10 @@ var SimulatorWsHub = class {
         if (!session || this.manager.getActiveUdid() !== udid) return;
         const screen = this.manager.foldScreen(udid);
         session.useScreen(screen);
-        if (!changed) return;
+        if (!changed) return this.followScreen(udid);
         if (screen === "cover") session.orientDevice(1);
-        this.restartVideo();
+        if (this.videoHandle) this.followScreen(udid);
+        else this.restartVideo();
         this.reportOrientation(udid, session.deviceOrientation, session.interfaceOrientation);
         this.broadcastJson({ type: "state_changed" });
       } catch {
@@ -39732,8 +39773,8 @@ var SimulatorWsHub = class {
     return this.screenCheck;
   }
   /**
-   * While the helper runs for a foldable, re-reads its lit screen every few seconds (sleep, wake and other tools can
-   * switch it), and quickly for `fastMs` after something that may switch it.
+   * While the helper runs for a foldable, re-reads its screen in use every few seconds (sleep, wake and other tools
+   * can switch it), and quickly for `fastMs` after something that may switch it.
    */
   watchScreens(udid, fastMs = 0) {
     this.screenFastUntil = Math.max(this.screenFastUntil, Date.now() + fastMs);
@@ -39757,7 +39798,26 @@ var SimulatorWsHub = class {
     this.screenWatchUdid = null;
   }
   /**
-   * Re-reads the lit screen until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
+   * After a hinge move that takes `moveMs`, re-reads a foldable's screens until SpringBoard is on `wanted`, or has
+   * settled on the other screen (it is not moving), or a few seconds pass, or `stillWanted` says a newer request took
+   * over.
+   */
+  async waitForSwitch(udid, wanted, moveMs, stillWanted) {
+    const stopped = Date.now() + moveMs + SETTLE_GRACE_MS;
+    const deadline = Date.now() + moveMs + FOLD_WAIT_MS;
+    const settledReads = /* @__PURE__ */ new Set();
+    while (Date.now() < deadline && stillWanted()) {
+      await sleep(SCREEN_FAST_MS);
+      await this.checkScreens(udid);
+      if (this.manager.foldScreen(udid) === wanted) return;
+      const settledAt = this.manager.foldSettledAt(udid);
+      if (settledAt === null || settledAt < stopped) settledReads.clear();
+      else settledReads.add(settledAt);
+      if (settledReads.size >= 2) return;
+    }
+  }
+  /**
+   * Re-reads the screen in use until it is `wanted` (or, with none wanted, until it has held for a moment), `ms` pass,
    * or `stillWanted` says a newer request took over.
    */
   async waitForScreen(udid, wanted, ms, stillWanted = () => true) {
@@ -39779,7 +39839,7 @@ var SimulatorWsHub = class {
     }
   }
   /**
-   * Tells the panes how the device and the app on screen are turned. A foldable is held by its lit screen: the inner
+   * Tells the panes how the device and the app on screen are turned. A foldable is held by its screen in use: the inner
    * screen the way the system turns it (a quarter on the iPhone Duo, so it is landscape with the hinge upright), the
    * cover upright unless the device was turned. It reports no device orientation of its own, and while the hinge
    * moves the app's orientation passes through the other screen's, so neither stands in for it.
@@ -39790,6 +39850,17 @@ var SimulatorWsHub = class {
     this.lastOrientation = { udid, device: held, screen, ...fold ? { fold: fold.screen } : {} };
     this.broadcastJson({ type: "orientation", ...this.lastOrientation });
   }
+  /** The screen a foldable's video should capture: the one a fold under way is heading to, else the one in use. */
+  videoScreenFor(udid) {
+    if (!this.manager.foldState(udid)) return void 0;
+    const aim = this.foldAim;
+    return aim?.udid === udid && Date.now() < aim.until ? aim.screen : this.manager.foldScreen(udid);
+  }
+  /** Moves a foldable's video to the screen it should capture, when it captures the other one. */
+  followScreen(udid) {
+    if (!this.videoHandle || this.manager.getActiveUdid() !== udid) return;
+    if (this.videoScreen !== this.videoScreenFor(udid)) this.restartVideo();
+  }
   /** Restarts only the video (a foldable switched displays), keeping the input helper and its session. */
   restartVideo() {
     this.stopFrameStream();
@@ -39798,7 +39869,7 @@ var SimulatorWsHub = class {
   }
   /**
    * Folds the active foldable to `degrees` (0 closed, 180 open) through the in-simulator helper and resolves to its
-   * state once the screen to expect is lit (or after a few seconds); null when the simulator does not fold or the
+   * state once the screen to expect is in use (or after a few seconds); null when the simulator does not fold or the
    * helper is not available. `quick` (a slider being dragged) only moves the hinge.
    */
   async fold(udid, degrees, quick = false) {
@@ -39813,25 +39884,54 @@ var SimulatorWsHub = class {
       this.hingeAsked.set(udid, { degrees: to, until: Date.now() + ms + HINGE_SETTLE_MS });
       session.setHinge(to, ms);
     };
-    const from = this.hingeAsked.get(udid)?.degrees ?? this.manager.foldState(udid)?.hinge;
-    this.noteHinge(udid, target);
-    move(target, quick ? 120 : FOLD_SWEEP_MS);
-    if (quick) {
-      this.watchScreens(udid, 2e3);
+    const from = this.hingeAsked.get(udid)?.degrees;
+    const heading = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
+    if (heading) {
+      const until = quick ? Date.now() + QUICK_AIM_MS : Infinity;
+      this.foldAim = heading === this.manager.foldScreen(udid) ? null : { udid, screen: heading, request, until };
+    } else if (!quick) {
+      this.foldAim = null;
+    } else if (this.foldAim?.udid === udid) {
+      this.foldAim.until = Date.now() + QUICK_AIM_MS;
+    }
+    this.followScreen(udid);
+    try {
+      this.noteHinge(udid, target);
+      const released = !quick && from !== void 0 && Math.abs(from - target) < 10;
+      const sweepMs = quick ? QUICK_MOVE_MS : released ? 120 : FOLD_SWEEP_MS;
+      move(target, sweepMs);
+      if (quick) {
+        this.watchScreens(udid, 2e3);
+        return this.manager.foldState(udid);
+      }
+      const wanted = heading;
+      if (!wanted) await this.waitForScreen(udid, null, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
+      else if (released) await this.checkScreens(udid);
+      else await this.waitForSwitch(udid, wanted, sweepMs, current);
+      if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
+        const end = wanted === "inner" ? 180 : 0;
+        if (target !== end) {
+          move(end, NUDGE_MS);
+          await this.waitForSwitch(udid, wanted, NUDGE_MS, current);
+        }
+        if (this.manager.foldScreen(udid) !== wanted && current() && await this.buttonDirect(udid, "lock")) {
+          await sleep(WAKE_AFTER_SLEEP_MS);
+          await this.buttonDirect(udid, "lock");
+          await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
+        }
+        if (target !== end && current()) {
+          move(target, NUDGE_MS);
+          await sleep(NUDGE_MS);
+        }
+      }
+      this.watchScreens(udid, 3e3);
       return this.manager.foldState(udid);
+    } finally {
+      if (!quick && this.foldAim?.udid === udid && this.foldAim.request === request) {
+        this.foldAim = null;
+        this.followScreen(udid);
+      }
     }
-    const wanted = target >= 100 ? "inner" : target <= 80 ? "cover" : null;
-    const swept = from === void 0 || Math.abs(from - target) >= 5;
-    if (!swept) await this.checkScreens(udid);
-    else await this.waitForScreen(udid, wanted, FOLD_SWEEP_MS + FOLD_WAIT_MS, current);
-    if (wanted && this.manager.foldScreen(udid) !== wanted && current()) {
-      move(wanted === "inner" ? Math.max(0, target - 90) : Math.min(180, target + 90), 250);
-      await sleep(400);
-      move(target, 350);
-      await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
-    }
-    this.watchScreens(udid, 3e3);
-    return this.manager.foldState(udid);
   }
   stopSimInput() {
     const session = this.simInput;
@@ -39886,7 +39986,7 @@ var SimulatorWsHub = class {
   }
   startVideoStream(streamUdid) {
     for (const state of this.clientState.values()) state.needsKeyframe = true;
-    const screen = this.manager.foldState(streamUdid) ? this.manager.foldScreen(streamUdid) : void 0;
+    const screen = this.videoScreenFor(streamUdid);
     let handle = null;
     handle = this.manager.startVideoStream({
       onConfig: (config2) => {
@@ -39906,8 +40006,9 @@ var SimulatorWsHub = class {
         this.broadcastJson({ type: "stream_error", udid: streamUdid, message: `${err.message}; switching to image frames.` });
         this.ensureFrameStream();
       }
-    });
+    }, screen);
     this.videoHandle = handle;
+    this.videoScreen = handle ? screen : void 0;
     if (!handle) this.videoFailedUdid = streamUdid;
     return handle !== null;
   }
@@ -39966,6 +40067,7 @@ var SimulatorWsHub = class {
       handle.stop();
     }
     this.lastVideoConfig = null;
+    this.videoScreen = void 0;
   }
   close() {
     this.stopDeviceWatch();
@@ -40005,6 +40107,7 @@ function readBuildInfo() {
 var store = new PluginStore(dataDirArg);
 var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
+manager.setPreferredUdid(prefs.lastUdid);
 var hub = new SimulatorWsHub(manager);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));

@@ -11,8 +11,13 @@ export interface SimScreen {
   name: string;
   /** The main screen (a foldable's cover screen). */
   primary: boolean;
-  /** Its backlight is on: this is the screen the system shows its interface on. */
+  /** Its backlight is on (also dimmed, as on the lock screen after a wake). While the hinge moves both screens are lit. */
   lit: boolean;
+  /**
+   * The system shows its interface on this screen. It moves to the other screen about half a second after the hinge
+   * stops, when the move calls for it; older Xcode versions may not report it.
+   */
+  active: boolean;
   /** How far the screen is turned clockwise from its panel's own orientation, in quarter turns (the inner screen of an open iPhone Duo is turned once). */
   quarterTurns: 0 | 1 | 2 | 3;
   /** The panel's size in pixels, in the panel's own orientation, and its points-to-pixels scale. */
@@ -38,7 +43,8 @@ export function parseScreens(json: unknown): SimScreen[] {
     screens.push({
       name: d.name,
       primary: d.primary === true,
-      lit: d.backlightState === 'activeOn',
+      lit: d.backlightState === 'activeOn' || d.backlightState === 'inactiveOn',
+      active: d.active === true,
       quarterTurns: TURNS[String(d.currentOrientation)] ?? 0,
       pixels: { width, height },
       scale,
