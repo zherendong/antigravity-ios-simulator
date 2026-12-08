@@ -4,7 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import type { AxNode, DeviceFrame, DeviceInfo, FoldPosition, FoldScreen, FoldState, LogEntry, PrivateAppSnapshot, PublicAppSnapshot } from '../shared/types.js';
-import { FoldView, tiltDegrees, unfoldPoint } from './fold-view.js';
+import { DuoModel, rightTurnFor } from './duo-model.js';
 import { clockwiseDegrees, isLandscape, isUIKitOrientation, turnDevice, type UIKitOrientation } from '../shared/orientation.js';
 import { formatAxNodeLine, formatAxTree, hitTestAxNode } from '../shared/ax-format.js';
 import {
@@ -43,6 +43,8 @@ let latestFrame: { gen: number; udid: string; blob: Blob } | null = null;
 let displayedFrameUdid: string | null = null;
 let displayedFrameSize: { width: number; height: number } | null = null;
 let currentScreenBox = { width: 280, height: 606 };
+/** A portrait screen box is this tall in CSS pixels (before zoom); a landscape one this wide less 66. */
+const SCREEN_BOX_HEIGHT = 606;
 let fallbackTimer: number | null = null;
 let pollEnvTimer: number | null = null;
 let zoomFactor: number | 'fit' = 'fit';
@@ -276,7 +278,14 @@ function drawLastFrame() {
   screenCtx.imageSmoothingEnabled = true;
   screenCtx.imageSmoothingQuality = 'high';
   drawTurned(screenCtx, lastFrame.source, lastFrame.turn, width, height);
-  if (foldShown()) foldView.copyFrom(screenCanvas);
+  if (screenFading) {
+    // The first picture of a foldable's screen just switched to fades in.
+    screenFading = false;
+    screenCanvas.style.transition = 'opacity 0.22s ease-out';
+    screenCanvas.style.opacity = '1';
+    duoModel.showScreen(shownScreen, true);
+  }
+  paintModelScreen();
 }
 
 /** Shared bookkeeping after any frame (image or video) is painted to the screen canvas. */
@@ -514,7 +523,7 @@ function startTransport() {
           } else if (msg.type === 'orientation' && msg.udid === snapshot?.activeUdid) {
             applyOrientationReport(msg.device, msg.screen, msg.fold);
           } else if (msg.type === 'hinge' && msg.udid === snapshot?.activeUdid && typeof msg.degrees === 'number') {
-            if (!paneFolding()) animateHinge(msg.degrees);  // the pane's own fold draws itself
+            if (!paneFolding()) followHinge(msg.degrees);  // the pane's own fold draws itself
           } else if (msg.type === 'video_config' && msg.udid && msg.codec && msg.description) {
             configureVideo(wsGen, msg);
           }
@@ -874,7 +883,7 @@ function layoutDeviceFrame() {
     bezel.style.backgroundImage = '';
     box.style.maskImage = '';
     box.style.webkitMaskImage = '';
-    layoutFoldView(null);
+    ensureDuoModel();
     return;
   }
   const k = currentScreenBox.width / frame.screenWidth;  // CSS pixels per point; the box keeps the panel's portrait layout
@@ -889,21 +898,41 @@ function layoutDeviceFrame() {
   const mask = frame.screenMask ? `url("${frame.screenMask}")` : '';
   box.style.maskImage = mask;
   box.style.webkitMaskImage = mask;
-  layoutFoldView(frame);
+  ensureDuoModel();
 }
 
 // --- Foldables: a hinge with a cover screen outside and an inner screen across both halves. The pane draws the
-// screen the server reports as lit; while its own fold request is under way it shows the screen to expect at once.
-// Half open, the device is drawn folded at the hinge angle (see fold-view.ts). ---
-const foldView = new FoldView($('bezel'));
+// screen the server reports in use; while its own fold request is under way it shows the screen to expect at once.
+// While it folds, half open, or turns from one screen to the other, the device is drawn as a solid model (see
+// duo-model.ts): the half with the screen in use faces the viewer, and a change of screen turns the device over like
+// a book. Fully open or closed it is the flat frame, at the same scale. ---
+const duoHost = document.createElement('div');
+duoHost.className = 'duo-host';
+$('bezel').appendChild(duoHost);
+const duoModel = new DuoModel(duoHost);
+/** The device type the model is built for, and whether its artwork is in. */
+let duoModelKey: string | null = null;
+let duoModelReady = false;
 let shownScreen: FoldScreen = 'cover';
 /** The screen the pane switched to ahead of the server, until the server reports it (or gives up on it). */
 let pendingScreen: { screen: FoldScreen; until: number } | null = null;
 /** The hinge angle drawn now, moving toward the one reported or asked for. */
 let shownHinge = 180;
+/** Which side faces the viewer as drawn now: 0 the inner screen, 1 the cover (see DuoPose). */
+let shownFacing = 0;
 let hingeAnimation: { from: number; to: number; start: number; ms: number; then?: () => void } | null = null;
+/** A turn over: the facing (see DuoPose.cover) and the right half's turn, from where they were to where they end up. */
+let facingAnimation: { from: number; to: number; rightFrom: number; start: number; ms: number } | null = null;
+/** The right half's turn while the device turns over (see DuoPose.right); null otherwise. */
+let shownRight: number | null = null;
 let hingeFrame: number | null = null;
 let hingeDragging = false;
+/** The screen left, which goes dark once the device has turned away from it. */
+let darkenAfterTurn: FoldScreen | null = null;
+/** The screen just switched to shows no picture yet; its first one fades in (see drawLastFrame). */
+let screenFading = false;
+/** The foldable whose state the pane drew last: a new one is drawn as it is, without folding into place. */
+let foldSyncedUdid: string | null = null;
 /** The pane's own fold request, and until when it stands over the hinge angles the server reports (which may predate it). */
 let ownFoldDegrees = 180;
 let ownFoldUntil = 0;
@@ -920,12 +949,10 @@ function targetHinge(): number {
   return activeFold()?.hinge ?? 180;
 }
 let lastHingeSent = 0;
-/** How long the pane's own drawing of a fold takes; the hinge itself moves in about half a second. */
+/** How long the pane's own drawing of a fold, or of a turn to the other screen, takes. */
 const FOLD_DRAW_MS = 450;
 /** A screen the pane switched to ahead of the server stands this long at most (a fold SpringBoard does not follow at once takes a few seconds). */
 const PENDING_SCREEN_MS = 9000;
-/** Below this angle a half-open foldable is drawn nearly closed when its inner screen first appears. */
-const UNFOLD_FROM = 40;
 const HALF_OPEN_DEGREES = 130;
 
 const FOLD_BUTTONS = [
@@ -938,9 +965,76 @@ function activeFold(): FoldState | undefined {
   return snapshot?.activeDevice?.state === 'Booted' ? snapshot.activeDevice.fold : undefined;
 }
 
-/** The device is drawn folded: its inner screen, half open, while the pane shows the live screen. */
-function foldShown(): boolean {
-  return Boolean(activeFold()) && shownScreen === 'inner' && shownHinge < 179.5 && uiMode === 'live';
+function facingFor(screen: FoldScreen): number {
+  return screen === 'cover' ? 1 : 0;
+}
+
+/**
+ * The model stands in for the flat frame: the pane shows a foldable's live screen, and it is not lying fully open
+ * with the inner screen in use, or fully closed with the cover.
+ */
+function modelShown(): boolean {
+  if (!activeFold() || !duoModelReady || uiMode !== 'live') return false;
+  const restingOpen = shownScreen === 'inner' && shownFacing <= 0.001 && shownHinge >= 179.5;
+  const restingClosed = shownScreen === 'cover' && shownFacing >= 0.999 && shownHinge <= 0.5;
+  return !(restingOpen || restingClosed);
+}
+
+/** CSS pixels per point for a foldable: one scale for both screens, the inner panel's height filling the screen box's. */
+function foldScale(): number {
+  return innerFrame ? SCREEN_BOX_HEIGHT / innerFrame.screenHeight : 1;
+}
+
+/** How the frame is turned for the screen drawn: the inner screen's panel a quarter clockwise, the cover not. */
+function naturalAngle(): number {
+  return shownScreen === 'inner' ? clockwiseDegrees(4) : 0;
+}
+
+/** Builds the model once both screens' artwork is in (each foldable model has its own). */
+function ensureDuoModel() {
+  const dev = snapshot?.activeDevice;
+  if (!dev?.fold || !innerFrame || !deviceFrame || snapshot?.demoMode) return;
+  const key = dev.deviceTypeIdentifier ?? dev.udid;
+  if (key === duoModelKey) {
+    layoutModel();
+    return;
+  }
+  duoModelKey = key;
+  duoModelReady = false;
+  void duoModel.setArtwork(innerFrame, deviceFrame).then(
+    () => {
+      if (duoModelKey !== key) return;
+      duoModelReady = true;
+      layoutModel();
+      updateModel();
+    },
+    () => {
+      if (duoModelKey === key) duoModelKey = null;  // try again with the next state update
+    },
+  );
+}
+
+/** Places the model in the frame: at its middle, at the foldable's scale, turned back to the device's own landscape. */
+function layoutModel() {
+  if (!duoModelReady) return;
+  duoModel.root.style.transform = `rotate(${-naturalAngle()}deg) scale(${foldScale()}) translate(-50%, -50%)`;
+  paintModelScreen();
+}
+
+/**
+ * Draws the picture of the screen in use onto its face of the model: straight from the newest video frame, which is
+ * in the panel's layout already, so the picture is scaled once; else from the screen canvas (blank while the screen
+ * waits for its first picture).
+ */
+function paintModelScreen() {
+  if (!modelShown()) return;
+  const pixels = foldScale() * currentScale * (window.devicePixelRatio || 1);
+  const frame = lastFrame && lastFrame.turn === 0 && lastFrameFits() ? lastFrame : null;
+  const source = frame ? frame.source : screenCanvas;
+  const width = frame ? frame.sourceWidth : screenCanvas.width;
+  const height = frame ? frame.sourceHeight : screenCanvas.height;
+  if (shownScreen === 'inner') duoModel.drawInner(source, width, height, pixels);
+  else duoModel.drawCover(source, width, height, pixels);
 }
 
 /** Follows the server's report: the screen in use and the hinge angle. */
@@ -949,54 +1043,86 @@ function syncFold() {
   if (!fold) {
     pendingScreen = null;
     hingeAnimation = null;
+    facingAnimation = null;
+    shownRight = null;
+    foldSyncedUdid = null;
     setShownScreen('cover');
     shownHinge = 180;
-    updateFoldView();
+    shownFacing = 0;
+    updateModel();
+    updateFoldControls();
+    return;
+  }
+  if (foldSyncedUdid !== snapshot?.activeUdid) {
+    // A foldable shown for the first time is drawn as it is.
+    foldSyncedUdid = snapshot?.activeUdid ?? null;
+    pendingScreen = null;
+    setShownScreen(fold.screen);
+    hingeAnimation = null;
+    facingAnimation = null;
+    shownRight = null;
+    shownHinge = fold.hinge;
+    shownFacing = facingFor(fold.screen);
+    updateModel();
     updateFoldControls();
     return;
   }
   if (pendingScreen && (fold.screen === pendingScreen.screen || performance.now() > pendingScreen.until)) endPendingScreen();
-  if (!pendingScreen && fold.screen === 'cover' && shownScreen === 'inner' && !hingeDragging) {
-    // Closed from elsewhere (the agent, another tool): fold the inner screen shut, then show the cover. While the
-    // slider is dragged the pane draws the hinge where the slider is, so it switches screens at once instead.
-    pendingScreen = { screen: 'cover', until: performance.now() + PENDING_SCREEN_MS };
-    animateHinge(Math.min(shownHinge, UNFOLD_FROM), () => {
-      setShownScreen('cover');
-      endPendingScreen();
-    }, FOLD_DRAW_MS * 0.6);
-  } else if (!pendingScreen) {
-    setShownScreen(fold.screen);
-  }
-  if (!paneFolding() && !hingeAnimation) animateHinge(fold.hinge);
+  if (!pendingScreen) setShownScreen(fold.screen);
+  if (!paneFolding() && !hingeAnimation) followHinge(fold.hinge);
   updateFoldControls();
 }
 
 /**
- * Draws the device with `screen`. A change of screen turns the device at once (the inner screen is shown turned
- * a quarter) and unfolds it from nearly closed; the picture is the new screen's newest frame, or waits for one.
+ * Draws the hinge at `degrees` reported by the server (a fold by the agent or another tool): past 80 or 100 degrees the
+ * device turns to the screen to expect at once, as for the pane's own folds, and the server's report confirms it.
+ */
+function followHinge(degrees: number) {
+  const heading = screenForHinge(degrees);
+  if (heading && heading !== shownScreen && !pendingScreen) {
+    pendingScreen = { screen: heading, until: performance.now() + PENDING_SCREEN_MS };
+    setShownScreen(heading);
+  }
+  animateHinge(degrees);
+}
+
+/**
+ * Draws the device with `screen`. A change of screen turns the device over (see DuoPose) while the hinge moves; the
+ * screen left keeps its picture until the device has turned away from it, and the new screen is dark until its first
+ * picture, which fades in.
  */
 function setShownScreen(screen: FoldScreen) {
   if (screen === shownScreen) return;
+  const previous = shownScreen;
   shownScreen = screen;
   const bezel = $('bezel');
   bezel.classList.add('instant');
   window.setTimeout(() => bezel.classList.remove('instant'), 80);
-  if (screen === 'inner') shownHinge = Math.min(shownHinge, UNFOLD_FROM);
   // The box takes the new screen's size until its frames arrive; one may have arrived already (see paintVideoFrame).
   const waiting = lastFrame?.screen === screen ? lastFrame : null;
   if (waiting) screenCtx.clearRect(0, 0, screenCanvas.width, screenCanvas.height);
   else clearLastFrame();
+  screenCanvas.style.transition = 'none';
+  screenCanvas.style.opacity = '0';
+  screenFading = true;
+  duoModel.clearScreen(screen);
+  duoModel.showScreen(screen, false);
+  darkenAfterTurn = previous;
   displayedFrameSize = null;
   updateScreenBoxSize();
   updateDeviceRotation();
   applyZoom();
+  layoutModel();
   const udid = displayedFrameUdid ?? snapshot?.activeUdid;
   if (waiting && udid) {
     notePaintedFrame(udid, waiting.sourceWidth, waiting.sourceHeight);
     drawLastFrame();
   }
-  updateFoldView();
-  if (screen === 'inner') animateHinge(targetHinge());  // unfold from nearly shut
+  if (activeFold() && foldSyncedUdid === snapshot?.activeUdid) {
+    animateFacing(facingFor(screen));
+    animateHinge(targetHinge());
+  }
+  updateModel();
 }
 
 /** The server has confirmed the screen the pane switched to (or it gave up on it): image frames draw again. */
@@ -1008,11 +1134,26 @@ function endPendingScreen() {
 /** Moves the drawn hinge to `to` degrees (easing out), then runs `then`. */
 function animateHinge(to: number, then?: () => void, ms = FOLD_DRAW_MS) {
   if (Math.abs(to - shownHinge) < 0.5 && !then) {
-    shownHinge = to;
-    updateFoldView();
+    if (!hingeAnimation) {
+      shownHinge = to;
+      updateModel();
+    }
     return;
   }
   hingeAnimation = { from: shownHinge, to, start: performance.now(), ms, then };
+  if (hingeFrame === null) scheduleHingeStep();
+}
+
+/** Turns the drawn device toward `to` (0 the inner screen facing the viewer, 1 the cover). */
+function animateFacing(to: number, ms = FOLD_DRAW_MS) {
+  if (Math.abs(to - shownFacing) < 0.001) {
+    facingAnimation = null;
+    shownFacing = to;
+    shownRight = null;
+    return;
+  }
+  const rightFrom = shownRight ?? rightTurnFor(shownHinge, shownFacing);
+  facingAnimation = { from: shownFacing, to, rightFrom, start: performance.now(), ms };
   if (hingeFrame === null) scheduleHingeStep();
 }
 
@@ -1030,44 +1171,48 @@ function scheduleHingeStep() {
 
 function stepHinge(now: number) {
   hingeFrame = null;
-  const anim = hingeAnimation;
-  if (!anim) return;
-  const t = Math.min(1, (now - anim.start) / anim.ms);
-  const eased = 1 - Math.pow(1 - t, 3);
-  shownHinge = anim.from + (anim.to - anim.from) * eased;
-  updateFoldView();
-  if (t < 1) {
-    scheduleHingeStep();
-    return;
+  const ease = (t: number) => 1 - Math.pow(1 - t, 3);
+  const hinge = hingeAnimation;
+  const facing = facingAnimation;
+  if (!hinge && !facing) return;
+  let hingeDone = false;
+  if (hinge) {
+    const t = Math.min(1, (now - hinge.start) / hinge.ms);
+    shownHinge = hinge.from + (hinge.to - hinge.from) * ease(t);
+    hingeDone = t >= 1;
   }
-  hingeAnimation = null;
-  anim.then?.();
-  const fold = activeFold();
-  if (fold && !paneFolding() && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
+  if (facing) {
+    // Eased both ways, so the turn over starts and ends gently.
+    const t = Math.min(1, (now - facing.start) / facing.ms);
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    shownFacing = facing.from + (facing.to - facing.from) * e;
+    // The right half moves from where it was to where it ends up for the hinge drawn now; the left swings about it.
+    shownRight = facing.rightFrom + (rightTurnFor(shownHinge, facing.to) - facing.rightFrom) * e;
+    if (t >= 1) {
+      facingAnimation = null;
+      shownRight = null;
+      if (darkenAfterTurn && darkenAfterTurn !== shownScreen) duoModel.clearScreen(darkenAfterTurn);
+      darkenAfterTurn = null;
+    }
+  }
+  updateModel();
+  if (hingeDone && hingeAnimation === hinge) {
+    hingeAnimation = null;
+    hinge?.then?.();
+    const fold = activeFold();
+    if (fold && !paneFolding() && Math.abs(fold.hinge - shownHinge) >= 0.5) animateHinge(fold.hinge);
+  }
+  if (hingeAnimation || facingAnimation) scheduleHingeStep();
 }
 
-function updateFoldView() {
-  const shown = foldShown();
+/** Shows the model or the flat frame, and poses the model as drawn now. */
+function updateModel() {
+  const shown = modelShown();
   $('bezel').classList.toggle('folded', shown);
-  foldView.show(shown);
+  duoHost.classList.toggle('visible', shown);
   if (!shown) return;
-  foldView.setHinge(shownHinge);
-  foldView.copyFrom(screenCanvas);
-}
-
-/** Lays the fold view over the bezel as it is drawn now: its size, frame and screen box. */
-function layoutFoldView(frame: DeviceFrame | null) {
-  const bezel = $('bezel');
-  const padding = framePadding ?? (showBezel ? { left: 12, top: 12, right: 12, bottom: 12 } : { left: 0, top: 0, right: 0, bottom: 0 });
-  foldView.layout({
-    width: bezel.offsetWidth,
-    height: bezel.offsetHeight,
-    screen: { left: padding.left, top: padding.top, width: currentScreenBox.width, height: currentScreenBox.height },
-    frameImage: frame?.image,
-    screenMask: frame?.screenMask,
-    frameless: !showBezel,
-  });
-  updateFoldView();
+  duoModel.setPose({ hinge: shownHinge, cover: shownFacing, ...(shownRight === null ? {} : { right: shownRight }) });
+  paintModelScreen();
 }
 
 /** The position buttons and, half open, the hinge slider (shown once the server has read the foldable). */
@@ -1106,13 +1251,7 @@ async function foldTo(degrees: number) {
   const expected = screenForHinge(degrees) ?? shownScreen;
   if (expected !== shownScreen) {
     pendingScreen = { screen: expected, until: performance.now() + PENDING_SCREEN_MS };
-    if (expected === 'cover') {
-      // Fold the inner screen nearly shut first, then show the cover.
-      animateHinge(Math.min(shownHinge, UNFOLD_FROM), () => setShownScreen('cover'), FOLD_DRAW_MS * 0.6);
-    } else {
-      setShownScreen('inner');
-      animateHinge(degrees);
-    }
+    setShownScreen(expected);  // turns the device over as the hinge moves to `degrees`
   } else {
     animateHinge(degrees);
   }
@@ -1164,29 +1303,33 @@ $('hinge-range').addEventListener('change', () => {
 });
 
 /**
- * Where a pointer on the folded device would be on the flat one, in client pixels: undo the bezel's zoom and turn,
- * unfold the point about the hinge, and zoom and turn it back.
+ * Where a pointer on the model lands on the flat frame's screen, in client pixels: undo the bezel's zoom and turn and
+ * the model's own turn, find the point on the screen in use (see DuoModel.screenPointAt), and place it on the flat
+ * screen box as the flat frame draws it. A point off the screen goes to its nearest edge, like a press on the frame.
  */
 function flatClientPoint(clientX: number, clientY: number): { x: number; y: number } {
-  const hinge = foldView.hingeCenter();
-  if (!foldShown() || !hinge) return { x: clientX, y: clientY };
-  const bezel = $('bezel');
-  const bounds = bezel.getBoundingClientRect();  // the bezel turns and zooms about its center
+  if (!modelShown()) return { x: clientX, y: clientY };
+  const bounds = $('bezel').getBoundingClientRect();  // the bezel turns and zooms about its center
   const cx = bounds.left + bounds.width / 2;
   const cy = bounds.top + bounds.height / 2;
-  const a = (-deviceAngle * Math.PI) / 180;
-  const dx = (clientX - cx) / currentScale;
-  const dy = (clientY - cy) / currentScale;
-  // In the bezel's own pixels, from the middle of the hinge.
-  const ox = hinge.x - bezel.offsetWidth / 2;
-  const oy = hinge.y - bezel.offsetHeight / 2;
-  const lx = dx * Math.cos(a) - dy * Math.sin(a) - ox;
-  const ly = dx * Math.sin(a) + dy * Math.cos(a) - oy;
-  const flat = unfoldPoint(lx, ly, tiltDegrees(shownHinge), foldView.perspective());
-  const b = (deviceAngle * Math.PI) / 180;
-  const fx = (flat.x + ox) * currentScale;
-  const fy = (flat.y + oy) * currentScale;
-  return { x: cx + fx * Math.cos(b) - fy * Math.sin(b), y: cy + fx * Math.sin(b) + fy * Math.cos(b) };
+  const k = foldScale();
+  const back = ((naturalAngle() - deviceAngle) * Math.PI) / 180;
+  const dx = (clientX - cx) / (currentScale * k);
+  const dy = (clientY - cy) / (currentScale * k);
+  const qx = dx * Math.cos(back) - dy * Math.sin(back);
+  const qy = dx * Math.sin(back) + dy * Math.cos(back);
+  const p = duoModel.screenPointAt(qx, qy, shownScreen, true);
+  const frame = shownScreen === 'inner' ? innerFrame : deviceFrame;
+  if (!p || !frame) return { x: clientX, y: clientY };
+  // On the panel's portrait layout: the inner screen's landscape is that panel turned a quarter clockwise.
+  const panel = shownScreen === 'inner' ? { x: p.y, y: frame.screenHeight - p.x } : p;
+  const box = $('screen-box').getBoundingClientRect();
+  const bx = box.left + box.width / 2;
+  const by = box.top + box.height / 2;
+  const px = (panel.x - frame.screenWidth / 2) * k * currentScale;
+  const py = (panel.y - frame.screenHeight / 2) * k * currentScale;
+  const a = (deviceAngle * Math.PI) / 180;
+  return { x: bx + px * Math.cos(a) - py * Math.sin(a), y: by + px * Math.sin(a) + py * Math.cos(a) };
 }
 
 function updateScreenBoxSize() {
@@ -1224,12 +1367,17 @@ function updateScreenBoxSize() {
 
   let boxW: number;
   let boxH: number;
-  if (refW > refH) {
+  const foldFrame = snap.activeDevice?.fold && innerFrame && deviceFrame ? (shownScreen === 'inner' ? innerFrame : deviceFrame) : null;
+  if (foldFrame) {
+    // A foldable's two screens belong to one device: both are drawn at one scale (see foldScale).
+    boxW = foldFrame.screenWidth * foldScale();
+    boxH = foldFrame.screenHeight * foldScale();
+  } else if (refW > refH) {
     boxW = 540;
     boxH = Math.max(220, Math.min(420, Math.round(540 * (refH / refW))));
   } else {
-    boxH = 606;
-    boxW = Math.max(240, Math.min(460, Math.round(606 * (refW / refH))));
+    boxH = SCREEN_BOX_HEIGHT;
+    boxW = Math.max(240, Math.min(460, Math.round(SCREEN_BOX_HEIGHT * (refW / refH))));
   }
   screenBox.style.width = `${boxW}px`;
   screenBox.style.height = `${boxH}px`;
@@ -1271,12 +1419,20 @@ function applyZoom() {
     const stage = $('stage');
     const padX = framePadding ? framePadding.left + framePadding.right : showBezel ? 24 : 0;
     const padY = framePadding ? framePadding.top + framePadding.bottom : showBezel ? 24 : 0;
-    const baseW = (sideways ? currentScreenBox.height + padY : currentScreenBox.width + padX);
-    const baseH = (sideways ? currentScreenBox.width + padX : currentScreenBox.height + padY);
+    let baseW = sideways ? currentScreenBox.height + padY : currentScreenBox.width + padX;
+    let baseH = sideways ? currentScreenBox.width + padX : currentScreenBox.height + padY;
+    let room = 1;
+    if (activeFold() && innerFrame) {
+      // A foldable fits as the open device whichever screen is in use, so it keeps its size as it folds and turns
+      // over; half open, perspective draws its outer edges a little larger.
+      const open = { width: innerFrame.height * foldScale(), height: innerFrame.width * foldScale() };
+      const turned = Math.abs(Math.round((deviceAngle - naturalAngle()) / 90)) % 2 === 1;
+      baseW = turned ? open.height : open.width;
+      baseH = turned ? open.width : open.height;
+      room = 0.96;
+    }
     const availW = Math.max(200, stage.clientWidth - 32);
     const availH = Math.max(260, stage.clientHeight - 96);
-    // A foldable's inner screen leaves room for its halves, which perspective draws larger at their outer edges.
-    const room = shownScreen === 'inner' ? 0.9 : 1;
     currentScale = Math.min(1.15, Math.max(0.45, room * Math.min(availW / baseW, availH / baseH)));
   } else {
     currentScale = zoomFactor;
@@ -1532,7 +1688,7 @@ screenCanvas.addEventListener('pointerdown', beginPointer);
 $('bezel').addEventListener('pointerdown', (e) => {
   if (e.target === $('bezel')) beginPointer(e);  // the frame itself, not the screen or the setup page
 });
-foldView.root.addEventListener('pointerdown', beginPointer);  // the folded device stands in for both
+duoHost.addEventListener('pointerdown', beginPointer);  // the drawn model stands in for the flat screen and frame
 
 screenCanvas.addEventListener('pointermove', (e) => {
   const touch = liveTouch;
@@ -1693,7 +1849,7 @@ function setUiMode(next: 'live' | 'inspect' | 'annotate') {
   }
 
   uiMode = next;
-  updateFoldView();  // Inspect and Annotate work on the flat screen
+  updateModel();  // Inspect and Annotate work on the flat screen
   resetInspectState();
   annotateStrokes = [];
   clearOverlay();

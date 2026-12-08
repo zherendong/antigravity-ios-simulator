@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseScreens } from '../src/driver/devicectl.js';
-import { foldPoint, tiltDegrees, unfoldPoint } from '../src/ui/fold-view.js';
+import { halfTurns, pointOnFace, rightTurnFor } from '../src/ui/duo-model.js';
 
 const fixture = JSON.parse(
   fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'devicectl-displays-duo.json'), 'utf8'),
@@ -47,28 +47,57 @@ describe('devicectl screens', () => {
   });
 });
 
-describe('fold geometry', () => {
-  it('tilts each half by half of what the hinge lacks of 180 degrees', () => {
-    expect([180, 130, 90, 0, 200].map(tiltDegrees)).toEqual([0, 25, 45, 90, 0]);
+describe('foldable model', () => {
+  it('opens the halves toward the viewer equally with the inner screen in use', () => {
+    const turns = (hinge: number, cover: number) => Object.values(halfTurns({ hinge, cover })).map((n) => Math.round(n * 1000) / 1000 + 0);
+    expect(turns(180, 0)).toEqual([0, 0, 0]);
+    expect(turns(130, 0)).toEqual([25, 25, 0]);
+    expect(turns(90, 0)).toEqual([45, 45, 0]);
   });
 
-  it('maps a point seen on the folded device back to the flat device', () => {
-    const perspective = 1600;
-    for (const tilt of [0, 25, 60]) {
-      for (const [x, y] of [[0, 0], [120, -300], [-80, 250], [200, 10], [-150, -5]]) {
-        const seen = foldPoint(x, y, tilt, perspective);
-        const flat = unfoldPoint(seen.x, seen.y, tilt, perspective);
-        expect(flat.x).toBeCloseTo(x, 6);
-        expect(flat.y).toBeCloseTo(y, 6);
-      }
+  it('turns the left half over to show the cover, with the right half behind it at the hinge angle', () => {
+    const turns = (hinge: number, cover: number) => Object.values(halfTurns({ hinge, cover })).map((n) => Math.round(n * 1000) / 1000 + 0);
+    expect(turns(0, 1)).toEqual([180, 0, -0.5]);
+    expect(turns(45, 1)).toEqual([180, -45, -0.5]);
+    // On the way over the halves stay the hinge angle apart: 180 less the sum of their turns.
+    for (const cover of [0, 0.3, 0.7, 1]) {
+      const { left, right } = halfTurns({ hinge: 60, cover });
+      expect(180 - (left + right)).toBeCloseTo(60, 6);
     }
   });
 
-  it('draws the folded halves narrower across the hinge and larger at their outer edges', () => {
-    const edge = foldPoint(100, 300, 25, 1600);
-    expect(Math.abs(edge.y)).toBeLessThan(300);  // foreshortened
-    expect(edge.x).toBeGreaterThan(100);  // nearer the viewer
-    expect(foldPoint(100, 0, 25, 1600)).toEqual({ x: 100, y: 0 });  // the hinge stays put
+  it('keeps the device in the middle of the view as it opens and turns over', () => {
+    // Half way through opening from closed, the left half stands straight out toward the viewer: the right half alone
+    // spans the view, so it is in the middle.
+    expect(halfTurns({ hinge: 90, cover: 0.5, right: 0 }).shift).toBeCloseTo(-0.5, 6);
+    expect(halfTurns({ hinge: 180, cover: 0.2, right: 0 }).shift).toBeCloseTo(0, 6);
+  });
+
+  it('turns over about the right half: opening from closed swings only the left half', () => {
+    // A turn over moves the right half from where it was to where it ends up; the left half follows the hinge.
+    for (const hinge of [0, 40, 120, 180]) {
+      const { left, right } = halfTurns({ hinge, cover: 0.5, right: 0 });
+      expect(right).toBe(0);
+      expect(left).toBeCloseTo(180 - hinge, 6);
+    }
+    expect(rightTurnFor(180, 0)).toBe(0);
+    expect(rightTurnFor(0, 1) + 0).toBe(0);
+  });
+
+  it('finds where a point seen on a turned face lies on it', () => {
+    const P = 4950;
+    for (const [hinge, turn, depth, hingeZ] of [[0, 25, 0, 0], [-20, -40, 0, 0], [10, 180, 28, -28], [0, 150, 28, -14]]) {
+      for (const [u, v] of [[-300, 120], [-40, -250], [200, 10]]) {
+        // Where the face point (u, v) is drawn: turned about the hinge, then seen in perspective.
+        const a = (turn * Math.PI) / 180;
+        const x = hinge + u * Math.cos(a) - depth * Math.sin(a);
+        const z = hingeZ - u * Math.sin(a) - depth * Math.cos(a);
+        const k = P / (P - z);
+        const found = pointOnFace(x * k, v * k, P, hinge, turn, depth, hingeZ);
+        expect(found!.u).toBeCloseTo(u, 6);
+        expect(found!.v).toBeCloseTo(v, 6);
+      }
+    }
   });
 });
 

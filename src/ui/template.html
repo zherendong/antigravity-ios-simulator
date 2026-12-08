@@ -260,28 +260,25 @@
     }
     /* Turning the device for a change of screen (a foldable opening or closing) is not animated: the fold is. */
     .bezel.instant { transition: none; }
-    /* A foldable drawn half open (see fold-view.ts): the bezel's own picture gives way to two tilted halves. */
+    /* A foldable drawn as a solid model while it folds, half open or turning over (see duo-model.ts and the
+       foldables section of main.ts): the bezel's own picture gives way to it. */
     .bezel.folded { background-image: none !important; background-color: transparent !important; box-shadow: none !important; }
     .bezel.folded > .screen-box { visibility: hidden; }
-    .fold-view { position: absolute; inset: 0; display: none; pointer-events: none; }
-    .fold-view.visible { display: block; }
-    .bezel.touchable .fold-view.visible { pointer-events: auto; cursor: var(--touch-cursor, pointer); }
-    .fold-half { position: absolute; overflow: hidden; backface-visibility: hidden; }
-    .fold-device {
-      position: absolute;
-      box-sizing: border-box;
-      background-size: 100% 100%;
-      background-repeat: no-repeat;
-    }
-    .fold-device.plain {
-      border-radius: 46px;
-      background-color: #141416;
-      box-shadow: 0 0 0 2px #52525b, 0 0 0 4px #18181b;
-    }
-    .fold-screen { position: absolute; overflow: hidden; border-radius: 34px; background: #0a0a0c; }
-    .fold-screen.shaped { border-radius: 0; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
-    .fold-screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    .fold-shade { position: absolute; inset: 0; pointer-events: none; }
+    .duo-host { position: absolute; left: 50%; top: 50%; width: 0; height: 0; display: none; pointer-events: none; }
+    .duo-host.visible { display: block; }
+    .bezel.touchable .duo-host.visible .duo-model { pointer-events: auto; cursor: var(--touch-cursor, pointer); }
+    .duo-model { position: absolute; left: 0; top: 0; transform-style: preserve-3d; transform-origin: 0 0; }
+    .duo-device { position: absolute; left: 0; top: 0; transform-style: preserve-3d; }
+    .duo-half { position: absolute; transform-style: preserve-3d; }
+    .duo-face { position: absolute; left: 0; top: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+    .duo-face.front { background-repeat: no-repeat; }
+    .duo-screen { position: absolute; overflow: hidden; background: #000; }
+    .duo-screen canvas { display: block; width: 100%; height: 100%; }
+    /* The left half's back is the cover's own artwork; the right half's back is matte metal with the frame's rim. */
+    .duo-cover-art { position: absolute; background-size: 100% 100%; background-repeat: no-repeat; }
+    .duo-back-body { position: absolute; background: linear-gradient(135deg, #3c3c40, #232326); box-shadow: inset 0 0 0 1px #6f6f73, inset 0 0 0 5px #222224; }
+    .duo-side { position: absolute; left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+    .duo-shade { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
     /* The hinge angle while a foldable is half open, above the toolbar. */
     .hinge-slider {
       position: absolute;
