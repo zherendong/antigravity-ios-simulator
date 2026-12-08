@@ -921,6 +921,7 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
       const target = await resolveTargetDevice(String(args.udid));
       const switching = manager.getActiveUdid() !== target.udid;
       manager.setActiveUdid(target.udid);
+      manager.setPreferredUdid(target.udid);
       store.savePrefs({ lastUdid: target.udid });
       if (args.boot && target.state !== 'Booted') {
         void manager

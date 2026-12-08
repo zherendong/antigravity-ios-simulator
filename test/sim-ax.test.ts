@@ -282,6 +282,32 @@ describe('BackendManager element tree', () => {
     expect(device.family).toBe('ipad');
   });
 
+  it('starts on the simulator last chosen in a pane while it runs, else on one that runs', async () => {
+    env.current = readyEnv;
+    const phone = (udid: string, state: string) => ({
+      udid,
+      name: udid,
+      deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Next',
+      runtime: 'iOS 27.2',
+      state,
+      screenPoints: { width: 402, height: 874, scale: 3 },
+      orientation: 'portrait' as const,
+    });
+    const list = vi.spyOn(SimctlBackend.prototype, 'listDevices');
+    const activeAfterStart = async (devices: ReturnType<typeof phone>[], chosen?: string) => {
+      list.mockResolvedValue(devices.map((d) => ({ ...d })));
+      const manager = new TestManager([loaded]);
+      manager.setPreferredUdid(chosen);
+      await manager.refreshDevices();
+      return manager.getActiveUdid();
+    };
+    expect(await activeAfterStart([phone('A', 'Booted'), phone('B', 'Booted')], 'B')).toBe('B');
+    expect(await activeAfterStart([phone('A', 'Booted'), phone('B', 'Shutdown')], 'B')).toBe('A');
+    expect(await activeAfterStart([phone('A', 'Shutdown'), phone('B', 'Shutdown')], 'B')).toBe('B');
+    expect(await activeAfterStart([phone('A', 'Booted'), phone('B', 'Booted')], 'gone')).toBe('A');
+    expect(await activeAfterStart([phone('A', 'Shutdown'), phone('B', 'Booted')])).toBe('B');
+  });
+
   it('reports a simulator as Booting while it boots, and as listed by simctl afterwards', async () => {
     env.current = readyEnv;
     const device = {

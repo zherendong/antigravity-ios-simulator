@@ -38,6 +38,7 @@ export class BackendManager {
   private demoMode: boolean;
   private activeBackend: SimulatorBackend;
   private activeUdid: string | null = null;
+  private preferredUdid: string | null = null;
   private devicesCache: DeviceInfo[] = [];
   private logHandle: LogStreamHandle | null = null;
   /** A foldable's two screens as devicectl last read them, and the one in use (lit); the inner one's size replaces the cover's. */
@@ -170,10 +171,17 @@ export class BackendManager {
       this.activeUdid = null;
     }
     if (!this.activeUdid && this.devicesCache.length > 0) {
+      // The simulator last chosen in a pane while it runs, else one that runs, else the one last chosen.
+      const chosen = this.devicesCache.find((d) => d.udid === this.preferredUdid);
       const booted = this.devicesCache.find((d) => d.state === 'Booted');
-      this.activeUdid = (booted ?? this.devicesCache[0]).udid;
+      this.activeUdid = ((chosen?.state === 'Booted' ? chosen : undefined) ?? booted ?? chosen ?? this.devicesCache[0]).udid;
     }
     return this.devicesCache;
+  }
+
+  /** The simulator last chosen in a pane (kept with the plugin's settings), to show again when the plugin starts. */
+  setPreferredUdid(udid: string | undefined): void {
+    this.preferredUdid = udid ?? null;
   }
 
   /** Boots a simulator; until it is booted, device lists report it as Booting. */
