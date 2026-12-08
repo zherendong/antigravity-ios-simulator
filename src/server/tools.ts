@@ -913,7 +913,8 @@ export function createIosSimulatorMcpServer(deps: ServerDeps): Server {
     // --- App-Only Tools (MCP Apps-capable hosts only) ---
     if (name === 'app_state') {
       if (args.remeasureScreen) await manager.remeasureActiveScreen();
-      const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
+      // While panes are open the hub keeps the device list current, so a pane's request does not list the simulators.
+      const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv), !hub.followsDevices());
       return { content: [{ type: 'text', text: 'ok' }], structuredContent: snapshot };
     }
 

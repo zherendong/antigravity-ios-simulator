@@ -261,10 +261,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path7) {
-  if (!path7)
+function getElementAtPath(obj, path8) {
+  if (!path8)
     return obj;
-  return path7.reduce((acc, key) => acc?.[key], obj);
+  return path8.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -523,11 +523,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path7, issues) {
+function prefixIssues(path8, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path7);
+    iss.path.unshift(path8);
     return iss;
   });
 }
@@ -1060,16 +1060,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path7 = []) => {
+  const processError = (error63, path8 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path7, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path8, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
       } else {
-        const fullpath = [...path7, ...issue2.path];
+        const fullpath = [...path8, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -1108,17 +1108,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path7 = []) => {
+  const processError = (error63, path8 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path7, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path8, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path7, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
       } else {
-        const fullpath = [...path7, ...issue2.path];
+        const fullpath = [...path8, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -1157,8 +1157,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path7 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path7) {
+  const path8 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path8) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -19190,13 +19190,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path7 = ref.slice(1).split("/").filter(Boolean);
-  if (path7.length === 0) {
+  const path8 = ref.slice(1).split("/").filter(Boolean);
+  if (path8.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path7[0] === defsKey) {
-    const key = path7[1] === void 0 ? void 0 : decodeJSONPointerSegment(path7[1]);
+  if (path8[0] === defsKey) {
+    const key = path8[1] === void 0 ? void 0 : decodeJSONPointerSegment(path8[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -23683,8 +23683,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path7) {
-      let input2 = path7;
+    function removeDotSegments(path8) {
+      let input2 = path8;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -23758,11 +23758,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path7) {
-      if (path7 === "" || path7[0] === "/") {
-        return removeDotSegments(path7);
+    function removeDotSegmentsRelative(path8) {
+      if (path8 === "" || path8[0] === "/") {
+        return removeDotSegments(path8);
       }
-      const segments = path7.split("/");
+      const segments = path8.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -24125,8 +24125,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path7 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path7 && path7 !== "/" ? path7 : void 0;
+        const path8 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path8 && path8 !== "/" ? path8 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -27663,12 +27663,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs9, exportName) {
+    function addFormats(ajv, list, fs10, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs9[f2]);
+        ajv.addFormat(f2, fs10[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -31422,8 +31422,8 @@ var require_websocket_server = __commonJS({
 });
 
 // src/server/index.ts
-import fs8 from "node:fs";
-import path6 from "node:path";
+import fs9 from "node:fs";
+import path7 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
@@ -38187,10 +38187,10 @@ function deepestHit(node2, x, y, ancestors) {
   if (children.length === 0 && parent && parent.frame.width > 0 && parent.frame.height > 0 && !frameContains(parent, x, y)) {
     return null;
   }
-  const path7 = [...ancestors, node2];
+  const path8 = [...ancestors, node2];
   let containerHit = null;
   for (let i = children.length - 1; i >= 0; i--) {
-    const hit = deepestHit(children[i], x, y, path7);
+    const hit = deepestHit(children[i], x, y, path8);
     if (!hit) continue;
     if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
     containerHit ??= hit;
@@ -38995,7 +38995,7 @@ function createIosSimulatorMcpServer(deps) {
     }
     if (name === "app_state") {
       if (args.remeasureScreen) await manager2.remeasureActiveScreen();
-      const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv));
+      const snapshot = await buildPrivateSnapshot(Boolean(args.refreshEnv), !hub2.followsDevices());
       return { content: [{ type: "text", text: "ok" }], structuredContent: snapshot };
     }
     if (name === "app_device_frame") {
@@ -39214,6 +39214,81 @@ var import_subprotocol = __toESM(require_subprotocol(), 1);
 var import_websocket = __toESM(require_websocket(), 1);
 var import_websocket_server = __toESM(require_websocket_server(), 1);
 
+// src/driver/simulator-folder.ts
+import fs8 from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
+var SIMULATOR_FOLDER = path6.join(os3.homedir(), "Library", "Developer", "CoreSimulator", "Devices");
+var SimulatorFolderWatch = class {
+  constructor(onChange, folder = SIMULATOR_FOLDER, settleMs = 150) {
+    this.onChange = onChange;
+    this.folder = folder;
+    this.settleMs = settleMs;
+  }
+  top = null;
+  simulators = /* @__PURE__ */ new Map();
+  settle = null;
+  /** Starts following the folder; false when it cannot be followed (it does not exist before the first simulator). */
+  start() {
+    if (this.top) return true;
+    try {
+      this.top = fs8.watch(this.folder, () => {
+        this.followSimulators();
+        this.changed();
+      });
+    } catch {
+      return false;
+    }
+    this.top.on("error", () => this.stop());
+    this.followSimulators();
+    return true;
+  }
+  stop() {
+    this.top?.close();
+    this.top = null;
+    for (const watcher of this.simulators.values()) watcher.close();
+    this.simulators.clear();
+    if (this.settle) clearTimeout(this.settle);
+    this.settle = null;
+  }
+  /** Follows the device.plist of each simulator now in the folder, and stops following those gone. */
+  followSimulators() {
+    let names;
+    try {
+      names = fs8.readdirSync(this.folder, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return;
+    }
+    for (const [name, watcher] of this.simulators) {
+      if (names.includes(name)) continue;
+      watcher.close();
+      this.simulators.delete(name);
+    }
+    for (const name of names) {
+      if (this.simulators.has(name)) continue;
+      try {
+        const watcher = fs8.watch(path6.join(this.folder, name), (_event, file2) => {
+          if (String(file2) === "device.plist") this.changed();
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          this.simulators.delete(name);
+        });
+        this.simulators.set(name, watcher);
+      } catch {
+      }
+    }
+  }
+  changed() {
+    if (this.settle) clearTimeout(this.settle);
+    this.settle = setTimeout(() => {
+      this.settle = null;
+      this.onChange();
+    }, this.settleMs);
+    this.settle.unref?.();
+  }
+};
+
 // src/server/ws-hub.ts
 var MIME_TAG = {
   "image/jpeg": 1,
@@ -39272,6 +39347,8 @@ var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
 var MAX_QUEUED_MOVES = 2;
 var IDLE_HELPER_MS = 6e4;
+var DEVICE_CHECK_MS = 3e4;
+var DEVICE_POLL_MS = 3e3;
 var RESTART_FIRST_MS = 1e3;
 var RESTART_MAX_MS = 3e4;
 var HEALTHY_RUN_MS = 6e4;
@@ -39394,10 +39471,14 @@ var SimulatorWsHub = class {
   lastScreenRead = { udid: "", at: 0 };
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   lastOrientation = null;
-  /** While panes are connected, the active device's state is re-read so outside changes (shut down in
-   * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
+  /**
+   * While panes are connected, the simulators are listed again when simctl's folder shows one booted, shut down,
+   * created or deleted (in Simulator.app, Xcode or another tool too), so the change reaches the panes and the streams.
+   */
+  folderWatch = new SimulatorFolderWatch(() => void this.checkActiveDevice());
   deviceWatch = null;
   deviceWatchBusy = false;
+  deviceWatchAgain = false;
   lastDeviceKey = null;
   /** Builds the state the panes show (see setStateSource), the last one pushed (see currentState), and its version. */
   stateSource = null;
@@ -40298,14 +40379,24 @@ var SimulatorWsHub = class {
   startDeviceWatch() {
     if (this.deviceWatch) return;
     this.lastDeviceKey = this.deviceKey();
-    this.deviceWatch = setInterval(() => void this.checkActiveDevice(), 3e3);
+    const following = this.folderWatch.start();
+    this.deviceWatch = setInterval(() => void this.checkActiveDevice(), following ? DEVICE_CHECK_MS : DEVICE_POLL_MS);
   }
   stopDeviceWatch() {
     if (this.deviceWatch) clearInterval(this.deviceWatch);
     this.deviceWatch = null;
+    this.folderWatch.stop();
   }
+  /** Whether the device list is kept current while panes are open, so a pane's request for the state need not list. */
+  followsDevices() {
+    return this.deviceWatch !== null;
+  }
+  /** Lists the simulators again; a change while a listing runs gets a listing of its own after it. */
   async checkActiveDevice() {
-    if (this.deviceWatchBusy) return;
+    if (this.deviceWatchBusy) {
+      this.deviceWatchAgain = true;
+      return;
+    }
     this.deviceWatchBusy = true;
     try {
       await this.manager.refreshDevices();
@@ -40313,6 +40404,10 @@ var SimulatorWsHub = class {
       return;
     } finally {
       this.deviceWatchBusy = false;
+      if (this.deviceWatchAgain) {
+        this.deviceWatchAgain = false;
+        void this.checkActiveDevice();
+      }
     }
     const key = this.deviceKey();
     if (key === this.lastDeviceKey) return;
@@ -40490,12 +40585,12 @@ var SimulatorWsHub = class {
 };
 
 // src/server/index.ts
-var __dirname = path6.dirname(fileURLToPath2(import.meta.url));
-var htmlPath = path6.resolve(__dirname, "..", "ui", "app.html");
+var __dirname = path7.dirname(fileURLToPath2(import.meta.url));
+var htmlPath = path7.resolve(__dirname, "..", "ui", "app.html");
 var dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
 function readBuildInfo() {
   try {
-    const info = JSON.parse(fs8.readFileSync(path6.resolve(__dirname, "..", "build-info.json"), "utf8"));
+    const info = JSON.parse(fs9.readFileSync(path7.resolve(__dirname, "..", "build-info.json"), "utf8"));
     return typeof info.version === "string" && typeof info.buildId === "string" ? info : void 0;
   } catch {
     return void 0;
@@ -40508,7 +40603,7 @@ manager.setPreferredUdid(prefs.lastUdid);
 var hub = new SimulatorWsHub(manager);
 hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
-manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));
+manager.setFrameCacheDir(path7.join(store.dataDir, "frames"));
 manager.onChange(() => hub.publishState());
 try {
   const port = await hub.start(prefs.hubPort);

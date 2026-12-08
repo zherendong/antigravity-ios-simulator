@@ -7,6 +7,7 @@ import { LEFT_SHIFT, resolveHidKey, splitUtf8, textToKeyStrokes } from '../drive
 import type { SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
+import { SimulatorFolderWatch } from '../driver/simulator-folder.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
   'image/jpeg': 1,
@@ -205,6 +206,12 @@ const MAX_QUEUED_MOVES = 2;
 
 /** With no pane open, the input helper stops this long after a tool last needed it (see scheduleIdleStop). */
 const IDLE_HELPER_MS = 60_000;
+/**
+ * While panes are open, how often the simulators are listed anyway, in case a change in simctl's folder was missed
+ * (see SimulatorFolderWatch); and how often when the folder cannot be followed.
+ */
+const DEVICE_CHECK_MS = 30_000;
+const DEVICE_POLL_MS = 3000;
 /** A helper that stopped while panes are open starts again after this long, doubling each time up to RESTART_MAX_MS. */
 const RESTART_FIRST_MS = 1000;
 const RESTART_MAX_MS = 30_000;
@@ -284,10 +291,14 @@ export class SimulatorWsHub {
   private lastScreenRead: { udid: string; at: number } = { udid: '', at: 0 };
   /** The newest orientation report from the helper, sent to panes as it changes and when they connect. */
   private lastOrientation: { udid: string; device: UIKitOrientation | null; screen: UIKitOrientation | null; fold?: FoldScreen } | null = null;
-  /** While panes are connected, the active device's state is re-read so outside changes (shut down in
-   * Simulator.app or another tool, booted elsewhere) reach the panes and the streams. */
+  /**
+   * While panes are connected, the simulators are listed again when simctl's folder shows one booted, shut down,
+   * created or deleted (in Simulator.app, Xcode or another tool too), so the change reaches the panes and the streams.
+   */
+  private readonly folderWatch = new SimulatorFolderWatch(() => void this.checkActiveDevice());
   private deviceWatch: NodeJS.Timeout | null = null;
   private deviceWatchBusy = false;
+  private deviceWatchAgain = false;
   private lastDeviceKey: string | null = null;
   /** Builds the state the panes show (see setStateSource), the last one pushed (see currentState), and its version. */
   private stateSource: (() => AppState) | null = null;
@@ -1327,16 +1338,27 @@ export class SimulatorWsHub {
   private startDeviceWatch(): void {
     if (this.deviceWatch) return;
     this.lastDeviceKey = this.deviceKey();
-    this.deviceWatch = setInterval(() => void this.checkActiveDevice(), 3000);
+    const following = this.folderWatch.start();
+    this.deviceWatch = setInterval(() => void this.checkActiveDevice(), following ? DEVICE_CHECK_MS : DEVICE_POLL_MS);
   }
 
   private stopDeviceWatch(): void {
     if (this.deviceWatch) clearInterval(this.deviceWatch);
     this.deviceWatch = null;
+    this.folderWatch.stop();
   }
 
+  /** Whether the device list is kept current while panes are open, so a pane's request for the state need not list. */
+  followsDevices(): boolean {
+    return this.deviceWatch !== null;
+  }
+
+  /** Lists the simulators again; a change while a listing runs gets a listing of its own after it. */
   private async checkActiveDevice(): Promise<void> {
-    if (this.deviceWatchBusy) return;
+    if (this.deviceWatchBusy) {
+      this.deviceWatchAgain = true;
+      return;
+    }
     this.deviceWatchBusy = true;
     try {
       await this.manager.refreshDevices();
@@ -1344,6 +1366,10 @@ export class SimulatorWsHub {
       return;
     } finally {
       this.deviceWatchBusy = false;
+      if (this.deviceWatchAgain) {
+        this.deviceWatchAgain = false;
+        void this.checkActiveDevice();
+      }
     }
     const key = this.deviceKey();
     if (key === this.lastDeviceKey) return;
