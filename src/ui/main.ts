@@ -437,7 +437,7 @@ function stopTransport() {
     ws = null;
   }
   if (fallbackTimer) {
-    window.clearInterval(fallbackTimer);
+    window.clearTimeout(fallbackTimer);
     fallbackTimer = null;
   }
   displayedFrameUdid = null;
@@ -446,31 +446,47 @@ function stopTransport() {
   $('fps-badge').style.display = 'none';
 }
 
+/** Polling for frames over MCP (no WebSocket): this often while the screen changes, up to POLL_IDLE_MS while it does not. */
+const POLL_MS = 200;
+const POLL_IDLE_MS = 1000;
+
 function startFallbackPoll() {
   if (fallbackTimer) return;
   const pollGen = ++transportGen;
   latestFrame = null;
   displayedFrameUdid = null;
   $('fps-badge').style.display = 'inline-block';
-  let busy = false;
-  fallbackTimer = window.setInterval(async () => {
-    if (busy || document.hidden || isScreenFrozen() || pollGen !== transportGen) return;
-    busy = true;
-    try {
-      const res: any = await app.callServerTool({ name: 'app_next_frame', arguments: {} });
-      const sc = res?.structuredContent;
-      if (pollGen === transportGen && sc?.ok && sc.dataBase64 && sc.udid) {
-        const frameUdid = String(sc.udid);
-        if (snapshot?.activeUdid && frameUdid !== snapshot.activeUdid) {
-          void refreshState(false);
+  // Each poll is a screenshot (hundreds of kilobytes), so polls come every POLL_MS while the screen changes, and
+  // further apart, up to POLL_IDLE_MS, while it does not.
+  let wait = POLL_MS;
+  let lastData = '';
+  let lastUdid = '';
+  const poll = async () => {
+    if (pollGen !== transportGen) return;
+    if (!document.hidden && !isScreenFrozen()) {
+      try {
+        const res: any = await app.callServerTool({ name: 'app_next_frame', arguments: {} });
+        const sc = res?.structuredContent;
+        if (pollGen === transportGen && sc?.ok && sc.dataBase64 && sc.udid) {
+          const frameUdid = String(sc.udid);
+          // Another simulator's picture: the pane's state is out of date (read once, not on every poll).
+          if (frameUdid !== lastUdid && snapshot?.activeUdid && frameUdid !== snapshot.activeUdid) void refreshState(false);
+          const same = frameUdid === lastUdid && sc.dataBase64 === lastData;
+          lastUdid = frameUdid;
+          lastData = sc.dataBase64;
+          wait = same ? Math.min(POLL_IDLE_MS, wait * 2) : POLL_MS;
+          if (!same) {
+            const bytes = Uint8Array.from(atob(sc.dataBase64), (c) => c.charCodeAt(0));
+            await drawImageFrame(pollGen, frameUdid, new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
+          }
         }
-        const bytes = Uint8Array.from(atob(sc.dataBase64), (c) => c.charCodeAt(0));
-        await drawImageFrame(pollGen, frameUdid, new Blob([bytes], { type: sc.mimeType || 'image/jpeg' }));
-      }
-    } catch {}
-    busy = false;
-  }, 100);
+      } catch {}
+    }
+    if (pollGen === transportGen) fallbackTimer = window.setTimeout(poll, wait);
+  };
+  fallbackTimer = window.setTimeout(poll, 0);
 }
+
 
 /**
  * Asks the server for its current state (a restarted server has a new WebSocket address and token) and
