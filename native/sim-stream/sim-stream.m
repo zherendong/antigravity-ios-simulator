@@ -224,7 +224,9 @@ static id findMainScreen(id device) {
     if (isCover != wantInner) return descriptor;
     if (!first) first = descriptor;
   }
-  return first;
+  // A foldable's inner screen may get its buffer after the cover's: wait for it (the caller retries) rather than
+  // stream the cover under the inner screen's name for the stream's whole life.
+  return wantInner ? nil : first;
 }
 
 int main(int argc, char **argv) {

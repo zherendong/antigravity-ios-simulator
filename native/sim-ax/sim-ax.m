@@ -246,7 +246,7 @@ static IOSurfaceRef mainScreenSurface(BOOL inner) {
     if (isCover != inner) return surface;  // a foldable's inner screen is the other main-class display
     if (!first) first = surface;
   }
-  return first;
+  return inner ? NULL : first;  // never the cover's picture for the inner screen (the caller retries)
 }
 
 static NSDictionary *screenshot(NSNumber *requestId, int degrees, BOOL inner) {
