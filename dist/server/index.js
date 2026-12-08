@@ -39140,6 +39140,7 @@ var SimulatorWsHub = class {
   clientState = /* @__PURE__ */ new Map();
   frameHandle = null;
   videoHandle = null;
+  /** The video stream's format, and for a foldable the screen it captures (frames of the other screen are not drawn). */
   lastVideoConfig = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   videoFailedUdid = null;
@@ -39885,11 +39886,12 @@ var SimulatorWsHub = class {
   }
   startVideoStream(streamUdid) {
     for (const state of this.clientState.values()) state.needsKeyframe = true;
+    const screen = this.manager.foldState(streamUdid) ? this.manager.foldScreen(streamUdid) : void 0;
     let handle = null;
     handle = this.manager.startVideoStream({
       onConfig: (config2) => {
         if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
-        this.lastVideoConfig = { ...config2, udid: streamUdid };
+        this.lastVideoConfig = { ...config2, udid: streamUdid, ...screen ? { screen } : {} };
         this.broadcastJson({ type: "video_config", ...this.lastVideoConfig });
       },
       onChunk: (chunk) => {

@@ -138,7 +138,8 @@ export class SimulatorWsHub {
   private readonly clientState = new Map<WebSocket, ClientState>();
   private frameHandle: FrameStreamHandle | null = null;
   private videoHandle: VideoStreamHandle | null = null;
-  private lastVideoConfig: (VideoConfig & { udid: string }) | null = null;
+  /** The video stream's format, and for a foldable the screen it captures (frames of the other screen are not drawn). */
+  private lastVideoConfig: (VideoConfig & { udid: string; screen?: FoldScreen }) | null = null;
   /** The H.264 helper failed for this simulator; use image frames until the stream is restarted. */
   private videoFailedUdid: string | null = null;
   /** In-simulator touch helper for the active simulator, while panes are connected. */
@@ -995,11 +996,13 @@ export class SimulatorWsHub {
 
   private startVideoStream(streamUdid: string): boolean {
     for (const state of this.clientState.values()) state.needsKeyframe = true;
+    // A foldable's stream captures the screen lit now; the panes draw its frames only on that screen.
+    const screen = this.manager.foldState(streamUdid) ? this.manager.foldScreen(streamUdid) : undefined;
     let handle: VideoStreamHandle | null = null;
     handle = this.manager.startVideoStream({
       onConfig: (config) => {
         if (this.videoHandle !== handle || this.manager.getActiveUdid() !== streamUdid) return;
-        this.lastVideoConfig = { ...config, udid: streamUdid };
+        this.lastVideoConfig = { ...config, udid: streamUdid, ...(screen ? { screen } : {}) };
         this.broadcastJson({ type: 'video_config', ...this.lastVideoConfig });
       },
       onChunk: (chunk) => {

@@ -81,7 +81,8 @@ let prevActiveState: string | null = null;
 // H.264 live video (WebCodecs). Image frames remain for the MCP polling fallback and hosts without WebCodecs.
 let h264Supported = false;
 let videoDecoder: VideoDecoder | null = null;
-let videoStream: { gen: number; udid: string; config: VideoDecoderConfig } | null = null;
+/** The H.264 stream; for a foldable, `screen` is the screen it captures. */
+let videoStream: { gen: number; udid: string; config: VideoDecoderConfig; screen?: FoldScreen } | null = null;
 let videoNeedsKey = true;
 let videoErrorTimes: number[] = [];
 const INSPECT_IDLE_LABEL = 'Inspect (paused) — hover & click';
@@ -319,6 +320,7 @@ function configureVideo(gen: number, msg: any) {
   videoStream = {
     gen,
     udid: String(msg.udid),
+    screen: msg.screen === 'cover' || msg.screen === 'inner' ? msg.screen : undefined,
     config: {
       codec: String(msg.codec),
       description: base64ToBytes(String(msg.description)),
@@ -376,6 +378,9 @@ function paintVideoFrame(gen: number, udid: string, frame: VideoFrame) {
   try {
     // While Inspect/Annotate freeze the picture, keep decoding (so the decoder stays in sync) but do not paint.
     if (gen !== transportGen || (snapshot?.activeUdid && udid !== snapshot.activeUdid) || isScreenFrozen()) return;
+    // A foldable's frames show only on the screen they come from: while the pane draws the other screen (switching,
+    // before the stream has restarted on it), they would show that screen's picture turned the wrong way.
+    if (activeFold() && videoStream?.screen && videoStream.screen !== shownScreen) return;
     const width = frame.displayWidth;
     const height = frame.displayHeight;
     keepLastFrame(frame, width, height);
