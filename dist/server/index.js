@@ -39310,8 +39310,13 @@ var SimulatorWsHub = class {
   deviceWatchBusy = false;
   lastDeviceKey = null;
   port = 0;
-  async start() {
-    await new Promise((resolve, reject) => {
+  /**
+   * Listens on loopback: on `preferredPort` (the port it had before a restart) when that is free, else on any port.
+   * A pane allows connections only to the port it was loaded with (its content security policy), so after the
+   * launcher swaps in a new server, panes still open reconnect only if the port stayed the same.
+   */
+  async start(preferredPort) {
+    const listen = (port) => new Promise((resolve, reject) => {
       const onError = (err) => {
         this.server.off("listening", onListening);
         reject(err);
@@ -39322,8 +39327,13 @@ var SimulatorWsHub = class {
       };
       this.server.once("error", onError);
       this.server.once("listening", onListening);
-      this.server.listen(0, "127.0.0.1");
+      this.server.listen(port, "127.0.0.1");
     });
+    if (preferredPort && preferredPort > 0 && preferredPort < 65536) {
+      await listen(preferredPort).catch(() => listen(0));
+    } else {
+      await listen(0);
+    }
     const addr = this.server.address();
     this.port = typeof addr === "object" && addr ? addr.port : 0;
     return this.port;
@@ -40351,7 +40361,8 @@ hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path6.join(store.dataDir, "frames"));
 try {
-  await hub.start();
+  const port = await hub.start(prefs.hubPort);
+  if (port !== prefs.hubPort) store.savePrefs({ hubPort: port });
 } catch (err) {
   console.error("[antigravity-ios-simulator] Loopback WS hub unavailable, using MCP polling fallback:", err);
 }

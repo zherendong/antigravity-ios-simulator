@@ -178,6 +178,11 @@ export interface PluginPrefs {
   demoMode?: boolean;
   /** The log drawer also shows iOS system processes, not only apps installed on the simulator. */
   showSystemLogs?: boolean;
+  /**
+   * The loopback port the server listened on last, reused after a restart: a pane open across the restart allows
+   * connections only to the port it was loaded with.
+   */
+  hubPort?: number;
 }
 
 /** Public snapshot safe for model-visible results and clipboard export (no WS bearer token). */

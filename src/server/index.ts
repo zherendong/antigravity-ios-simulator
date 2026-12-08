@@ -33,7 +33,8 @@ manager.setFrameCacheDir(path.join(store.dataDir, 'frames'));
 
 // Keep stdio MCP available even if the host denies listening loopback sockets
 try {
-  await hub.start();
+  const port = await hub.start(prefs.hubPort);
+  if (port !== prefs.hubPort) store.savePrefs({ hubPort: port });
 } catch (err) {
   console.error('[antigravity-ios-simulator] Loopback WS hub unavailable, using MCP polling fallback:', err);
 }

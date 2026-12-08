@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import http from 'node:http';
 import WebSocket from 'ws';
 import { SimulatorWsHub } from '../src/server/ws-hub.js';
 import type { VideoStreamCallbacks } from '../src/driver/backend.js';
@@ -171,5 +172,22 @@ describe('SimulatorWsHub H.264 video', () => {
     video.callbacks!.onChunk(chunk(true, 3));
     await tick();
     expect(a.got.binary.map((x) => x[x.length - 1])).toEqual([1, 3]);
+  });
+});
+
+describe('SimulatorWsHub port', () => {
+  it('listens on the port it had before a restart when that is free, else on another', async () => {
+    const probe = http.createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise((resolve) => probe.close(resolve));
+    const first = new SimulatorWsHub(fakeManager() as any);
+    expect(await first.start(port)).toBe(port);
+    const second = new SimulatorWsHub(fakeManager() as any);  // the port is taken now
+    const other = await second.start(port);
+    expect(other).not.toBe(port);
+    expect(other).toBeGreaterThan(0);
+    first.close();
+    second.close();
   });
 });

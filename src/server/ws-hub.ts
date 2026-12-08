@@ -322,20 +322,31 @@ export class SimulatorWsHub {
     });
   }
 
-  async start(): Promise<number> {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => {
-        this.server.off('listening', onListening);
-        reject(err);
-      };
-      const onListening = () => {
-        this.server.off('error', onError);
-        resolve();
-      };
-      this.server.once('error', onError);
-      this.server.once('listening', onListening);
-      this.server.listen(0, '127.0.0.1');
-    });
+  /**
+   * Listens on loopback: on `preferredPort` (the port it had before a restart) when that is free, else on any port.
+   * A pane allows connections only to the port it was loaded with (its content security policy), so after the
+   * launcher swaps in a new server, panes still open reconnect only if the port stayed the same.
+   */
+  async start(preferredPort?: number): Promise<number> {
+    const listen = (port: number) =>
+      new Promise<void>((resolve, reject) => {
+        const onError = (err: Error) => {
+          this.server.off('listening', onListening);
+          reject(err);
+        };
+        const onListening = () => {
+          this.server.off('error', onError);
+          resolve();
+        };
+        this.server.once('error', onError);
+        this.server.once('listening', onListening);
+        this.server.listen(port, '127.0.0.1');
+      });
+    if (preferredPort && preferredPort > 0 && preferredPort < 65536) {
+      await listen(preferredPort).catch(() => listen(0));
+    } else {
+      await listen(0);
+    }
     const addr = this.server.address();
     this.port = typeof addr === 'object' && addr ? addr.port : 0;
     return this.port;
