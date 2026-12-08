@@ -39191,6 +39191,7 @@ var ROTATE_WAIT_MS = 2500;
 var TAP_SLOP_PT = 8;
 var LIVE_AFTER_MS = 120;
 var MAX_QUEUED_MOVES = 2;
+var IDLE_HELPER_MS = 6e4;
 var RESTART_FIRST_MS = 1e3;
 var RESTART_MAX_MS = 3e4;
 var HEALTHY_RUN_MS = 6e4;
@@ -39217,8 +39218,13 @@ var RestartBackoff = class {
   }
 };
 var SimulatorWsHub = class {
-  constructor(manager2) {
+  /**
+   * `idleHelperMs`: with no pane open, how long after its last use by a tool the input helper (and the screen reads it
+   * drives) keeps running (IDLE_HELPER_MS unless given).
+   */
+  constructor(manager2, options = {}) {
     this.manager = manager2;
+    this.options = options;
     this.server = http.createServer((req, res) => {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -39280,6 +39286,9 @@ var SimulatorWsHub = class {
   videoFailedUdid = null;
   /** The simulator whose screens were read before its video started (see ensureFrameStream). */
   screensRead = null;
+  /** When a tool last needed the input helper, and the timer that stops it when no pane is open (see scheduleIdleStop). */
+  lastHelperUse = 0;
+  helperIdle = null;
   /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
   videoRestart = new RestartBackoff(() => {
     if (this.clients.size === 0) return;
@@ -39890,6 +39899,8 @@ var SimulatorWsHub = class {
   }
   /** Keeps the in-simulator input helper running for the active booted simulator while panes are connected. */
   ensureSimInput() {
+    this.lastHelperUse = Date.now();
+    this.scheduleIdleStop();
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== "Booted") return;
     if (this.simInput?.udid === device.udid) return;
@@ -40138,6 +40149,22 @@ var SimulatorWsHub = class {
     this.watchScreens(udid, settled ? 0 : 3e3);
     return this.manager.foldState(udid);
   }
+  /**
+   * With no pane open, stops the input helper once no tool has used it for a while: it would otherwise run, and read
+   * a foldable's screens every few seconds, until a pane opened and closed again. The next tool that needs it starts it.
+   */
+  scheduleIdleStop(delay = this.options.idleHelperMs ?? IDLE_HELPER_MS) {
+    if (this.helperIdle || this.clients.size > 0) return;
+    this.helperIdle = setTimeout(() => {
+      this.helperIdle = null;
+      if (this.clients.size > 0 || !this.simInput) return;
+      const idleFor = Date.now() - this.lastHelperUse;
+      const limit = this.options.idleHelperMs ?? IDLE_HELPER_MS;
+      if (idleFor >= limit) this.stopSimInput();
+      else this.scheduleIdleStop(limit - idleFor);
+    }, delay);
+    this.helperIdle.unref?.();
+  }
   stopSimInput() {
     const session = this.simInput;
     this.simInput = null;
@@ -40313,6 +40340,8 @@ var SimulatorWsHub = class {
     for (const stream of streams) stream.handle.stop();
   }
   close() {
+    if (this.helperIdle) clearTimeout(this.helperIdle);
+    this.helperIdle = null;
     this.videoRestart.cancel();
     this.inputRestart.cancel();
     this.stopDeviceWatch();

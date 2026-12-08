@@ -56,7 +56,7 @@ Without the helper or a decoder, the pane shows `simctl` screenshot frames; when
 - **Two fingers**: one collection event with two finger contacts. In the pane, Option-drag pinches with the second finger mirrored through the screen's center, and Shift+Option-drag moves two fingers together, as in Apple's Simulator app; the agent's `pinch` moves two fingers apart or together around a point, optionally turning them. Only the helper can deliver them.
 - **Home, Lock and Siri**: consumer-page keys (Menu, Power, Voice Command) from the buttons service, marked as built in; Siri answers a press held for about a second, as on a device.
 
-The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver.
+The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver. Started by the agent with no pane open, the helper stops a minute after the agent last needed it, as do the screen reads it drives on a foldable; with a pane open it runs until the last pane closes, and one that stops on its own is started again.
 
 ## Rotation
 

@@ -191,6 +191,8 @@ const LIVE_AFTER_MS = 120;
 /** At most this many positions wait for the live finger; older ones are dropped to keep up. */
 const MAX_QUEUED_MOVES = 2;
 
+/** With no pane open, the input helper stops this long after a tool last needed it (see scheduleIdleStop). */
+const IDLE_HELPER_MS = 60_000;
 /** A helper that stopped while panes are open starts again after this long, doubling each time up to RESTART_MAX_MS. */
 const RESTART_FIRST_MS = 1000;
 const RESTART_MAX_MS = 30_000;
@@ -243,6 +245,9 @@ export class SimulatorWsHub {
   private videoFailedUdid: string | null = null;
   /** The simulator whose screens were read before its video started (see ensureFrameStream). */
   private screensRead: string | null = null;
+  /** When a tool last needed the input helper, and the timer that stops it when no pane is open (see scheduleIdleStop). */
+  private lastHelperUse = 0;
+  private helperIdle: NodeJS.Timeout | null = null;
   /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
   private readonly videoRestart = new RestartBackoff(() => {
     if (this.clients.size === 0) return;
@@ -274,7 +279,14 @@ export class SimulatorWsHub {
   private lastDeviceKey: string | null = null;
   private port = 0;
 
-  constructor(private readonly manager: BackendManager) {
+  /**
+   * `idleHelperMs`: with no pane open, how long after its last use by a tool the input helper (and the screen reads it
+   * drives) keeps running (IDLE_HELPER_MS unless given).
+   */
+  constructor(
+    private readonly manager: BackendManager,
+    private readonly options: { idleHelperMs?: number } = {},
+  ) {
     this.server = http.createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -944,6 +956,8 @@ export class SimulatorWsHub {
 
   /** Keeps the in-simulator input helper running for the active booted simulator while panes are connected. */
   private ensureSimInput(): void {
+    this.lastHelperUse = Date.now();
+    this.scheduleIdleStop();
     const device = this.manager.getActiveDevice();
     if (!device || device.state !== 'Booted') return;
     if (this.simInput?.udid === device.udid) return;
@@ -1225,6 +1239,23 @@ export class SimulatorWsHub {
     return this.manager.foldState(udid);
   }
 
+  /**
+   * With no pane open, stops the input helper once no tool has used it for a while: it would otherwise run, and read
+   * a foldable's screens every few seconds, until a pane opened and closed again. The next tool that needs it starts it.
+   */
+  private scheduleIdleStop(delay = this.options.idleHelperMs ?? IDLE_HELPER_MS): void {
+    if (this.helperIdle || this.clients.size > 0) return;
+    this.helperIdle = setTimeout(() => {
+      this.helperIdle = null;
+      if (this.clients.size > 0 || !this.simInput) return;
+      const idleFor = Date.now() - this.lastHelperUse;
+      const limit = this.options.idleHelperMs ?? IDLE_HELPER_MS;
+      if (idleFor >= limit) this.stopSimInput();
+      else this.scheduleIdleStop(limit - idleFor);
+    }, delay);
+    this.helperIdle.unref?.();
+  }
+
   private stopSimInput(): void {
     const session = this.simInput;
     this.simInput = null;
@@ -1426,6 +1457,8 @@ export class SimulatorWsHub {
   }
 
   close(): void {
+    if (this.helperIdle) clearTimeout(this.helperIdle);
+    this.helperIdle = null;
     this.videoRestart.cancel();
     this.inputRestart.cancel();
     this.stopDeviceWatch();

@@ -84,7 +84,10 @@ describe('fromPanelRect', () => {
   }
 });
 
-function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready) {
+function setup(
+  ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready,
+  hubOptions: { idleHelperMs?: number } = {},
+) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
   const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number; scales: number[] }[] = [];
@@ -242,7 +245,7 @@ function setup(ready: boolean, buttonsReady = ready, interfaceOrientation: UIKit
     session.interfaceOrientation = screen;
     callbacks.onOrientation?.(device, screen);
   };
-  return { hub: new SimulatorWsHub(manager as any), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads,
+  return { hub: new SimulatorWsHub(manager as any, hubOptions), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads,
     inputStarts: () => inputStarts, helperExits: () => callbacks.onExit?.(), imageStreams: () => imageStreams };
 }
 
@@ -682,6 +685,26 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
       Object.defineProperty(WebSocket.prototype, 'bufferedAmount', original);
     }
     expect(flags).toEqual([1 | 2, 1 | 2]);  // the first keyframe, then the one it resumed from
+    ws.close();
+  });
+
+  it('stops the input helper a while after a tool last used it, while no pane is open', async () => {
+    const made = setup(true, true, 1, true, { idleHelperMs: 300 });
+    hub = made.hub;
+    await hub.start();
+    await hub.interfaceOrientation(UDID);  // a tool starts the helper
+    expect(made.inputStarts()).toBe(1);
+    await sleep(150);
+    await hub.interfaceOrientation(UDID);  // and uses it again before it idles out
+    await sleep(250);
+    expect(made.helperCalls).not.toContain('stop');
+    await sleep(200);
+    expect(made.helperCalls).toContain('stop');
+    // With a pane open it keeps running.
+    const ws = await connect(hub);
+    made.helperCalls.length = 0;
+    await sleep(500);
+    expect(made.helperCalls).not.toContain('stop');
     ws.close();
   });
 
