@@ -151,6 +151,58 @@ export function parseLogJsonLine(line: string): LogEntry | null {
   };
 }
 
+/** A log line matching a process name or message text, case-insensitively; every line without a filter. */
+function logFilter(processFilter?: string): (e: LogEntry) => boolean {
+  if (!processFilter) return () => true;
+  const needle = processFilter.toLowerCase();
+  return (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle);
+}
+
+/** When a log line was written (its local time stamp), NaN when it has none. */
+function logTime(e: LogEntry): number {
+  return new Date(e.ts.replace(' ', 'T')).getTime();
+}
+
+/** A time as `log show --start/--end` take it: local time, to the second. */
+function logDate(ms: number): string {
+  const d = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+/**
+ * Parses `log ... --style ndjson` output as it arrives, keeping only the last `keep` lines that match, so a large
+ * read never builds up in memory. Resolves with them once `done` settles (rejecting only when nothing was read).
+ */
+export async function collectLogLines(
+  stream: NodeJS.ReadableStream,
+  keep: number,
+  matches: (e: LogEntry) => boolean,
+  done: Promise<void>,
+): Promise<LogEntry[]> {
+  const kept: LogEntry[] = [];
+  let pending = '';
+  const take = (line: string) => {
+    const entry = parseLogJsonLine(line);
+    if (!entry || !matches(entry)) return;
+    kept.push(entry);
+    if (kept.length > keep * 2) kept.splice(0, kept.length - keep);
+  };
+  stream.on('data', (chunk: Buffer | string) => {
+    pending += chunk.toString();
+    const lines = pending.split('\n');
+    pending = lines.pop() ?? '';
+    for (const line of lines) take(line);
+  });
+  try {
+    await done;
+  } catch (err) {
+    if (kept.length === 0) throw err;
+  }
+  if (pending) take(pending);
+  return kept.slice(-keep);
+}
+
 /** Recent log lines kept per simulator: app lines separately, so iOS's own chatter does not push them out. */
 interface LogRings {
   app: LogEntry[];
@@ -406,39 +458,49 @@ export class SimctlBackend implements SimulatorBackend {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
     const includeSystem = options.includeSystem === true;
+    const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
+    const windowStart = Date.now() - secs * 1000;
+    const matches = logFilter(options.processFilter);
 
-    // The running stream answers when it takes the processes asked for and has run for the default window (or the
-    // caller prefers what it holds); otherwise the log is read afresh.
+    // A running log stream that takes the processes asked for answers for the time it has run; the log is read
+    // afresh only for the part of the window before it started, or all of it without one. `preferLive` (the pane's
+    // drawer) takes what the stream holds.
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
     const liveHasScope = !includeSystem || this.liveLogIncludesSystem.get(udid) === true;
     const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
-    const liveCoversDefaultWindow = startedAt > 0 && Date.now() - startedAt >= 60_000;
-    let entries: LogEntry[];
-
     const rings = this.logsByUdid.get(udid);
-    if (hasLiveStream && liveHasScope && (liveCoversDefaultWindow || options.preferLive) && options.sinceSeconds === undefined && rings) {
-      entries = recentFrom(rings, includeSystem);
-    } else {
-      // Query fresh logs on demand when disconnected, newly reconnected, or explicit lookback requested
-      const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
-      const appsOnly = includeSystem ? [] : ['--predicate', `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
-      const out = await this.runSimctl(
-        ['spawn', udid, 'log', 'show', '--last', `${secs}s`, '--style', 'ndjson', ...appsOnly],
-        12000,
-      );
-      entries = out
-        .split('\n')
-        .map(parseLogJsonLine)
-        .filter((e): e is LogEntry => e !== null);
+    if (hasLiveStream && liveHasScope && rings && startedAt > 0) {
+      const inWindow = (e: LogEntry) => options.preferLive || !(logTime(e) < windowStart);
+      const live = recentFrom(rings, includeSystem).filter((e) => inWindow(e) && matches(e));
+      if (options.preferLive || live.length >= limit || startedAt <= windowStart) return live.slice(-limit);
+      const earlier = await this.readLog(udid, ['--start', logDate(windowStart), '--end', logDate(startedAt + 1000)], includeSystem, limit, matches);
+      return [...earlier.filter((e) => logTime(e) < startedAt), ...live].slice(-limit);
     }
+    return this.readLog(udid, ['--last', `${secs}s`], includeSystem, limit, matches);
+  }
 
-    if (options.processFilter) {
-      const needle = options.processFilter.toLowerCase();
-      entries = entries.filter(
-        (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle),
-      );
-    }
-    return entries.slice(-limit);
+  /**
+   * Reads the simulator's log (`log show` with `range`) line by line, keeping the last `keep` lines that match: a
+   * minute of system logs while the device folds is about 90 MB. Gives up after 12 s with what it has.
+   */
+  protected readLog(udid: string, range: string[], includeSystem: boolean, keep: number, matches: (e: LogEntry) => boolean): Promise<LogEntry[]> {
+    const appsOnly = includeSystem ? [] : ['--predicate', `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
+    const child = spawn('xcrun', ['simctl', 'spawn', udid, 'log', 'show', ...range, '--style', 'ndjson', ...appsOnly], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-2000);
+    });
+    const timer = setTimeout(() => child.kill('SIGTERM'), 12_000);
+    return collectLogLines(child.stdout, keep, matches, new Promise<void>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        if (code && code !== 0 && !signal) reject(new Error(stderr.trim() || `log show exited with code ${code}`));
+        else resolve();
+      });
+    }));
   }
 
   startLogStream(udid: string, onEntry: (entry: LogEntry) => void, options: { includeSystem?: boolean } = {}): LogStreamHandle {

@@ -34081,6 +34081,42 @@ function parseLogJsonLine(line) {
     source: imagePath.includes(INSTALLED_APP_PATH) ? "app" : "system"
   };
 }
+function logFilter(processFilter) {
+  if (!processFilter) return () => true;
+  const needle = processFilter.toLowerCase();
+  return (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle);
+}
+function logTime(e) {
+  return new Date(e.ts.replace(" ", "T")).getTime();
+}
+function logDate(ms) {
+  const d2 = new Date(ms);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${d2.getFullYear()}-${two(d2.getMonth() + 1)}-${two(d2.getDate())} ${two(d2.getHours())}:${two(d2.getMinutes())}:${two(d2.getSeconds())}`;
+}
+async function collectLogLines(stream, keep, matches, done) {
+  const kept = [];
+  let pending = "";
+  const take = (line) => {
+    const entry = parseLogJsonLine(line);
+    if (!entry || !matches(entry)) return;
+    kept.push(entry);
+    if (kept.length > keep * 2) kept.splice(0, kept.length - keep);
+  };
+  stream.on("data", (chunk) => {
+    pending += chunk.toString();
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) take(line);
+  });
+  try {
+    await done;
+  } catch (err) {
+    if (kept.length === 0) throw err;
+  }
+  if (pending) take(pending);
+  return kept.slice(-keep);
+}
 var APP_RING = 500;
 var ALL_RING = 1e3;
 var RING_SLACK = 200;
@@ -34283,30 +34319,44 @@ var SimctlBackend = class {
     const limit = options.limit ?? 100;
     if (limit <= 0) return [];
     const includeSystem = options.includeSystem === true;
+    const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
+    const windowStart = Date.now() - secs * 1e3;
+    const matches = logFilter(options.processFilter);
     const hasLiveStream = (this.liveLogStreamCounts.get(udid) ?? 0) > 0;
     const liveHasScope = !includeSystem || this.liveLogIncludesSystem.get(udid) === true;
     const startedAt = this.liveLogStartedAt.get(udid) ?? 0;
-    const liveCoversDefaultWindow = startedAt > 0 && Date.now() - startedAt >= 6e4;
-    let entries;
     const rings = this.logsByUdid.get(udid);
-    if (hasLiveStream && liveHasScope && (liveCoversDefaultWindow || options.preferLive) && options.sinceSeconds === void 0 && rings) {
-      entries = recentFrom(rings, includeSystem);
-    } else {
-      const secs = Math.max(5, Math.min(300, Math.round(options.sinceSeconds ?? 60)));
-      const appsOnly = includeSystem ? [] : ["--predicate", `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
-      const out = await this.runSimctl(
-        ["spawn", udid, "log", "show", "--last", `${secs}s`, "--style", "ndjson", ...appsOnly],
-        12e3
-      );
-      entries = out.split("\n").map(parseLogJsonLine).filter((e) => e !== null);
+    if (hasLiveStream && liveHasScope && rings && startedAt > 0) {
+      const inWindow = (e) => options.preferLive || !(logTime(e) < windowStart);
+      const live = recentFrom(rings, includeSystem).filter((e) => inWindow(e) && matches(e));
+      if (options.preferLive || live.length >= limit || startedAt <= windowStart) return live.slice(-limit);
+      const earlier = await this.readLog(udid, ["--start", logDate(windowStart), "--end", logDate(startedAt + 1e3)], includeSystem, limit, matches);
+      return [...earlier.filter((e) => logTime(e) < startedAt), ...live].slice(-limit);
     }
-    if (options.processFilter) {
-      const needle = options.processFilter.toLowerCase();
-      entries = entries.filter(
-        (e) => e.process.toLowerCase().includes(needle) || e.message.toLowerCase().includes(needle)
-      );
-    }
-    return entries.slice(-limit);
+    return this.readLog(udid, ["--last", `${secs}s`], includeSystem, limit, matches);
+  }
+  /**
+   * Reads the simulator's log (`log show` with `range`) line by line, keeping the last `keep` lines that match: a
+   * minute of system logs while the device folds is about 90 MB. Gives up after 12 s with what it has.
+   */
+  readLog(udid, range, includeSystem, keep, matches) {
+    const appsOnly = includeSystem ? [] : ["--predicate", `processImagePath CONTAINS "${INSTALLED_APP_PATH}"`];
+    const child = spawn5("xcrun", ["simctl", "spawn", udid, "log", "show", ...range, "--style", "ndjson", ...appsOnly], {
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString("utf8")).slice(-2e3);
+    });
+    const timer = setTimeout(() => child.kill("SIGTERM"), 12e3);
+    return collectLogLines(child.stdout, keep, matches, new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        if (code && code !== 0 && !signal) reject(new Error(stderr.trim() || `log show exited with code ${code}`));
+        else resolve();
+      });
+    }));
   }
   startLogStream(udid, onEntry, options = {}) {
     const includeSystem = options.includeSystem === true;
