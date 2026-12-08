@@ -1597,17 +1597,62 @@ function stopEnvPolling() {
   }
 }
 
-async function refreshState(refreshEnv: boolean, remeasureScreen = false) {
-  const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv, remeasureScreen } });
-  if (res?.structuredContent) {
-    applySnapshot(res.structuredContent as PrivateAppSnapshot);
+/**
+ * Snapshots apply in the order they were asked for: each request for one takes a ticket as it is sent, and an answer
+ * older than the snapshot last applied is dropped (a slow refresh must not undo a newer state, such as a device just
+ * picked).
+ */
+let snapshotTickets = 0;
+let appliedTicket = 0;
+function takeSnapshotTicket(): number {
+  return ++snapshotTickets;
+}
+function applySnapshotFrom(ticket: number, next: PrivateAppSnapshot) {
+  if (ticket < appliedTicket) return;
+  appliedTicket = ticket;
+  applySnapshot(next);
+}
+
+/** The refresh being made, and one more asked for meanwhile (it runs once this one ends, with everything asked for). */
+let refreshRunning: Promise<void> | null = null;
+let refreshQueued: { refreshEnv: boolean; remeasureScreen: boolean; done: Promise<void> } | null = null;
+
+/** Reads the server's state: one read at a time, asks made meanwhile merged into a single read after it. */
+function refreshState(refreshEnv: boolean, remeasureScreen = false): Promise<void> {
+  if (!refreshRunning) return startRefresh(refreshEnv, remeasureScreen);
+  if (refreshQueued) {
+    refreshQueued.refreshEnv ||= refreshEnv;
+    refreshQueued.remeasureScreen ||= remeasureScreen;
+    return refreshQueued.done;
   }
+  const queued = { refreshEnv, remeasureScreen, done: Promise.resolve() };
+  queued.done = refreshRunning
+    .catch(() => {})
+    .then(() => {
+      refreshQueued = null;
+      return startRefresh(queued.refreshEnv, queued.remeasureScreen);
+    });
+  refreshQueued = queued;
+  return queued.done;
+}
+
+function startRefresh(refreshEnv: boolean, remeasureScreen: boolean): Promise<void> {
+  const ticket = takeSnapshotTicket();
+  const run = (async () => {
+    const res: any = await app.callServerTool({ name: 'app_state', arguments: { refreshEnv, remeasureScreen } });
+    if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
+  })();
+  refreshRunning = run;
+  return run.finally(() => {
+    if (refreshRunning === run) refreshRunning = null;
+  });
 }
 
 async function toggleDemoMode(enabled: boolean) {
+  const ticket = takeSnapshotTicket();
   const res: any = await app.callServerTool({ name: 'app_toggle_demo', arguments: { enabled } });
   if (res?.structuredContent) {
-    applySnapshot(res.structuredContent as PrivateAppSnapshot);
+    applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
     showToast(enabled ? 'Demo Mode enabled' : 'Returned to live macOS environment');
   }
 }
@@ -2471,6 +2516,7 @@ async function runControl(action: string, payload?: Record<string, unknown>) {
       }
       args.expectedUdid = displayedFrameUdid;
     }
+    const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({ name: 'app_control', arguments: args });
     if (res?.isError) {
       const msg = res?.content?.[0]?.text || `Action "${action}" failed`;
@@ -2478,7 +2524,7 @@ async function runControl(action: string, payload?: Record<string, unknown>) {
       return null;
     }
     if (res?.structuredContent && res.structuredContent.env) {
-      applySnapshot(res.structuredContent as PrivateAppSnapshot);
+      applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
     }
     return res?.structuredContent ?? null;
   } catch (err: any) {
@@ -2589,11 +2635,12 @@ async function selectDevice(udid: string) {
   if (snapshot && found) {
     const chosen = found.state === 'Shutdown' ? { ...found, state: 'Booting' } : found;
     const devices = snapshot.devices.map((d) => (d.udid === udid ? chosen : d));
-    applySnapshot({ ...snapshot, devices, activeUdid: udid, activeDevice: chosen });
+    applySnapshotFrom(takeSnapshotTicket(), { ...snapshot, devices, activeUdid: udid, activeDevice: chosen });
   }
   try {
+    const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({ name: 'app_select_device', arguments: { udid, boot: true } });
-    if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
+    if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
   } catch (err: any) {
     showToast(String(err?.message || err));
   }
@@ -2606,11 +2653,12 @@ $('btn-boot').addEventListener('click', async () => {
   button.textContent = 'Booting…';
   displayedFrameUdid = null;
   try {
+    const ticket = takeSnapshotTicket();
     const res: any = await app.callServerTool({
       name: 'app_select_device',
       arguments: { udid: snapshot.activeUdid, boot: true },
     });
-    if (res?.structuredContent) applySnapshot(res.structuredContent as PrivateAppSnapshot);
+    if (res?.structuredContent) applySnapshotFrom(ticket, res.structuredContent as PrivateAppSnapshot);
   } catch (err: any) {
     showToast(String(err?.message || err));
     button.disabled = false;
@@ -2677,7 +2725,7 @@ $('pill-logs').addEventListener('click', () => {
 app.ontoolresult = (result: any) => {
   const sc = result?.structuredContent;
   if (sc && sc.env && sc.capabilities) {
-    applySnapshot({ ...sc, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 } as PrivateAppSnapshot);
+    applySnapshotFrom(takeSnapshotTicket(), { ...sc, wsUrl: wsUrlPrivate, httpUrl: null, port: 0 } as PrivateAppSnapshot);
     if (!wsUrlPrivate) {
       void refreshState(false);
     }
