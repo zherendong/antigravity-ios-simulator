@@ -217,6 +217,11 @@ const IDLE_HELPER_MS = 60_000;
  * (see SimulatorFolderWatch); and how often when the folder cannot be followed.
  */
 const DEVICE_CHECK_MS = 30_000;
+/**
+ * After the last pane closes, how long what it used keeps running (see linger): a pane opened again meanwhile, as when
+ * the user switches tabs or the host reloads it, shows the screen at once instead of starting the helpers again.
+ */
+const PANE_LINGER_MS = 30_000;
 const DEVICE_POLL_MS = 3000;
 /** A helper that stopped while panes are open starts again after this long, doubling each time up to RESTART_MAX_MS. */
 const RESTART_FIRST_MS = 1000;
@@ -273,6 +278,8 @@ export class SimulatorWsHub {
   /** When a tool last needed the input helper, and the timer that stops it when no pane is open (see scheduleIdleStop). */
   private lastHelperUse = 0;
   private helperIdle: NodeJS.Timeout | null = null;
+  /** Stops what the panes used, once the last one has been closed for PANE_LINGER_MS (see linger). */
+  private lingerTimer: NodeJS.Timeout | null = null;
   /** Video and input helpers that stop on their own while panes are open are started again (see RestartBackoff). */
   private readonly videoRestart = new RestartBackoff(() => {
     if (this.clients.size === 0) return;
@@ -317,11 +324,12 @@ export class SimulatorWsHub {
 
   /**
    * `idleHelperMs`: with no pane open, how long after its last use by a tool the input helper (and the screen reads it
-   * drives) keeps running (IDLE_HELPER_MS unless given).
+   * drives) keeps running (IDLE_HELPER_MS unless given). `paneLingerMs`: how long what the panes used keeps running
+   * after the last one closes (PANE_LINGER_MS unless given; see linger).
    */
   constructor(
     private readonly manager: BackendManager,
-    private readonly options: { idleHelperMs?: number } = {},
+    private readonly options: { idleHelperMs?: number; paneLingerMs?: number } = {},
   ) {
     this.server = http.createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -520,6 +528,7 @@ export class SimulatorWsHub {
 
   private handleConnection(ws: WebSocket, declared: { h264: boolean; bothScreens: boolean; logBatches: boolean; pushState: boolean }): void {
     this.clients.add(ws);
+    this.stopLingering();
     this.startDeviceWatch();
     const { h264 } = declared;
     const state: ClientState = {
@@ -600,14 +609,43 @@ export class SimulatorWsHub {
       this.clientState.delete(ws);
       this.applyEncodeScale();
       if (this.clients.size === 0) {
-        this.stopFrameStream();
-        this.stopSimInput();
-        this.manager.stopLogStream();
-        this.stopDeviceWatch();
+        this.linger();
       } else {
         this.ensureFrameStream();  // the remaining viewers may all decode H.264 now
       }
     });
+  }
+
+  /**
+   * The last pane closed: for PANE_LINGER_MS what it used keeps running, so a pane opened meanwhile shows the screen at
+   * once. The video helpers stay attached to the screens but encode nothing (a screen that keeps changing costs no
+   * encoding); the input helper, the log stream and the simulator folder watch stay as they are. Screenshot frames,
+   * which cost a capture each, stop now. Then everything stops.
+   */
+  private linger(): void {
+    if (this.frameHandle) {
+      this.frameHandle.stop();
+      this.frameHandle = null;
+    }
+    for (const stream of this.videos.values()) stream.handle.setPaused?.(true);
+    if (this.lingerTimer) clearTimeout(this.lingerTimer);
+    this.lingerTimer = setTimeout(() => {
+      this.lingerTimer = null;
+      if (this.clients.size > 0) return;
+      this.stopFrameStream();
+      this.stopSimInput();
+      this.manager.stopLogStream();
+      this.stopDeviceWatch();
+    }, this.options.paneLingerMs ?? PANE_LINGER_MS);
+    this.lingerTimer.unref?.();
+  }
+
+  /** A pane connected while what the last one used was still running: it runs on, encoding again. */
+  private stopLingering(): void {
+    if (!this.lingerTimer) return;
+    clearTimeout(this.lingerTimer);
+    this.lingerTimer = null;
+    for (const stream of this.videos.values()) stream.handle.setPaused?.(false);
   }
 
   /** Touch phases from the pane: down, moves, up, in order (see TouchGesture for the live/replay split). */
@@ -1474,7 +1512,7 @@ export class SimulatorWsHub {
           this.stopFrameStream();
           this.videoFailedUdid = udid;
           this.broadcastJson({ type: 'stream_error', udid, message: `${err.message}; switching to image frames.` });
-          this.ensureFrameStream();
+          if (this.clients.size > 0) this.ensureFrameStream();
           this.videoRestart.stopped(Date.now() - startedAt);  // and back to video in a while
         },
       }, screen, scale);
@@ -1572,6 +1610,8 @@ export class SimulatorWsHub {
   close(): void {
     if (this.helperIdle) clearTimeout(this.helperIdle);
     this.helperIdle = null;
+    if (this.lingerTimer) clearTimeout(this.lingerTimer);
+    this.lingerTimer = null;
     this.videoRestart.cancel();
     this.inputRestart.cancel();
     this.stopDeviceWatch();

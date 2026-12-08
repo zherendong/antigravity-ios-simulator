@@ -33,6 +33,8 @@ export interface VideoStreamHandle {
   requestKeyframe(): void;
   /** Encode at `scale` times the screen's size from now on (a new config and keyframe follow). */
   setScale?(scale: number): void;
+  /** Stop encoding while no one watches, staying attached to the screen; encoding resumes from a keyframe. */
+  setPaused?(paused: boolean): void;
 }
 
 export interface SimulatorBackend {

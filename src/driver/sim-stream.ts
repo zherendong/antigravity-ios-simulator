@@ -115,6 +115,9 @@ export function startSimStream(
     setScale(next: number) {
       if (!ended) child.stdin.write(`scale ${next}\n`);
     },
+    setPaused(paused: boolean) {
+      if (!ended) child.stdin.write(paused ? 'pause\n' : 'resume\n');
+    },
     requestKeyframe() {
       if (ended || pendingRequest) return;
       const wait = lastRequestAt + 200 - Date.now();

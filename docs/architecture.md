@@ -47,6 +47,8 @@ Measured on an iPhone 18 Pro Max simulator (Xcode 27, 1320×2868): encoded frame
 
 Without the helper or a decoder, the pane shows `simctl` screenshot frames; when the host blocks the WebSocket, it polls frames over MCP.
 
+When the last pane closes, what the panes used keeps running for 30 s: the video helpers stay attached to the screens but encode nothing, and the input helper, the log stream and the simulator folder watch stay as they are. A pane opened again meanwhile, as when the user switches tabs or the host reloads it, gets a keyframe at once. Measured on an iPhone Duo: the first picture of a reopened pane came 0.15 s after it started, against 1.4 s when the helpers start afresh, most of which is the two video helpers starting next to the input helper and the log stream (one helper alone takes 0.3–0.4 s to its first frame).
+
 ## Input
 
 `native/sim-input` is an iOS Simulator executable started with `xcrun simctl spawn`. Its entitlements (embedded in its `__TEXT,__entitlements` section) let it dispatch HID events through an admin event-system client, attributed to the simulator's "CoreDevice" input services, which the system trusts:
@@ -58,7 +60,7 @@ Without the helper or a decoder, the pane shows `simctl` screenshot frames; when
 - **Two fingers**: one collection event with two finger contacts. In the pane, Option-drag pinches with the second finger mirrored through the screen's center, and Shift+Option-drag moves two fingers together, as in Apple's Simulator app; the agent's `pinch` moves two fingers apart or together around a point, optionally turning them. Only the helper can deliver them.
 - **Home, Lock and Siri**: consumer-page keys (Menu, Power, Voice Command) from the buttons service, marked as built in; Siri answers a press held for about a second, as on a device.
 
-The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver. Started by the agent with no pane open, the helper stops a minute after the agent last needed it, as do the screen reads it drives on a foldable; with a pane open it runs until the last pane closes, and one that stops on its own is started again.
+The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver. Started by the agent with no pane open, the helper stops a minute after the agent last needed it, as do the screen reads it drives on a foldable; with a pane open it runs until 30 s after the last pane closes, and one that stops on its own is started again.
 
 ## Rotation
 

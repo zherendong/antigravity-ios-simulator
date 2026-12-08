@@ -86,13 +86,14 @@ describe('fromPanelRect', () => {
 
 function setup(
   ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready,
-  hubOptions: { idleHelperMs?: number } = {},
+  hubOptions: { idleHelperMs?: number; paneLingerMs?: number } = {},
 ) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
   const videoStreams: { screen?: string; callbacks: VideoStreamCallbacks; stopped: boolean; keyframesAsked: number; scales: number[] }[] = [];
   const logStreams: { onEntry: (entry: any) => void; includeSystem: boolean }[] = [];
   let screenReads = 0;
+  const pausedCalls: boolean[] = [];
   let callbacks: {
     onOrientation?: (device: UIKitOrientation | null, screen: UIKitOrientation | null) => void;
     onHinge?: (degrees: number) => void;
@@ -212,6 +213,7 @@ function setup(
         stop: () => void (stream.stopped = true),
         requestKeyframe: () => void stream.keyframesAsked++,
         setScale: (next: number) => void stream.scales.push(next),
+        setPaused: (paused: boolean) => void pausedCalls.push(paused),
       };
     },
     foldScreen: () => known ?? 'cover',
@@ -246,7 +248,8 @@ function setup(
     callbacks.onOrientation?.(device, screen);
   };
   return { hub: new SimulatorWsHub(manager as any, hubOptions), helperCalls, backendCalls, report, session, springBoard, videoStreams, logStreams, screenReads: () => screenReads,
-    inputStarts: () => inputStarts, helperExits: () => callbacks.onExit?.(), imageStreams: () => imageStreams };
+    inputStarts: () => inputStarts, helperExits: () => callbacks.onExit?.(), imageStreams: () => imageStreams,
+    pausedCalls: () => pausedCalls };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -930,8 +933,8 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     ws.close();
   });
 
-  it('lifts a direct finger when the pane disconnects, and stops the helper when no pane is left', async () => {
-    const made = setup(true);
+  it('lifts a direct finger when the pane disconnects, and stops the helper once no pane has come back for a while', async () => {
+    const made = setup(true, true, 1, true, { paneLingerMs: 150 });
     hub = made.hub;
     await hub.start();
     const ws = await connect(hub);
@@ -939,6 +942,32 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     await tick();
     ws.close();
     await tick(80);
+    expect(made.helperCalls).toEqual(['down 0.100,0.100', 'up 0.100,0.100']);  // the finger lifts at once
+    await tick(150);
     expect(made.helperCalls).toEqual(['down 0.100,0.100', 'up 0.100,0.100', 'stop']);
+  });
+
+  it('keeps the video paused for a pane that comes back soon, and resumes it instead of starting it again', async () => {
+    const made = setup(true, true, 1, true, { paneLingerMs: 300 });
+    hub = made.hub;
+    await hub.start();
+    const first = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    await new Promise((r) => first.once('open', r));
+    await tick();
+    const started = made.videoStreams.length;
+    expect(started).toBeGreaterThan(0);
+    const running = made.videoStreams.filter((v) => !v.stopped);
+    first.close();
+    await tick(80);
+    expect(running.every((v) => !v.stopped)).toBe(true);
+    const second = new WebSocket(`${hub.getWsUrl()}&video=h264`);
+    await new Promise((r) => second.once('open', r));
+    await tick();
+    expect(made.videoStreams.length).toBe(started);  // nothing started again
+    expect(running.every((v) => !v.stopped)).toBe(true);
+    expect(made.pausedCalls()).toEqual(running.flatMap(() => [true]).concat(running.map(() => false)));
+    second.close();
+    await tick(400);
+    expect(running.every((v) => v.stopped)).toBe(true);  // nobody came back this time
   });
 });

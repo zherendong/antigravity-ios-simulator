@@ -19,8 +19,9 @@
 //                         [one H.264 access unit in AVCC form: 4-byte length-prefixed NAL units]
 // stdin:  newline-separated commands. "keyframe" makes the next frame a keyframe and sends it even
 //         if the screen is still. "scale S" encodes at S times the screen's size from now on (0.1 to 1;
-//         the viewer draws it no larger), starting with a keyframe and a new config. The helper exits when
-//         stdin closes, so it never outlives its parent.
+//         the viewer draws it no larger), starting with a keyframe and a new config. "pause" stops encoding
+//         (the helper stays attached to the screen); "resume" encodes again, from a keyframe. The helper exits
+//         when stdin closes, so it never outlives its parent.
 // stderr: "ready <width>x<height>" once streaming; otherwise human-readable errors. Exit code 1 means
 //         the stream could not start or the encoder failed, and the caller should use another source.
 
@@ -271,6 +272,7 @@ int main(int argc, char **argv) {
 
     dispatch_queue_t queue = dispatch_queue_create("sim-stream.capture", DISPATCH_QUEUE_SERIAL);
     __block BOOL forceKey = YES;  // the first frame, and any frame after a "keyframe" request
+    __block BOOL paused = NO;  // no viewer for now: frames are not encoded (see "pause")
     __block BOOL announced = NO;
     __block double lastEncodeAt = 0;
     __block BOOL trailingScheduled = NO;
@@ -342,6 +344,7 @@ int main(int argc, char **argv) {
     // A new simulator frame (or a keyframe request): encode now, or, if the last encode was under frameInterval ago,
     // once at the end of that interval with whatever is newest by then, so the last frame of a motion is never lost.
     void (^frameArrived)(void) = ^{
+      if (paused) return;
       double wait = lastEncodeAt + frameInterval - hostSeconds();
       if (wait <= 0) {
         encodeNow();
@@ -379,6 +382,15 @@ int main(int argc, char **argv) {
         if (strncmp(line, "keyframe", 8) == 0) {
           dispatch_async(queue, ^{
             forceKey = YES;
+            frameArrived();
+          });
+        } else if (strncmp(line, "pause", 5) == 0) {
+          dispatch_async(queue, ^{ paused = YES; });
+        } else if (strncmp(line, "resume", 6) == 0) {
+          dispatch_async(queue, ^{
+            if (!paused) return;
+            paused = NO;
+            forceKey = YES;  // a viewer joins: it starts from a keyframe
             frameArrived();
           });
         } else if (strncmp(line, "scale ", 6) == 0) {
