@@ -272,6 +272,7 @@ int main(int argc, char **argv) {
     __block BOOL trailingScheduled = NO;
     VTPixelTransferSessionRef transfer = NULL;
     VTPixelTransferSessionCreate(NULL, &transfer);
+    __block BOOL croppingSource = NO;  // the copy crops an odd-sized screen to even sides (see encodeNow)
 
     // Encodes what the framebuffer shows right now. Runs only on `queue`.
     void (^encodeNow)(void) = ^{
@@ -279,8 +280,14 @@ int main(int argc, char **argv) {
       @autoreleasepool {
         IOSurfaceRef surface = (__bridge IOSurfaceRef)call0(screen, @"framebufferSurface");
         if (!surface) return;
-        int32_t width = ((int32_t)(IOSurfaceGetWidth(surface) * scale) + 1) & ~1;
-        int32_t height = ((int32_t)(IOSurfaceGetHeight(surface) * scale) + 1) & ~1;
+        // H.264 needs even sides. At full size an odd side loses its last pixel (under the screen's rounded corners)
+        // so the picture is copied pixel for pixel; stretching it by one pixel would blur it all. Scaled, the size is
+        // rounded to even.
+        size_t surfaceWidth = IOSurfaceGetWidth(surface), surfaceHeight = IOSurfaceGetHeight(surface);
+        BOOL fullSize = scale >= 1;
+        int32_t width = fullSize ? (int32_t)surfaceWidth & ~1 : ((int32_t)(surfaceWidth * scale) + 1) & ~1;
+        int32_t height = fullSize ? (int32_t)surfaceHeight & ~1 : ((int32_t)(surfaceHeight * scale) + 1) & ~1;
+        BOOL crop = fullSize && (width != (int32_t)surfaceWidth || height != (int32_t)surfaceHeight);
         NSString *primaries = surfaceString(surface, CFSTR("IOSurfaceColorPrimaries"));
         NSString *transferFunction = surfaceString(surface, CFSTR("IOSurfaceTransferFunction"));
         if (ensureSession(width, height, primaries, transferFunction)) forceKey = YES;
@@ -299,6 +306,21 @@ int main(int argc, char **argv) {
             CVBufferSetAttachment(buffers[i], kCVImageBufferTransferFunctionKey, (__bridge CFStringRef)transferFunction, kCVAttachmentMode_ShouldPropagate);
           }
           CVBufferSetAttachment(copy, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+        }
+        if (crop) {
+          // The clean aperture keeps the top-left width x height pixels; its centre is offset from the picture's.
+          NSDictionary *aperture = @{
+            (id)kCVImageBufferCleanApertureWidthKey : @(width),
+            (id)kCVImageBufferCleanApertureHeightKey : @(height),
+            (id)kCVImageBufferCleanApertureHorizontalOffsetKey : @(-((double)surfaceWidth - width) / 2),
+            (id)kCVImageBufferCleanApertureVerticalOffsetKey : @(-((double)surfaceHeight - height) / 2),
+          };
+          CVBufferSetAttachment(source, kCVImageBufferCleanApertureKey, (__bridge CFDictionaryRef)aperture, kCVAttachmentMode_ShouldNotPropagate);
+        }
+        if (crop != croppingSource) {
+          VTSessionSetProperty(transfer, kVTPixelTransferPropertyKey_ScalingMode,
+                               crop ? kVTScalingMode_CropSourceToCleanAperture : kVTScalingMode_Normal);
+          croppingSource = crop;
         }
         // Copy (and scale) first so the encoder never reads a framebuffer the simulator is redrawing.
         if (copy && VTPixelTransferSessionTransferImage(transfer, source, copy) == noErr) {
