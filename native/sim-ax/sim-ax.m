@@ -17,10 +17,13 @@
 // Usage: sim-ax --udid <UDID> [--developer-dir <dir>]
 //        sim-ax --device-types [--developer-dir <dir>]
 //        sim-ax --render-pdf <in.pdf> <scale> <out.png>
+//        sim-ax --render-pdf-width <in.pdf> <width px> <out.png>
 //        sim-ax --render-chrome <chrome dir> <screen width pt> <screen height pt> <scale> <out.png> [quarter turns]
 //
 // With --render-pdf it draws the first page of a PDF (Xcode's device frame artwork is vector PDF) at scale times its
-// size into a PNG and prints {"width":W,"height":H,"pageWidth":PW,"pageHeight":PH}.
+// size into a PNG and prints {"width":W,"height":H,"pageWidth":PW,"pageHeight":PH}. --render-pdf-width draws it
+// the given number of pixels wide instead: a screen mask's page is not in the screen's points (an iPhone's is in its
+// pixels, the iPhone Duo's inner screen's in neither), so only the width wanted is known.
 //
 // With --render-chrome it draws a device's frame from Xcode's DeviceKit chrome (<chrome dir> is a .devicechrome
 // bundle's Contents/Resources, described by its chrome.json) around a screen of the given size, the way the
@@ -299,15 +302,16 @@ static void printDeviceTypes(id context) {
   writeJson(@{@"deviceTypes": types});
 }
 
-static int renderPdf(NSString *input, double scale, NSString *output) {
+static int renderPdf(NSString *input, double scale, double targetWidth, NSString *output) {
   CGPDFDocumentRef document = CGPDFDocumentCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:input]);
   CGPDFPageRef page = document ? CGPDFDocumentGetPage(document, 1) : NULL;
+  CGRect box = page ? CGPDFPageGetBoxRect(page, kCGPDFMediaBox) : CGRectZero;
+  if (targetWidth > 0 && box.size.width > 0) scale = targetWidth / box.size.width;
   if (!page || !(scale > 0)) {
     if (document) CGPDFDocumentRelease(document);
     writeJson(@{@"error": [NSString stringWithFormat:@"Could not read %@", input]});
     return 1;
   }
-  CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
   size_t width = (size_t)ceil(box.size.width * scale), height = (size_t)ceil(box.size.height * scale);
   CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGContextRef context = CGBitmapContextCreate(NULL, MAX(width, 1), MAX(height, 1), 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
@@ -462,7 +466,8 @@ static int renderChrome(NSString *dir, double screenWidth, double screenHeight, 
 int main(int argc, char **argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
-    if (argc == 5 && !strcmp(argv[1], "--render-pdf")) return renderPdf(@(argv[2]), atof(argv[3]), @(argv[4]));
+    if (argc == 5 && !strcmp(argv[1], "--render-pdf")) return renderPdf(@(argv[2]), atof(argv[3]), 0, @(argv[4]));
+    if (argc == 5 && !strcmp(argv[1], "--render-pdf-width")) return renderPdf(@(argv[2]), 0, atof(argv[3]), @(argv[4]));
     if ((argc == 7 || argc == 8) && !strcmp(argv[1], "--render-chrome")) {
       return renderChrome(@(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]), @(argv[6]), argc == 8 ? atoi(argv[7]) : 0);
     }

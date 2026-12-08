@@ -33127,8 +33127,8 @@ async function renderOnce(binary, type, cacheDir) {
     fs.writeFileSync(layoutFile, JSON.stringify(layout2));
   }
   if (type.screenMaskPath && !fs.existsSync(maskFile2)) {
-    const scale = Math.min(MAX_SCALE, MAX_PIXELS / height);
-    await execFileAsync(binary, ["--render-pdf", type.screenMaskPath, scale.toFixed(3), maskFile2], { timeout: 2e4 }).catch(() => {
+    const maskWidth = Math.round(width * Math.min(MAX_SCALE, MAX_PIXELS / height));
+    await execFileAsync(binary, ["--render-pdf-width", type.screenMaskPath, String(maskWidth), maskFile2], { timeout: 2e4 }).catch(() => {
     });
   }
   const layout = JSON.parse(fs.readFileSync(layoutFile, "utf8"));

@@ -44,8 +44,10 @@ async function renderOnce(binary: string, type: FrameScreen, cacheDir: string): 
     fs.writeFileSync(layoutFile, JSON.stringify(layout));
   }
   if (type.screenMaskPath && !fs.existsSync(maskFile)) {
-    const scale = Math.min(MAX_SCALE, MAX_PIXELS / height);  // the mask's page is the screen in points
-    await execFileAsync(binary, ['--render-pdf', type.screenMaskPath, scale.toFixed(3), maskFile], { timeout: 20_000 }).catch(() => {});
+    // As many pixels per point as the frame, up to MAX_PIXELS tall. The mask's page is not in points (an iPhone's is
+    // in its pixels), so the helper is told the width wanted.
+    const maskWidth = Math.round(width * Math.min(MAX_SCALE, MAX_PIXELS / height));
+    await execFileAsync(binary, ['--render-pdf-width', type.screenMaskPath, String(maskWidth), maskFile], { timeout: 20_000 }).catch(() => {});
   }
   const layout = JSON.parse(fs.readFileSync(layoutFile, 'utf8'));
   return {
