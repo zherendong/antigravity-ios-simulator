@@ -5,7 +5,8 @@ import type { VideoStreamCallbacks } from '../src/driver/backend.js';
 
 const UDID = '9245B25D-76EC-4EA1-8E72-3CC65B2F6BDD';
 
-function fakeManager() {
+/** `foldScreen`: the simulator folds, with that screen lit. */
+function fakeManager(foldScreen: 'cover' | 'inner' | null = null) {
   const video: { callbacks: VideoStreamCallbacks | null; keyframeRequests: number; stopped: number; starts: number } = {
     callbacks: null,
     keyframeRequests: 0,
@@ -32,6 +33,8 @@ function fakeManager() {
       return { stop: () => void images.stopped++ };
     },
     startSimInput: () => null,
+    foldState: () => (foldScreen ? { position: 'open', hinge: 180, screen: foldScreen } : null),
+    foldScreen: () => foldScreen ?? 'cover',
   };
   return { manager, video, images };
 }
@@ -61,6 +64,17 @@ describe('SimulatorWsHub H.264 video', () => {
     for (const s of sockets.splice(0)) s.close();
     hub?.close();
     hub = null;
+  });
+
+  it("names the screen a foldable's stream captures, so panes draw it only there", async () => {
+    const { manager, video } = fakeManager('inner');
+    hub = new SimulatorWsHub(manager as any);
+    await hub.start();
+    const a = await connect(hub, true);
+    sockets.push(a.ws);
+    video.callbacks!.onConfig(config);
+    await tick();
+    expect(a.got.text.find((m) => m.type === 'video_config')).toMatchObject({ ...config, udid: UDID, screen: 'inner' });
   });
 
   it('streams config then frames from the first keyframe, and resyncs late joiners on a keyframe', async () => {
