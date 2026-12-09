@@ -109,7 +109,8 @@ function setup(
   // `stuck`: no hinge move switches screens; putting the device to sleep and waking it does. `decideMs`: a move that
   // switches lights both screens, and SpringBoard moves to the new one this long after the hinge stops.
   // `betweenPick`: the screen a move ending between 80 and 100 degrees leaves SpringBoard on (none: it stays).
-  const springBoard = { opensIgnored: 0, closesIgnored: 0, stuck: false, decideMs: 0, betweenPick: null as 'cover' | 'inner' | null };
+  // `wakeLightMs`: after a wake, the screen the hinge calls for lights this long after.
+  const springBoard = { opensIgnored: 0, closesIgnored: 0, stuck: false, decideMs: 0, betweenPick: null as 'cover' | 'inner' | null, wakeLightMs: 0 };
   let bothLit = false;
   let deciding: ReturnType<typeof setTimeout> | null = null;
   const switchTo = (screen: 'cover' | 'inner') => {
@@ -147,7 +148,9 @@ function setup(
       asleep = !asleep;
       if (!asleep) {
         springBoard.stuck = false;
-        lit = (session.hinge ?? 0) >= 90 ? 'inner' : 'cover';  // a wake lights the screen the hinge calls for
+        const woken: 'cover' | 'inner' = (session.hinge ?? 0) >= 90 ? 'inner' : 'cover';  // a wake lights the screen the hinge calls for
+        if (springBoard.wakeLightMs) setTimeout(() => (lit = woken), springBoard.wakeLightMs);
+        else lit = woken;
       }
     },
     stop: () => void helperCalls.push('stop'),
@@ -486,7 +489,12 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     made.helperCalls.length = 0;
     expect(await hub.fold(UDID, 0)).toMatchObject({ position: 'closed', screen: 'cover' });
     expect(made.helperCalls.filter((c) => c.startsWith('hinge') || c.startsWith('button'))).toEqual(['hinge 0 500', 'button lock 50', 'button lock 50']);
-  }, 25_000);
+    // Waking moves SpringBoard, but the screen it moves to can light seconds later: the fold waits for it.
+    await hub.fold(UDID, 180);
+    made.springBoard.stuck = true;
+    made.springBoard.wakeLightMs = 3500;
+    expect(await hub.fold(UDID, 0)).toMatchObject({ position: 'closed', screen: 'cover' });
+  }, 40_000);
 
   it("streams both of a foldable's screens all along, each frame naming its screen", async () => {
     const made = setup(true);

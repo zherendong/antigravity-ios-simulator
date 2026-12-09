@@ -39383,6 +39383,7 @@ var NUDGE_MS = 300;
 var SETTLE_GRACE_MS = 300;
 var QUICK_MOVE_MS = 150;
 var WAKE_AFTER_SLEEP_MS = 1e3;
+var WAKE_SWITCH_MS = 6e3;
 var HINGE_SETTLE_MS = 3e3;
 var SCREEN_CHECK_MS = 3e3;
 var SCREEN_DRAWN_CHECK_MS = 1e3;
@@ -40439,7 +40440,7 @@ var SimulatorWsHub = class {
       if (this.manager.foldScreen(udid) !== wanted && current() && await this.buttonDirect(udid, "lock")) {
         await sleep(WAKE_AFTER_SLEEP_MS);
         await this.buttonDirect(udid, "lock");
-        await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
+        await this.waitForScreen(udid, wanted, WAKE_SWITCH_MS, current);
       }
       if (target !== end && current()) {
         move(target, NUDGE_MS);

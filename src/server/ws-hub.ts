@@ -164,6 +164,11 @@ const SETTLE_GRACE_MS = 300;
 const QUICK_MOVE_MS = 150;
 /** A foldable put to sleep is woken this long after, when a fold left SpringBoard on the other screen. */
 const WAKE_AFTER_SLEEP_MS = 1000;
+/**
+ * How long a fold waits, after waking the device, for the screen the hinge calls for to be in use: waking moves
+ * SpringBoard there, but that screen can light several seconds later (measured on an iPhone Duo: 4.3 s after the press).
+ */
+const WAKE_SWITCH_MS = 6000;
 /** Hinge readings trail a move by up to a few seconds; until then the angle asked for stands. */
 const HINGE_SETTLE_MS = 3000;
 /** Which of a foldable's screens is in use is re-read this often, and every SCREEN_FAST_MS for a while after a fold or a button press. */
@@ -1360,7 +1365,7 @@ export class SimulatorWsHub {
       if (this.manager.foldScreen(udid) !== wanted && current() && (await this.buttonDirect(udid, 'lock'))) {
         await sleep(WAKE_AFTER_SLEEP_MS);
         await this.buttonDirect(udid, 'lock');  // once asleep, the device is always woken again
-        await this.waitForScreen(udid, wanted, FOLD_WAIT_MS, current);
+        await this.waitForScreen(udid, wanted, WAKE_SWITCH_MS, current);
       }
       if (target !== end && current()) {
         move(target, NUDGE_MS);
