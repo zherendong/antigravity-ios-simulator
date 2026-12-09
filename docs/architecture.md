@@ -62,6 +62,8 @@ When the last pane closes, what the panes used keeps running for 30 s: the video
 
 The pane's gestures, typing and buttons and the agent's `sim_interact` taps, swipes, typing, keys and buttons all go through the helper when it is available, starting it if no pane has; otherwise they use the driver. Started by the agent with no pane open, the helper stops a minute after the agent last needed it, as do the screen reads it drives on a foldable; with a pane open it runs until 30 s after the last pane closes, and one that stops on its own is started again.
 
+Only one copy of the plugin on a Mac (each window or host runs its own) runs the helper in a given simulator: two helpers in one simulator disturb each other's folds (the hinge stalls, the device ends at the lock screen). The copy that needs the helper (a pane connects, a touch, a fold, the agent's input) claims the simulator by writing its process id to a file named after it in `~/Library/Caches/antigravity-ios-simulator/claims`; a copy that sees another claim stops its helper and tells its panes, and input there takes the simulator back. A claim left by a process that has exited does not count.
+
 ## Rotation
 
 `sim-input` sets the simulated device orientation with BackBoardServices (`BKSHIDServicesSetDeviceOrientationForAutomation`, allowed by the `com.apple.backboardd.setDeviceOrientation` entitlement) and reports both the device orientation (`BKSAccelerometer`) and the orientation of the app on screen (`FBSOrientationObserver`), including rotations made by other tools.

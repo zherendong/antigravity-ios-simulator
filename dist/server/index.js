@@ -261,10 +261,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path8) {
-  if (!path8)
+function getElementAtPath(obj, path9) {
+  if (!path9)
     return obj;
-  return path8.reduce((acc, key) => acc?.[key], obj);
+  return path9.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -523,11 +523,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path8, issues) {
+function prefixIssues(path9, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path8);
+    iss.path.unshift(path9);
     return iss;
   });
 }
@@ -1060,16 +1060,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path8 = []) => {
+  const processError = (error63, path9 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path8, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else {
-        const fullpath = [...path8, ...issue2.path];
+        const fullpath = [...path9, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -1108,17 +1108,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path8 = []) => {
+  const processError = (error63, path9 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path8, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path8, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else {
-        const fullpath = [...path8, ...issue2.path];
+        const fullpath = [...path9, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -1157,8 +1157,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path8 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path8) {
+  const path9 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path9) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -19190,13 +19190,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path8 = ref.slice(1).split("/").filter(Boolean);
-  if (path8.length === 0) {
+  const path9 = ref.slice(1).split("/").filter(Boolean);
+  if (path9.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path8[0] === defsKey) {
-    const key = path8[1] === void 0 ? void 0 : decodeJSONPointerSegment(path8[1]);
+  if (path9[0] === defsKey) {
+    const key = path9[1] === void 0 ? void 0 : decodeJSONPointerSegment(path9[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -23683,8 +23683,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path8) {
-      let input2 = path8;
+    function removeDotSegments(path9) {
+      let input2 = path9;
       const output2 = [];
       let nextSlash = -1;
       let len = 0;
@@ -23758,11 +23758,11 @@ var require_utils = __commonJS({
       }
       return output2.join("");
     }
-    function removeDotSegmentsRelative(path8) {
-      if (path8 === "" || path8[0] === "/") {
-        return removeDotSegments(path8);
+    function removeDotSegmentsRelative(path9) {
+      if (path9 === "" || path9[0] === "/") {
+        return removeDotSegments(path9);
       }
-      const segments = path8.split("/");
+      const segments = path9.split("/");
       const last = segments.length - 1;
       const output2 = [];
       let trailingDirectory = false;
@@ -24125,8 +24125,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path8 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path8 && path8 !== "/" ? path8 : void 0;
+        const path9 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path9 && path9 !== "/" ? path9 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -27663,12 +27663,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f2;
     };
-    function addFormats(ajv, list, fs10, exportName) {
+    function addFormats(ajv, list, fs11, exportName) {
       var _a3;
       var _b;
       (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 ? _a3 : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f2 of list)
-        ajv.addFormat(f2, fs10[f2]);
+        ajv.addFormat(f2, fs11[f2]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -31422,8 +31422,8 @@ var require_websocket_server = __commonJS({
 });
 
 // src/server/index.ts
-import fs9 from "node:fs";
-import path7 from "node:path";
+import fs10 from "node:fs";
+import path8 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
@@ -36084,11 +36084,85 @@ async function prepareNativeHelpers(dataDir, root = pluginRoot()) {
   return result;
 }
 
-// src/server/store.ts
-import crypto3 from "node:crypto";
+// src/driver/simulator-claim.ts
 import fs6 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
+var CLAIMS_FOLDER = path5.join(os2.homedir(), "Library", "Caches", "antigravity-ios-simulator", "claims");
+var SimulatorClaims = class {
+  constructor(folder = CLAIMS_FOLDER, pid = process.pid) {
+    this.folder = folder;
+    this.pid = pid;
+  }
+  watcher = null;
+  /** The simulators this copy has claimed and not given up. */
+  held = /* @__PURE__ */ new Set();
+  /** Claims `udid` for this copy; another copy holding it gives it up when it sees the change. */
+  claim(udid) {
+    this.held.add(udid);
+    try {
+      fs6.mkdirSync(this.folder, { recursive: true });
+      const file2 = path5.join(this.folder, udid);
+      const temp = `${file2}.${this.pid}`;
+      fs6.writeFileSync(temp, String(this.pid));
+      fs6.renameSync(temp, file2);
+    } catch {
+    }
+  }
+  /** This copy no longer drives `udid` (its helper stopped): the claim goes, unless another copy has taken it. */
+  release(udid) {
+    this.held.delete(udid);
+    if (this.holder(udid) !== this.pid) return;
+    try {
+      fs6.unlinkSync(path5.join(this.folder, udid));
+    } catch {
+    }
+  }
+  /** The process id of the copy that claimed `udid` last, while that process still runs; null without one. */
+  holder(udid) {
+    let pid;
+    try {
+      pid = Number(fs6.readFileSync(path5.join(this.folder, udid), "utf8"));
+    } catch {
+      return null;
+    }
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    if (pid === this.pid) return pid;
+    try {
+      process.kill(pid, 0);
+      return pid;
+    } catch (err) {
+      return err?.code === "EPERM" ? pid : null;
+    }
+  }
+  /** Calls `onTaken` with a simulator this copy held once another copy has claimed it. */
+  watch(onTaken) {
+    if (this.watcher) return;
+    try {
+      fs6.mkdirSync(this.folder, { recursive: true });
+      this.watcher = fs6.watch(this.folder, (_event, file2) => {
+        const udid = String(file2 ?? "");
+        if (!this.held.has(udid)) return;
+        const holder = this.holder(udid);
+        if (holder === null || holder === this.pid) return;
+        this.held.delete(udid);
+        onTaken(udid);
+      });
+      this.watcher.on("error", () => this.close());
+    } catch {
+    }
+  }
+  close() {
+    this.watcher?.close();
+    this.watcher = null;
+  }
+};
+
+// src/server/store.ts
+import crypto3 from "node:crypto";
+import fs7 from "node:fs";
+import os3 from "node:os";
+import path6 from "node:path";
 var ARTIFACT_FILE_RE = /^(screenshots|annotations|logs)-([a-z0-9-]+)\.([a-z0-9]+)$/i;
 function extToMime(ext) {
   switch (ext.toLowerCase()) {
@@ -36117,12 +36191,12 @@ var PluginStore = class {
   maxArtifacts;
   saveSeq = 0;
   constructor(dataDir, maxArtifacts = 20) {
-    this.dataDir = dataDir || process.env.PLUGIN_DATA || path5.join(os2.tmpdir(), "antigravity-ios-simulator");
-    this.prefsPath = path5.join(this.dataDir, "prefs.json");
-    this.capturesDir = path5.join(this.dataDir, "captures");
+    this.dataDir = dataDir || process.env.PLUGIN_DATA || path6.join(os3.tmpdir(), "antigravity-ios-simulator");
+    this.prefsPath = path6.join(this.dataDir, "prefs.json");
+    this.capturesDir = path6.join(this.dataDir, "captures");
     this.maxArtifacts = maxArtifacts;
-    fs6.mkdirSync(this.capturesDir, { recursive: true });
-    this.capturesRealDir = fs6.realpathSync(this.capturesDir);
+    fs7.mkdirSync(this.capturesDir, { recursive: true });
+    this.capturesRealDir = fs7.realpathSync(this.capturesDir);
     this.enforceRetention();
   }
   /**
@@ -36133,7 +36207,7 @@ var PluginStore = class {
   scanRegularArtifacts() {
     let names;
     try {
-      names = fs6.readdirSync(this.capturesDir);
+      names = fs7.readdirSync(this.capturesDir);
     } catch {
       return [];
     }
@@ -36141,12 +36215,12 @@ var PluginStore = class {
     for (const name of names) {
       const m2 = name.match(ARTIFACT_FILE_RE);
       if (!m2) continue;
-      const filePath = path5.join(this.capturesDir, name);
+      const filePath = path6.join(this.capturesDir, name);
       try {
-        const st = fs6.lstatSync(filePath);
+        const st = fs7.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) continue;
-        const real = fs6.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path5.sep}`)) continue;
+        const real = fs7.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path6.sep}`)) continue;
         const kind = m2[1].toLowerCase();
         const id = m2[2];
         const ext = m2[3].toLowerCase();
@@ -36173,7 +36247,7 @@ var PluginStore = class {
     for (let i = 0; i < items.length && excess > 0; i++) {
       if (protectedFilePath && items[i].filePath === protectedFilePath) continue;
       try {
-        fs6.unlinkSync(items[i].filePath);
+        fs7.unlinkSync(items[i].filePath);
         excess--;
       } catch {
       }
@@ -36181,8 +36255,8 @@ var PluginStore = class {
   }
   loadPrefs() {
     try {
-      if (fs6.existsSync(this.prefsPath)) {
-        return JSON.parse(fs6.readFileSync(this.prefsPath, "utf8"));
+      if (fs7.existsSync(this.prefsPath)) {
+        return JSON.parse(fs7.readFileSync(this.prefsPath, "utf8"));
       }
     } catch {
     }
@@ -36191,8 +36265,8 @@ var PluginStore = class {
   savePrefs(patch) {
     const merged = { ...this.loadPrefs(), ...patch };
     try {
-      fs6.mkdirSync(this.dataDir, { recursive: true });
-      fs6.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
+      fs7.mkdirSync(this.dataDir, { recursive: true });
+      fs7.writeFileSync(this.prefsPath, JSON.stringify(merged, null, 2), "utf8");
     } catch {
     }
     return merged;
@@ -36205,9 +36279,9 @@ var PluginStore = class {
     const randPart = crypto3.randomBytes(2).toString("hex");
     const id = `${tsPart}-${seqPart}-${randPart}`;
     const filename = `${kind}-${id}.${ext}`;
-    const filePath = path5.join(this.capturesDir, filename);
-    fs6.writeFileSync(filePath, data);
-    const realSaved = fs6.realpathSync(filePath);
+    const filePath = path6.join(this.capturesDir, filename);
+    fs7.writeFileSync(filePath, data);
+    const realSaved = fs7.realpathSync(filePath);
     this.enforceRetention(realSaved);
     return {
       id,
@@ -36224,31 +36298,31 @@ var PluginStore = class {
     const kind = m2[1].toLowerCase();
     const id = m2[2];
     const ext = m2[3].toLowerCase();
-    const filePath = path5.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
-    const noFollow = fs6.constants.O_NOFOLLOW ?? 0;
-    const nonBlock = fs6.constants.O_NONBLOCK ?? 0;
+    const filePath = path6.join(this.capturesRealDir, `${kind}-${id}.${ext}`);
+    const noFollow = fs7.constants.O_NOFOLLOW ?? 0;
+    const nonBlock = fs7.constants.O_NONBLOCK ?? 0;
     if (noFollow === 0) {
       try {
-        const st = fs6.lstatSync(filePath);
+        const st = fs7.lstatSync(filePath);
         if (st.isSymbolicLink() || !st.isFile()) return null;
-        const real = fs6.realpathSync(filePath);
-        if (!real.startsWith(`${this.capturesRealDir}${path5.sep}`)) return null;
+        const real = fs7.realpathSync(filePath);
+        if (!real.startsWith(`${this.capturesRealDir}${path6.sep}`)) return null;
       } catch {
         return null;
       }
     }
     let fd = null;
     try {
-      fd = fs6.openSync(filePath, fs6.constants.O_RDONLY | noFollow | nonBlock);
-      const st = fs6.fstatSync(fd);
+      fd = fs7.openSync(filePath, fs7.constants.O_RDONLY | noFollow | nonBlock);
+      const st = fs7.fstatSync(fd);
       if (!st.isFile()) return null;
-      return { mimeType: extToMime(ext), data: fs6.readFileSync(fd) };
+      return { mimeType: extToMime(ext), data: fs7.readFileSync(fd) };
     } catch {
       return null;
     } finally {
       if (fd !== null) {
         try {
-          fs6.closeSync(fd);
+          fs7.closeSync(fd);
         } catch {
         }
       }
@@ -36260,7 +36334,7 @@ var PluginStore = class {
 };
 
 // src/server/tools.ts
-import fs7 from "node:fs";
+import fs8 from "node:fs";
 
 // node_modules/zod/v4/mini/parse.js
 init_core2();
@@ -38232,10 +38306,10 @@ function deepestHit(node2, x, y, ancestors) {
   if (children.length === 0 && parent && parent.frame.width > 0 && parent.frame.height > 0 && !frameContains(parent, x, y)) {
     return null;
   }
-  const path8 = [...ancestors, node2];
+  const path9 = [...ancestors, node2];
   let containerHit = null;
   for (let i = children.length - 1; i >= 0; i--) {
-    const hit = deepestHit(children[i], x, y, path8);
+    const hit = deepestHit(children[i], x, y, path9);
     if (!hit) continue;
     if (!CONTAINER_TYPES.has(hit.node.type)) return hit;
     containerHit ??= hit;
@@ -38694,7 +38768,7 @@ function createIosSimulatorMcpServer(deps) {
   server2.setRequestHandler(ReadResourceRequestSchema, async (req) => {
     const { uri } = req.params;
     if (uri === APP_URI) {
-      const html = fs7.readFileSync(htmlPath2, "utf8");
+      const html = fs8.readFileSync(htmlPath2, "utf8");
       return {
         contents: [
           {
@@ -39260,10 +39334,10 @@ var import_websocket = __toESM(require_websocket(), 1);
 var import_websocket_server = __toESM(require_websocket_server(), 1);
 
 // src/driver/simulator-folder.ts
-import fs8 from "node:fs";
-import os3 from "node:os";
-import path6 from "node:path";
-var SIMULATOR_FOLDER = path6.join(os3.homedir(), "Library", "Developer", "CoreSimulator", "Devices");
+import fs9 from "node:fs";
+import os4 from "node:os";
+import path7 from "node:path";
+var SIMULATOR_FOLDER = path7.join(os4.homedir(), "Library", "Developer", "CoreSimulator", "Devices");
 var SimulatorFolderWatch = class {
   constructor(onChange, folder = SIMULATOR_FOLDER, settleMs = 150) {
     this.onChange = onChange;
@@ -39277,7 +39351,7 @@ var SimulatorFolderWatch = class {
   start() {
     if (this.top) return true;
     try {
-      this.top = fs8.watch(this.folder, () => {
+      this.top = fs9.watch(this.folder, () => {
         this.followSimulators();
         this.changed();
       });
@@ -39300,7 +39374,7 @@ var SimulatorFolderWatch = class {
   followSimulators() {
     let names;
     try {
-      names = fs8.readdirSync(this.folder, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+      names = fs9.readdirSync(this.folder, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
     } catch {
       return;
     }
@@ -39312,7 +39386,7 @@ var SimulatorFolderWatch = class {
     for (const name of names) {
       if (this.simulators.has(name)) continue;
       try {
-        const watcher = fs8.watch(path6.join(this.folder, name), (_event, file2) => {
+        const watcher = fs9.watch(path7.join(this.folder, name), (_event, file2) => {
           if (String(file2) === "device.plist") this.changed();
         });
         watcher.on("error", () => {
@@ -39427,11 +39501,17 @@ var SimulatorWsHub = class {
   /**
    * `idleHelperMs`: with no pane open, how long after its last use by a tool the input helper (and the screen reads it
    * drives) keeps running (IDLE_HELPER_MS unless given). `paneLingerMs`: how long what the panes used keeps running
-   * after the last one closes (PANE_LINGER_MS unless given; see linger).
+   * after the last one closes (PANE_LINGER_MS unless given; see linger). `claims`: shared with the other copies of the
+   * plugin on this Mac, so that only one runs an input helper in a simulator (see SimulatorClaims).
    */
   constructor(manager2, options = {}) {
     this.manager = manager2;
     this.options = options;
+    options.claims?.watch((udid) => {
+      if (this.simInput?.udid !== udid) return;
+      this.stopSimInput();
+      this.broadcastJson({ type: "notice", message: "Another window is driving this simulator now; using it here takes it back." });
+    });
     this.server = http.createServer((req, res) => {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -39824,6 +39904,7 @@ var SimulatorWsHub = class {
       };
       const device = this.manager.getActiveDevice();
       const helperReady = this.simInput?.udid === udid && this.simInput.touchscreenReady && device;
+      if (this.simInput?.udid !== udid) this.ensureSimInput();
       if (second && !helperReady) {
         ws.send(JSON.stringify({ type: "ack", seq: msg.seq, ok: false, error: "Two-finger gestures need the plugin's input helper, which is not ready yet." }));
         return;
@@ -40189,6 +40270,7 @@ var SimulatorWsHub = class {
     if (this.simInput?.udid === device.udid) return;
     this.stopSimInput();
     const udid = device.udid;
+    this.options.claims?.claim(udid);
     const startedAt = Date.now();
     let session = null;
     session = this.manager.startSimInput({
@@ -40471,6 +40553,7 @@ var SimulatorWsHub = class {
     const session = this.simInput;
     this.simInput = null;
     this.stopScreenWatch();
+    if (session) this.options.claims?.release(session.udid);
     session?.stop();
   }
   deviceKey() {
@@ -40662,6 +40745,7 @@ var SimulatorWsHub = class {
     this.helperIdle = null;
     if (this.lingerTimer) clearTimeout(this.lingerTimer);
     this.lingerTimer = null;
+    this.options.claims?.close();
     this.videoRestart.cancel();
     this.inputRestart.cancel();
     this.stopDeviceWatch();
@@ -40690,12 +40774,12 @@ var SimulatorWsHub = class {
 };
 
 // src/server/index.ts
-var __dirname = path7.dirname(fileURLToPath2(import.meta.url));
-var htmlPath = path7.resolve(__dirname, "..", "ui", "app.html");
+var __dirname = path8.dirname(fileURLToPath2(import.meta.url));
+var htmlPath = path8.resolve(__dirname, "..", "ui", "app.html");
 var dataDirArg = process.argv.find((a) => a.startsWith("--data-dir="))?.slice("--data-dir=".length);
 function readBuildInfo() {
   try {
-    const info = JSON.parse(fs9.readFileSync(path7.resolve(__dirname, "..", "build-info.json"), "utf8"));
+    const info = JSON.parse(fs10.readFileSync(path8.resolve(__dirname, "..", "build-info.json"), "utf8"));
     return typeof info.version === "string" && typeof info.buildId === "string" ? info : void 0;
   } catch {
     return void 0;
@@ -40705,10 +40789,10 @@ var store = new PluginStore(dataDirArg);
 var prefs = store.loadPrefs();
 var manager = new BackendManager(process.env.SIM_MOCK === "1" || Boolean(prefs.demoMode));
 manager.setPreferredUdid(prefs.lastUdid);
-var hub = new SimulatorWsHub(manager);
+var hub = new SimulatorWsHub(manager, { claims: new SimulatorClaims() });
 hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
-manager.setFrameCacheDir(path7.join(store.dataDir, "frames"));
+manager.setFrameCacheDir(path8.join(store.dataDir, "frames"));
 manager.onChange(() => hub.publishState());
 try {
   const port = await hub.start(prefs.hubPort);

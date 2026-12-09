@@ -8,6 +8,7 @@ import type { SimInputSession } from '../driver/sim-input.js';
 import { isLandscape, toPanelPoint, toPortraitOrLandscape, type UIKitOrientation } from '../shared/orientation.js';
 import type { BackendManager } from '../driver/manager.js';
 import { SimulatorFolderWatch } from '../driver/simulator-folder.js';
+import type { SimulatorClaims } from '../driver/simulator-claim.js';
 
 const MIME_TAG: Record<FramePayload['mimeType'], number> = {
   'image/jpeg': 1,
@@ -330,12 +331,19 @@ export class SimulatorWsHub {
   /**
    * `idleHelperMs`: with no pane open, how long after its last use by a tool the input helper (and the screen reads it
    * drives) keeps running (IDLE_HELPER_MS unless given). `paneLingerMs`: how long what the panes used keeps running
-   * after the last one closes (PANE_LINGER_MS unless given; see linger).
+   * after the last one closes (PANE_LINGER_MS unless given; see linger). `claims`: shared with the other copies of the
+   * plugin on this Mac, so that only one runs an input helper in a simulator (see SimulatorClaims).
    */
   constructor(
     private readonly manager: BackendManager,
-    private readonly options: { idleHelperMs?: number; paneLingerMs?: number } = {},
+    private readonly options: { idleHelperMs?: number; paneLingerMs?: number; claims?: SimulatorClaims } = {},
   ) {
+    options.claims?.watch((udid) => {
+      if (this.simInput?.udid !== udid) return;
+      // Another copy of the plugin (another window) drives the simulator now; input from here takes it back.
+      this.stopSimInput();
+      this.broadcastJson({ type: 'notice', message: 'Another window is driving this simulator now; using it here takes it back.' });
+    });
     this.server = http.createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -689,6 +697,9 @@ export class SimulatorWsHub {
       };
       const device = this.manager.getActiveDevice();
       const helperReady = this.simInput?.udid === udid && this.simInput.touchscreenReady && device;
+      // No helper (another window took the simulator, or it stopped): this touch goes through the driver, and the
+      // helper starts for the next ones.
+      if (this.simInput?.udid !== udid) this.ensureSimInput();
       if (second && !helperReady) {
         ws.send(JSON.stringify({ type: 'ack', seq: msg.seq, ok: false, error: "Two-finger gestures need the plugin's input helper, which is not ready yet." }));
         return;
@@ -1081,6 +1092,7 @@ export class SimulatorWsHub {
     if (this.simInput?.udid === device.udid) return;
     this.stopSimInput();
     const udid = device.udid;
+    this.options.claims?.claim(udid);  // another copy of the plugin driving it stops its helper
     const startedAt = Date.now();
     let session: SimInputSession | null = null;
     session = this.manager.startSimInput({
@@ -1399,6 +1411,7 @@ export class SimulatorWsHub {
     const session = this.simInput;
     this.simInput = null;
     this.stopScreenWatch();
+    if (session) this.options.claims?.release(session.udid);
     session?.stop();
   }
 
@@ -1617,6 +1630,7 @@ export class SimulatorWsHub {
     this.helperIdle = null;
     if (this.lingerTimer) clearTimeout(this.lingerTimer);
     this.lingerTimer = null;
+    this.options.claims?.close();
     this.videoRestart.cancel();
     this.inputRestart.cancel();
     this.stopDeviceWatch();

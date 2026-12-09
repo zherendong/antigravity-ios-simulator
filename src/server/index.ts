@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { BackendManager } from '../driver/manager.js';
 import { prepareNativeHelpers } from '../driver/native-helpers.js';
 import { readDeviceTypes } from '../driver/sim-ax.js';
+import { SimulatorClaims } from '../driver/simulator-claim.js';
 import { PluginStore } from './store.js';
 import { createIosSimulatorMcpServer } from './tools.js';
 import { SimulatorWsHub } from './ws-hub.js';
@@ -26,7 +27,7 @@ const store = new PluginStore(dataDirArg);
 const prefs = store.loadPrefs();
 const manager = new BackendManager(process.env.SIM_MOCK === '1' || Boolean(prefs.demoMode));
 manager.setPreferredUdid(prefs.lastUdid);
-const hub = new SimulatorWsHub(manager);
+const hub = new SimulatorWsHub(manager, { claims: new SimulatorClaims() });
 hub.setLogScope(prefs.showSystemLogs === true);
 manager.setAppAccessibilityWaker((udid) => hub.enableAppAccessibility(udid));
 manager.setFrameCacheDir(path.join(store.dataDir, 'frames'));

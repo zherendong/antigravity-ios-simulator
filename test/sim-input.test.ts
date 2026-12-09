@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import WebSocket from 'ws';
+import { SimulatorClaims } from '../src/driver/simulator-claim.js';
 import { SimInputStatusParser } from '../src/driver/sim-input.js';
 import { foldPositionAt } from '../src/shared/types.js';
 import { fromPanelRect, isLandscape, toPanelPoint, turnDevice, type UIKitOrientation } from '../src/shared/orientation.js';
@@ -86,7 +90,7 @@ describe('fromPanelRect', () => {
 
 function setup(
   ready: boolean, buttonsReady = ready, interfaceOrientation: UIKitOrientation | null = 1, keyboardReady = ready,
-  hubOptions: { idleHelperMs?: number; paneLingerMs?: number } = {},
+  hubOptions: { idleHelperMs?: number; paneLingerMs?: number; claims?: any } = {},
 ) {
   const helperCalls: string[] = [];
   const backendCalls: string[] = [];
@@ -953,6 +957,35 @@ describe('SimulatorWsHub with the in-simulator touch helper', () => {
     expect(made.helperCalls).toEqual(['down 0.100,0.100', 'up 0.100,0.100']);  // the finger lifts at once
     await tick(150);
     expect(made.helperCalls).toEqual(['down 0.100,0.100', 'up 0.100,0.100', 'stop']);
+  });
+
+  it('stops its input helper when another copy of the plugin claims the simulator, and claims it back for input', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claims-'));
+    const claims = new SimulatorClaims(folder, process.pid);
+    const other = new SimulatorClaims(folder, process.ppid);  // another running process stands for another copy
+    const made = setup(true, true, 1, true, { claims });
+    hub = made.hub;
+    await hub.start();
+    const ws = await connect(hub);
+    const notices: string[] = [];
+    ws.on('message', (data) => {
+      const msg = JSON.parse(String(data));
+      if (msg.type === 'notice') notices.push(msg.message);
+    });
+    await tick();
+    expect(made.inputStarts()).toBe(1);
+    expect(claims.holder(UDID)).toBe(process.pid);
+    other.claim(UDID);
+    await tick(300);
+    expect(made.helperCalls).toContain('stop');
+    expect(notices[0]).toMatch(/Another window is driving this simulator/);
+    touch(ws, 'down', 44, 95.6);  // input here takes it back
+    await tick(100);
+    expect(made.inputStarts()).toBe(2);
+    expect(claims.holder(UDID)).toBe(process.pid);
+    ws.close();
+    claims.close();
+    fs.rmSync(folder, { recursive: true, force: true });
   });
 
   it('keeps the video paused for a pane that comes back soon, and resumes it instead of starting it again', async () => {
