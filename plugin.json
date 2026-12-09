@@ -3,7 +3,7 @@
   "name": "ios-simulator",
   "displayName": "iOS Simulator",
   "description": "A live, interactive iOS Simulator in the side pane, with an element inspector, screenshot annotation, console logs, and agent tools.",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Zheren Dong",
